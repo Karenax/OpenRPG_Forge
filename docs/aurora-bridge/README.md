@@ -1,6 +1,6 @@
 # Passerelle Aurora/NWN → OpenRPG Forge — contexte consommateur
 
-**Statut au 8 novembre 2026 : M5 partiel, non clos ; `forge_aurora_runtime`
+**Statut au 13 novembre 2026 : M5 partiel, non clos ; `forge_aurora_runtime`
 projette le bundle en package Forge, convertit les WOK en navigation et exécute une visite à deux
 zones ; `forge_nwn_runtime` exécute le sous-ensemble NCS de `ab_proving` jusqu'à la reprise
 idempotente ; `forge_nwn_rules` exécute un combat d20 déterministe, des sorts, des objets, des
@@ -64,8 +64,8 @@ OpenNever reste producteur et propriétaire du contrat. Le contrat de référenc
 | `forge_aurora_bridge` | M1 | lecteur, validateur, mapping et import du bundle | créée, import lecture seule |
 | `forge_aurora_runtime` | M2 | projection Forge, walkmesh, session, visite | créée, visite locale |
 | `forge_aurora_visual` | M2 | rendu Bevy simplifié de la visite | créée, capture locale |
-| `forge_nwn_runtime` | M3 | VM NCS, événements, natives, ordonnanceur | créée ; sous-ensemble `ab_proving`, 27 tests |
-| `forge_nwn_rules` | M4 | profil NWN, combat d20, objets, sorts, factions, quête | créée ; 35 tests, sous-ensemble `ab_proving` |
+| `forge_nwn_runtime` | M3 | VM NCS, événements, natives, ordonnanceur | créée ; sous-ensemble `ab_proving`, 43 tests |
+| `forge_nwn_rules` | M4 | profil NWN, combat d20, objets, sorts, factions, quête | créée ; 46 tests, sous-ensemble `ab_proving` |
 | `ModuleSession` | M2/M5 | état multi-zone, transitions, persistance | créée (M2) ; snapshot M4 |
 
 Le placement exact de `ModuleSession` est fixé dans `forge_aurora_runtime` pour M2 ; la persistance

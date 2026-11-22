@@ -1,6 +1,6 @@
 # Rapport final M5 - passerelle Aurora/NWN
 
-**Date :** 8 novembre 2026.
+**Date :** 8 novembre 2026 ; mise à jour du 13 novembre 2026.
 **Verdict :** **M5 partiel - non clos localement.**
 **Portée prouvée :** scénario synthétique `ab_proving` importé, exécuté, sauvegardé, migré et
 repris ; traces reproductibles et diff-oracle entre deux exécutions Forge.
@@ -13,7 +13,7 @@ du bundle dans un viewer Khronos, textes de licence transitifs, FPS et archive f
 | --- | --- |
 | Import et validation du bundle | `forge_aurora_bridge`, manifeste `bfc43867…` |
 | Navigation, portes et transitions | M2, visite 285,38 m, 2 transitions |
-| NCS, dialogue, journal, objet, porte | M3, 21 tests |
+| NCS, dialogue, journal, objet, porte | M3, 43 tests runtime |
 | Profil NWN, combat d20, sorts, objets, IA | M4, 46 tests rules |
 | Sauvegarde M5 et migration M4 → M5 | `m5-report.json`, `accepted=true`, `restored=true` |
 | Trace reproductible | 54 entrées, SHA-256 `283a5af7…` |

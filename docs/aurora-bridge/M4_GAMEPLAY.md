@@ -1,6 +1,6 @@
 # Gameplay M4 - profil NWN séparé
 
-**Version :** 8 novembre 2026.
+**Version :** 8 novembre 2026 ; mise à jour du 13 novembre 2026.
 **Portée :** sous-ensemble vérifié du corpus `ab_proving`; aucune compatibilité NWN générale.
 **Code :** `crates/forge_nwn_rules`, `crates/forge_nwn_runtime/src/m4.rs`, `forge_cli aurora-gameplay`.
 **Décision :** [ADR-0064](../ADR/ADR-0064-nwn-rules-profile.md).

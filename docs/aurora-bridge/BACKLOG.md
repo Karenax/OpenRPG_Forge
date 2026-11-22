@@ -189,10 +189,11 @@ NWN réel n'est chargé, aucun script NCS ni ruleset D&D n'est exécuté.
 sauvegarde/reprise. Les natives non supportées sont visibles.
 
 **État M3 au 8 novembre 2026 :** terminé localement avec réserves. Le scénario `ab_proving`,
-le parseur NCS borné, la VM, le registre de natives, le dialogue conditionnel, le journal, l'objet,
-la porte, le combat et la reprise sont prouvés par `cargo test -p forge_nwn_runtime` et
-`forge_cli aurora-scenario`. Les natives d'action, la suspension au milieu d'une exécution, le
-mapping JRL/TLK complet et les événements non listés restent non supportés et visibles. Preuve :
+le parseur NCS borné, la VM, le registre de 15 natives, le dialogue conditionnel, le journal,
+l'objet, la porte, le combat et la reprise sont prouvés par `cargo test -p forge_nwn_runtime` et
+`forge_cli aurora-scenario`. Les actions `StartConversation`/`ExecuteScript` sont supportées ; les
+actions NWScript de déplacement/attaque/sorts, la suspension au milieu du scénario, le mapping
+JRL/TLK complet et les événements non listés restent non couverts et visibles. Preuve :
 `Preuves-et-analyses/actives/aurora-bridge/m3/README.md` ; spécification :
 `docs/aurora-bridge/M3_RUNTIME.md`.
 

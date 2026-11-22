@@ -1,6 +1,6 @@
 # Progression — passerelle Aurora/NWN (OpenRPG)
 
-**Dernière mise à jour :** 8 novembre 2026.
+**Dernière mise à jour :** 13 novembre 2026.
 **Jalon courant :** M5 — campagne avancée et qualification (**partiel, non clos**).
 **Verdict global :** documentation de cadrage créée ; baseline ciblée exécutée avec des échecs
 préexistants de fmt/Clippy ; audit des capacités multi-zone terminé ; crate `forge_aurora_bridge`
@@ -48,9 +48,9 @@ Ne pas nettoyer, réinitialiser ou committer les fichiers non suivis ci-dessus.
 | AB-M2-06..09 | Objets, session, transitions, gameplay | `projection.rs`, `session.rs` | visite 2 zones, 2 transitions | sauvegarde absente |
 | AB-M2-10 | Visite réelle | `forge_aurora_visit`, `forge_aurora_visual` | 285,38 m, captures PNG + SVG | modèles NWN non chargés |
 | AB-M2-11..12 | Régressions et matrice | ce fichier, campagne `m2-10/` | tests ciblés, preuves datées | Clippy workspace préexistant |
-| AB-M3-01..04 | Événements, parseur, VM et registre | `crates/forge_nwn_runtime/src/{ncs,vm,natives}.rs` | 12 tests unitaires + 5 tests NCS fixture | sous-ensemble de la fixture uniquement |
+| AB-M3-01..04 | Événements, parseur, VM et registre | `crates/forge_nwn_runtime/src/{ncs,vm,natives}.rs` | 30 tests unitaires + 9 tests NCS fixture | sous-ensemble de la fixture uniquement |
 | AB-M3-05..06 | Ordonnanceur, actions et effets typés | `scheduler.rs`, `vm.rs`, `effects.rs` | ordre stable, reprise sans doublon, actions `StartConversation`/`ExecuteScript` | autres actions NWScript et bus `forge_gameplay` non couverts |
-| AB-M3-07..10 | Dialogue, journal, objet, porte, combat, reprise | `scenario.rs`, `tests/m3_scenario.rs` | 4 branches, journal 10/20/30, or 50, 2 transitions, reprise idempotente | pas de suspension mi-VM, pas de JRL/TLK complet |
+| AB-M3-07..10 | Dialogue, journal, objet, porte, combat, reprise | `scenario.rs`, `tests/m3_scenario.rs` | 4 branches, journal 10/20/30, or 50, 2 transitions, reprise idempotente | continuation VM sérialisable mais non suspendue dans le scénario ; pas de JRL/TLK complet |
 | AB-M3-11..13 | Diagnostics, preuve, matrice | `M3_RUNTIME.md`, campagne `m3/`, `COMPATIBILITY_MATRIX.md` | rapport JSON, log de tests, hash | preuve headless, aucune capture M3 |
 | AB-M4-01..03 | Profil, combat, personnages | `crates/forge_nwn_rules`, `docs/ADR/ADR-0064`, `nwn-rules-profile.v1.json` | 46 tests rules, ADR, profil validé, attaques spéciales | pas de tables 2DA complètes |
 | AB-M4-04..06 | Objets, sorts, factions/IA | `inventory.rs`, `spells.rs`, `factions.rs`, `combat.rs`, `ai.rs` | magasin transactionnel, 4 sorts dont zone, perception, spécial | loot tables, sorts complets et pathfinding non couverts |
@@ -86,19 +86,19 @@ Ne pas nettoyer, réinitialiser ou committer les fichiers non suivis ci-dessus.
 | AB-M2 : `cargo test -p forge_project --test module_package --test game_save_host` | 58 + 9 réussis | 7 nov. 2026 |
 | AB-M2 : Clippy ciblé `--no-deps` | OK sur les crates bridge/runtime/CLI/visual | 7 nov. 2026 |
 | AB-M2 : `cargo check -p forge_studio --bin forge-studio` | OK ; 2 tests `aurora_import` | 7 nov. 2026 |
-| AB-M3 : `cargo test -p forge_nwn_runtime` | 12 unitaires + 2 scénario + 7 NCS fixture = 21 réussis, 0 échec | 8 nov. 2026 |
-| AB-M3 : `cargo test -p forge_aurora_runtime -p forge_aurora_bridge -p forge_cli` | 27 réussis, 0 échec | 8 nov. 2026 |
-| AB-M3 : `forge_cli aurora-scenario` | journal `[10,20,30]`, or 50, 2 transitions, 11 natives, 0 non supporté, reprise idempotente | 8 nov. 2026 |
+| AB-M3 : `cargo test -p forge_nwn_runtime` | 30 unitaires + 2 scénario + 9 NCS fixture + 2 perf = 43 réussis, 0 échec | 8 nov. 2026 |
+| AB-M3 : `cargo test -p forge_aurora_runtime -p forge_aurora_bridge -p forge_cli` | 30 réussis, 0 échec | 8 nov. 2026 |
+| AB-M3 : `forge_cli aurora-scenario` | journal `[10,20,30]`, or 50, 2 transitions, 39 effets, 11 natives appelées, 0 non supporté, reprise idempotente | 8 nov. 2026 |
 | AB-M3 : Clippy ciblé `--no-deps` | OK sur `forge_nwn_runtime`, runtime, bridge et CLI | 8 nov. 2026 |
 | AB-M3 : `cargo fmt -p … -- --check` | OK sur les quatre crates touchées | 8 nov. 2026 |
-| AB-M4 : `cargo test -p forge_nwn_rules` | 40 réussis, 0 échec | 8 nov. 2026 |
+| AB-M4 : `cargo test -p forge_nwn_rules` | 46 réussis, 0 échec | 8 nov. 2026 |
 | AB-M4 : `cargo test -p forge_nwn_runtime` | 30 unitaires + 2 M3 + 1 M4 perf + 1 M5 perf + 9 NCS = 43 réussis | 8 nov. 2026 |
 | AB-M4 : `cargo test -p forge_cli` | 3 + 7 = 10 réussis | 8 nov. 2026 |
 | AB-M4 : `forge_cli aurora-gameplay --seed 2026` | gardien vaincu en 2 rounds, 1 dégât subi, 1 PV soigné, quête terminée, reprise idempotente | 8 nov. 2026 |
 | AB-M4 : `cargo test -p forge_nwn_runtime --test m4_perf` | 20 essais, moyenne 10,325 ms, p95 13,368 ms | 8 nov. 2026 |
 | AB-M4 : Clippy ciblé `--no-deps` | OK sur `forge_nwn_rules`, `forge_nwn_runtime` et `forge_cli` | 8 nov. 2026 |
 | AB-M4 : `cargo test -p forge_gameplay --lib` | 21 réussis, 0 échec ; ruleset natif non modifié | 8 nov. 2026 |
-| AB-M5 : `cargo test -p forge_nwn_rules` | 40 réussis, 0 échec | 8 nov. 2026 |
+| AB-M5 : `cargo test -p forge_nwn_rules` | 46 réussis, 0 échec | 8 nov. 2026 |
 | AB-M5 : `cargo test -p forge_nwn_runtime` | 30 unitaires + 2 M3 + 1 M4 perf + 1 M5 perf + 9 NCS = 43 réussis | 8 nov. 2026 |
 | AB-M5 : `cargo test -p forge_aurora_runtime` | 8 unitaires + 2 intégration + 1 transitions = 11 réussis | 8 nov. 2026 |
 | AB-M5 : `cargo test -p forge_cli` | 3 + 7 = 10 réussis | 8 nov. 2026 |
@@ -175,7 +175,7 @@ réel et aucune parité visuelle ne sont revendiqués.
 | AB-M3-01 | `done` | `M3_RUNTIME.md` : événements, contexte, ordre, non supportés |
 | AB-M3-02 | `done` | parseur NCS borné + corpus de troncatures/mutations |
 | AB-M3-03 | `done` | VM déterministe et suspension/reprise `VmContinuation` |
-| AB-M3-04 | `done` | registre 11 natives supportées, 4 déclarées non supportées |
+| AB-M3-04 | `done` | registre 15 natives supportées ; actions NWScript limitées |
 | AB-M3-05 | `done` (partiel) | ordonnanceur différé, actions `StartConversation`/`ExecuteScript` ; autres actions hors périmètre |
 | AB-M3-06 | `done` (partiel) | effets typés, politique de permission, reçus ; pas de bus `forge_gameplay` |
 | AB-M3-07 | `done` | 4 branches conditionnelles prouvées |
@@ -294,7 +294,7 @@ Ne jamais convertir un contrôle non exécuté en `PASS`. Ne jamais supprimer un
 - **Tâches :** `AB-M1-17` à `AB-M1-21`.
 - **Livrables :** crate `crates/forge_aurora_bridge` (`manifest.rs`, `validate.rs`, `import.rs`,
   `coordinate.rs`, `error.rs`), miroir gelé `docs/aurora-bridge/contract/module-migration-bundle-v1.schema.json`,
-  `docs/aurora-bridge/CONTRACT.lock.json` (`frozen`, SHA-256 `342b3316…`), fixture
+  `docs/aurora-bridge/CONTRACT.lock.json` (`frozen`, SHA-256 `4844af0d…` ; miroir `342b3316…`), fixture
   `crates/forge_aurora_bridge/tests/fixtures/ab_proving.module-migration-v1/`.
 - **Validation :** `validate_bundle` vérifie version, droits, scope d'intégrité, hashes, tailles,
   chemins relatifs sûrs, absence de symlinks, inventaire exact des fichiers module et area,
@@ -335,22 +335,23 @@ Ne jamais convertir un contrôle non exécuté en `PASS`. Ne jamais supprimer un
 
 - **Tâches :** `AB-M3-01` à `AB-M3-13`.
 - **Spécification :** `docs/aurora-bridge/M3_RUNTIME.md` documente les événements réellement
-  traités, les événements non traités, le sous-ensemble NCS, les 11 natives supportées et les
-  4 natives déclarées non supportées.
+  traités, les événements non traités, le sous-ensemble NCS, les 15 natives supportées et les
+  actions NWScript restant hors périmètre.
 - **Runtime :** crate `forge_nwn_runtime` avec parseur NCS borné, VM déterministe, registre de
-  natives, scheduler différé, effets typés et scénario `M3Scenario`.
+  natives, scheduler différé, effets typés avec politique de permission et reçus, états de quête
+  et de porte, continuation VM sérialisable et scénario `M3Scenario`.
 - **Scénario :** `forge_cli aurora-scenario` exécute `ab_mod_load`, `ab_camp_enter`, quatre branches
   de dialogue, la crypte, le trigger différé, le coffre, le gardien, la porte, la récompense et la
-  reprise. Résultat : journal `[10, 20, 30]`, or 50, `AB_RELIC`, 2 transitions, 35 effets,
-  11 natives, 0 non supporté, reprise idempotente.
+  reprise. Résultat : journal `[10, 20, 30]`, or 50, `AB_RELIC`, 2 transitions, 39 effets,
+  11 natives appelées, 0 non supporté, reprise idempotente.
 - **Preuves :** `Preuves-et-analyses/actives/aurora-bridge/m3/` avec `m3-report.json`
-  (SHA-256 `7d4f4c07…`), `m3-tests.log`, `m3-consumer-tests.log`, `m3-cli.log`,
+  (SHA-256 `8eb0ad51…`), `m3-tests.log`, `m3-consumer-tests.log`, `m3-cli.log`,
   `m3-clippy.log` et `README.md`.
-- **Validations :** `forge_nwn_runtime` 12 unitaires + 2 scénario + 7 NCS = 21 réussis ;
-  runtime/bridge/CLI 27 réussis ; Clippy ciblé `--no-deps` OK ; fmt ciblé OK.
-- **Limites :** pas de natives d'action (`AssignCommand`, `DelayCommand`, `ExecuteScript`,
-  `ActionDoCommand`), pas de suspension mi-VM, pas de JRL/TLK complet, pas de capture M3, pas de
-  bus `forge_gameplay`/physique/permissions, événements non listés non supportés.
+- **Validations :** `forge_nwn_runtime` 30 unitaires + 2 scénario + 9 NCS + 2 perf = 43 réussis ;
+  runtime/bridge/CLI 30 réussis ; Clippy ciblé `--no-deps` OK ; fmt ciblé OK.
+- **Limites :** actions NWScript de déplacement/attaque/sorts non couvertes, continuation VM non
+  suspendue dans le scénario, JRL/TLK complet absent, pas de capture M3, pas de bus
+  `forge_gameplay`/physique, événements non listés non supportés.
 - **Prochaine action :** M4 - compatibilité gameplay NWN.
 
 ### 2026-11-08 - M4 terminé localement avec réserves

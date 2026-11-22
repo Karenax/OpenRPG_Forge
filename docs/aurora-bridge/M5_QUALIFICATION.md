@@ -1,6 +1,6 @@
 # Qualification M5 - campagne, traces et reprise
 
-**Version :** 8 novembre 2026.
+**Version :** 8 novembre 2026 ; mise à jour du 13 novembre 2026.
 **Statut :** M5 **partiel** : la qualification technique du scénario synthétique est exécutée ; le
 module NWN hétérogène réel, la preuve visuelle Studio, l'oracle NWN local et l'archivage final ne
 sont pas prouvés. La validation Khronos couvre 10 GLB du Studio et la SBOM couvre le graphe Cargo

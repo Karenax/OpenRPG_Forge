@@ -1,6 +1,6 @@
 # Runtime M3 - quête scriptée de bout en bout
 
-**Version :** 8 novembre 2026.
+**Version :** 8 novembre 2026 ; mise à jour du 13 novembre 2026.
 **Portée :** sous-ensemble vérifié de la fixture `ab_proving` du bundle
 `module-migration-bundle@1.0.0`. Ce document ne décrit pas une compatibilité NWN générale.
 **Code :** `crates/forge_nwn_runtime`, complété par `forge_aurora_runtime` et `forge_cli`.
@@ -180,13 +180,15 @@ Le module n'est jamais déclaré complet si la liste `unsupported` n'est pas vid
 ## 11. Limites explicites
 
 - pas de compatibilité NWN générale, pas de ruleset D&D, pas de combat d20 ;
-- pas de natives d'action, de heartbeat ni de files d'action NWScript ;
-- suspension d'une instruction VM supportée au niveau VM, mais non encore intégrée à la sauvegarde
-  M3/M4 de scénario ;
+- actions NWScript de déplacement, attaque, sorts et combat non couvertes ; les actions
+  `StartConversation`/`ExecuteScript` passent par `AssignCommand`, `DelayCommand`,
+  `ActionDoCommand` et `ExecuteScript` ;
+- continuation VM sérialisable et incluse dans `M3Save`, mais non suspendue au milieu du scénario M3 ;
 - pas de projection JRL/TLK/2DA complète ;
 - pas de chargement visuel des modèles NWN pour M3 ; la preuve est headless ;
 - chaînes NCS non UTF-8 décodées avec remplacement, pas de table de code page ;
-- pas de bus de commandes `forge_gameplay`, de permissions ou de physique dans l'adaptateur M3 ;
+- politique de permission interne au runtime, mais pas de bus de commandes `forge_gameplay` ni de
+  physique dans l'adaptateur M3 ;
 - les événements non listés en section 2 restent non supportés.
 
 ## 12. Reproduction
