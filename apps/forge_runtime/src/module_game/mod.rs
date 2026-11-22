@@ -1,5 +1,6 @@
 //! Generic installed-module entry point shared by every admitted adventure.
 mod companions;
+mod cooperative;
 mod environment;
 mod evidence;
 mod evidence_contract;
@@ -36,6 +37,112 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn 
     run_inner(arguments, false, false)
 }
 
+pub fn run_cooperative(
+    server: bool,
+    config: OsString,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<_> = arguments.into_iter().collect();
+    let admitted = cooperative_preflight(arguments.iter().cloned())?;
+    let path = std::path::Path::new(&config);
+    if server {
+        return cooperative::server::run(path, &admitted.loaded);
+    }
+    if !admitted.loaded.manifest.passages.is_empty() {
+        return cooperative::scene_switch::run(path, &arguments, admitted);
+    }
+    run_cooperative_scene(path, admitted, None)
+}
+
+/// The module client uses a fresh renderer process when changing areas.
+pub fn run_cooperative_zone_worker(
+    config: OsString,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    cooperative::scene_switch::exit_with_parent()?;
+    let admitted = cooperative_preflight(arguments)?;
+    if admitted.loaded.manifest.passages.is_empty() {
+        return Err("Ce module ne contient aucun passage.".into());
+    }
+    let change = cooperative::scene_switch::Destination::default();
+    run_cooperative_scene(
+        std::path::Path::new(&config),
+        admitted,
+        Some(change.clone()),
+    )?;
+    change.report()?;
+    Ok(())
+}
+
+fn cooperative_preflight(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<PreparedModuleStart, Box<dyn Error>> {
+    let admitted = preflight(arguments, false, false)?;
+    if admitted.options.expected_zone.is_none()
+        || admitted.options.expected_package_manifest.is_none()
+    {
+        return Err("La partie coopérative exige les empreintes du paquet et de la zone.".into());
+    }
+    Ok(admitted)
+}
+
+fn run_cooperative_scene(
+    config: &std::path::Path,
+    admitted: PreparedModuleStart,
+    destination: Option<cooperative::scene_switch::Destination>,
+) -> Result<(), Box<dyn Error>> {
+    let client = cooperative::client::Client::open(config, &admitted.loaded, destination)?;
+    scene::run(
+        admitted.options,
+        admitted.loaded,
+        false,
+        false,
+        admitted.default_display_mode,
+        Some(client),
+    )?;
+    Ok(())
+}
+
+/// Exercise the server's inputs through the installed-module admission path.
+#[cfg(feature = "qualification")]
+pub fn check_server_module(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    use forge_gameplay::GameSession;
+    use forge_project::authoring::playtest::PlaytestSnapshot;
+
+    let admitted = preflight(arguments, false, false)?;
+    let zone_pins = admitted
+        .options
+        .expected_zone
+        .ok_or("Server module check requires the reviewed zone and archive hashes")?;
+    let package_pin = admitted
+        .options
+        .expected_package_manifest
+        .ok_or("Server module check requires the installed package manifest hash")?;
+    let snapshot = PlaytestSnapshot::from_zone(admitted.loaded.zone.head(), zone_pins.head_hash)?;
+    let document = snapshot
+        .gameplay()
+        .cloned()
+        .ok_or("Server module check requires an authored gameplay document")?;
+    let session = GameSession::new(document, zone_pins.head_hash)?;
+    let report = serde_json::json!({
+        "schema": "forge.server-module-check.v1",
+        "module_id": session.document().module_id,
+        "area_id": session.document().area_id,
+        "head_hash": session.source_hash(),
+        "archive_sha256": zone_pins.archive_sha256,
+        "package_manifest_sha256": package_pin,
+        "functional_hash": session.document().functional_hash()?,
+        "actor_count": session.state().actors.len(),
+        "object_count": session.state().objects.len(),
+        "quest_count": session.state().quests.len(),
+    });
+    serde_json::to_writer_pretty(std::io::stdout().lock(), &report)?;
+    println!();
+    Ok(())
+}
+
 #[cfg(feature = "qualification")]
 pub fn run_water_qualification(
     arguments: impl IntoIterator<Item = OsString>,
@@ -62,6 +169,7 @@ fn run_inner(
         water_qualification,
         source_graph_qualification,
         admitted.default_display_mode,
+        None,
     )
     .map_err(Into::into)
 }

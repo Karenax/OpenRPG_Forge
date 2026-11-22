@@ -108,8 +108,10 @@ impl AuthoringHost {
                 )?);
             }
             WorkspaceHostRequest::Preview { request } => {
+                let workspace = self.workspace()?;
+                workspace.validate_passage_request(&request)?;
                 receipt = Some(
-                    self.workspace()?
+                    workspace
                         .session()
                         .preview(&request)
                         .map_err(|e| e.to_string())?,
@@ -166,7 +168,9 @@ impl AuthoringHost {
             .pending_audit
             .clone()
             .unwrap_or_else(AuditStamp::legacy);
-        self.workspace()?
+        let workspace = self.workspace()?;
+        workspace.validate_passage_request(request)?;
+        workspace
             .session_mut()
             .execute_with_audit(request, audit)
             .map_err(|error| error.to_string())

@@ -48,6 +48,8 @@ pub struct GameKitManifest {
     pub launcher_contract: String,
     pub launcher: String,
     pub module_runtime: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cooperative: bool,
     pub rights: Rights,
     pub license_paths: Vec<String>,
     pub files: Vec<Entry>,
@@ -504,6 +506,11 @@ impl VerifiedGameKit {
         self.manifest.rights == Rights::Redistributable
     }
 
+    #[must_use]
+    pub fn supports_local_cooperation(&self) -> bool {
+        self.manifest.local_cooperative
+    }
+
     /// `manifest_bytes` must be anchored in the installed Studio's own build.
     pub fn read(root: &Path, manifest_bytes: &[u8]) -> Result<Self> {
         if manifest_bytes.is_empty() || manifest_bytes.len() > MAX_KIT_MANIFEST_BYTES {
@@ -518,7 +525,7 @@ impl VerifiedGameKit {
         for entry in &kit.files {
             verify_kit_file(&root, entry)?;
         }
-        reject_known_aube_launcher(&root, &kit)?;
+        verify_kit_contracts(&root, &kit)?;
         verify_notices(&root, &kit)?;
         if kit.rights == Rights::Redistributable {
             verify_kit_rights_review(&root, &kit)?;
@@ -532,30 +539,47 @@ impl VerifiedGameKit {
     }
 }
 
-fn reject_known_aube_launcher(root: &Path, kit: &GameKitManifest) -> Result<()> {
+fn verify_kit_contracts(root: &Path, kit: &GameKitManifest) -> Result<()> {
     const AUBE_MARKER: &[u8] = b"FORGE_LAUNCHER_AUBE_FRONTEND_READY";
-    let path = manifest::confined(root, &kit.launcher)?;
+    let launcher = manifest::confined(root, &kit.launcher)?;
+    if has_binary_marker(&launcher, AUBE_MARKER)? {
+        return Err("The Aube reference launcher is not a generic game kit".into());
+    }
+    if kit.local_cooperative
+        && (!has_binary_marker(
+            &launcher,
+            manifest::COOPERATIVE_LAUNCHER_CONTRACT.as_bytes(),
+        )? || !has_binary_marker(
+            &manifest::confined(root, &kit.module_runtime)?,
+            manifest::COOPERATIVE_RUNTIME_CONTRACT.as_bytes(),
+        )?)
+    {
+        return Err("The game kit's cooperative launcher or runtime is incompatible".into());
+    }
+    Ok(())
+}
+
+fn has_binary_marker(path: &Path, marker: &[u8]) -> Result<bool> {
     let mut file = File::open(path).map_err(|error| error.to_string())?;
-    let mut buffer = vec![0_u8; 64 * 1024 + AUBE_MARKER.len()];
+    let mut buffer = vec![0_u8; 64 * 1024 + marker.len()];
     let mut carry = 0;
     loop {
         let read = file
             .read(&mut buffer[carry..])
             .map_err(|error| error.to_string())?;
         if read == 0 {
-            break;
+            return Ok(false);
         }
         let size = carry + read;
         if buffer[..size]
-            .windows(AUBE_MARKER.len())
-            .any(|window| window == AUBE_MARKER)
+            .windows(marker.len())
+            .any(|window| window == marker)
         {
-            return Err("The Aube reference launcher is not a generic game kit".into());
+            return Ok(true);
         }
-        carry = size.min(AUBE_MARKER.len() - 1);
+        carry = size.min(marker.len() - 1);
         buffer.copy_within(size - carry..size, 0);
     }
-    Ok(())
 }
 
 fn validate_kit_shape(kit: &GameKitManifest) -> Result<()> {
@@ -591,6 +615,8 @@ fn validate_kit_shape(kit: &GameKitManifest) -> Result<()> {
             || entry.bytes > manifest::MAX_FILE_BYTES
             || key == "package-manifest.json"
             || key == manifest::STANDALONE_GAME_MANIFEST
+            || key == manifest::LOCAL_COOPERATIVE_MARKER
+            || key.starts_with("game/cooperative.local/")
             || key.starts_with(".forge-storage/")
             || !names.insert(key)
         {
@@ -829,8 +855,16 @@ pub fn build_candidate_with_presentation(
         expected_workspace,
         modules,
         presentation,
-        kit.manifest.rights.clone(),
+        GameBuildOptions {
+            rights: kit.manifest.rights.clone(),
+            local_cooperative: false,
+        },
     )
+}
+
+pub struct GameBuildOptions {
+    pub rights: Rights,
+    pub local_cooperative: bool,
 }
 
 /// A reviewed kit can also be used for a local-only game. The chosen game
@@ -842,10 +876,14 @@ pub fn build_candidate_in_scope(
     expected_workspace: ContentHash,
     modules: &[ExportedModule],
     presentation: Option<&crate::game_presentation::PresentationBundle>,
-    rights: Rights,
+    options: GameBuildOptions,
 ) -> Result<GameCandidate> {
-    if rights == Rights::Redistributable && !kit.supports_redistribution() {
+    let rights = &options.rights;
+    if *rights == Rights::Redistributable && !kit.supports_redistribution() {
         return Err("This game kit permits private export only".into());
+    }
+    if options.local_cooperative && !kit.supports_local_cooperation() {
+        return Err("Cette version du Studio ne peut pas exporter la coopération locale.".into());
     }
     game.validate().map_err(|error| error.to_string())?;
     if game.source_workspace_hash() != expected_workspace {
@@ -867,6 +905,7 @@ pub fn build_candidate_in_scope(
         return Err("Selected game modules are incomplete".into());
     }
     let mut ids = BTreeSet::new();
+    let mut needs_passages = false;
     for module in modules {
         manifest::no_links(&module.package_path)?;
         if !selected.contains(&module.module_id)
@@ -875,12 +914,24 @@ pub fn build_candidate_in_scope(
         {
             return Err("Game module selection or package pin differs".into());
         }
-        let verified = VerifiedGameModule::read_archive_for_scope(&module.package_path, &rights)?;
+        let verified = VerifiedGameModule::read_archive_for_scope(&module.package_path, rights)?;
+        needs_passages |= verified.has_passages();
         if verified.module_id() != module.module_id
             || verified.transport_revision().to_string() != module.transport_manifest_sha256
         {
             return Err("Game module transport revision differs".into());
         }
+    }
+    if needs_passages
+        && (!options.local_cooperative
+            || !has_binary_marker(
+                &manifest::confined(&kit.root, &kit.manifest.module_runtime)?,
+                manifest::COOPERATIVE_PASSAGE_RUNTIME_CONTRACT.as_bytes(),
+            )?)
+    {
+        return Err(
+            "Les passages entre zones exigent un export coopératif et un kit compatible.".into(),
+        );
     }
     manifest::safe_chain(output_root)?;
     fs::create_dir_all(output_root).map_err(|error| error.to_string())?;
@@ -896,7 +947,7 @@ pub fn build_candidate_in_scope(
         expected_workspace,
         modules,
         presentation,
-        rights,
+        options,
     );
     match result {
         Ok(mut candidate) => {
@@ -924,8 +975,12 @@ fn assemble(
     expected_workspace: ContentHash,
     modules: &[ExportedModule],
     presentation: Option<&crate::game_presentation::PresentationBundle>,
-    rights: Rights,
+    options: GameBuildOptions,
 ) -> Result<GameCandidate> {
+    let GameBuildOptions {
+        rights,
+        local_cooperative,
+    } = options;
     let source = temporary.join(".application-source");
     fs::create_dir(&source).map_err(|error| error.to_string())?;
     for entry in &kit.manifest.files {
@@ -935,6 +990,12 @@ fn assemble(
     fs::create_dir_all(game_path.parent().ok_or("Game manifest parent missing")?)
         .map_err(|error| error.to_string())?;
     write_new(&game_path, &crate::json(game)?)?;
+    if local_cooperative {
+        write_new(
+            &manifest::confined(&source, manifest::LOCAL_COOPERATIVE_MARKER)?,
+            manifest::LOCAL_COOPERATIVE_MARKER_BYTES,
+        )?;
+    }
     let mut license_paths = kit.manifest.license_paths.clone();
     if let Some(bundle) = presentation {
         license_paths.extend(bundle.write(&source, game.configuration())?);

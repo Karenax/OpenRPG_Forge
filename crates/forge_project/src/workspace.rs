@@ -1,4 +1,5 @@
 //! Engine-neutral workspace head (ADR-0016). No filesystem or implicit adoption.
+use crate::module_package::{ModulePassage, passages};
 use forge_core::{AreaId, ContentHash, ModuleId, ProjectId, Revision, canonical_json_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -63,6 +64,8 @@ pub struct ModuleEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator: Option<ModuleCreatorReference>,
     pub zones: Vec<ZoneReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passages: Vec<ModulePassage>,
 }
 
 /// Immutable shared definition, published with all materialized zone references.
@@ -128,6 +131,8 @@ pub enum WorkspaceError {
     Creator(&'static str),
     #[error("invalid game configuration: {0}")]
     Game(&'static str),
+    #[error("invalid zone passage: {0}")]
+    Passage(&'static str),
     #[error("invalid workspace JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("cannot hash workspace: {0}")]
@@ -147,6 +152,14 @@ impl Default for WorkspaceHead {
 
 impl WorkspaceHead {
     fn expected_schema_version(&self) -> u32 {
+        if self
+            .projects
+            .iter()
+            .flat_map(|project| &project.modules)
+            .any(|module| !module.passages.is_empty())
+        {
+            return 4;
+        }
         if self.projects.iter().any(|project| project.game.is_some()) {
             return 3;
         }
@@ -203,6 +216,11 @@ impl WorkspaceHead {
                         return Err(WorkspaceError::Limit("zones"));
                     }
                 }
+                passages::validate(
+                    &module.passages,
+                    module.zones.iter().map(|zone| zone.area_id),
+                )
+                .map_err(WorkspaceError::Passage)?;
             }
         }
         Ok(())
@@ -322,6 +340,7 @@ impl WorkspaceHead {
                 origin: None,
                 creator: None,
                 zones: Vec::new(),
+                passages: Vec::new(),
             },
         )
     }
@@ -403,8 +422,37 @@ impl WorkspaceHead {
                 origin: Some(origin),
                 creator: None,
                 zones: Vec::new(),
+                passages: Vec::new(),
             },
         )
+    }
+
+    /// Replace the reviewed links without changing any of the area revisions.
+    fn with_passages(
+        &self,
+        project_id: ProjectId,
+        module_id: ModuleId,
+        passages: &[ModulePassage],
+    ) -> Result<Self, WorkspaceError> {
+        let mut proposed = self.clone();
+        let module = proposed
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id)
+            .and_then(|project| {
+                project
+                    .modules
+                    .iter_mut()
+                    .find(|module| module.id == module_id)
+            })
+            .ok_or(WorkspaceError::Passage("module is absent from the project"))?;
+        if module.passages == passages {
+            return Err(WorkspaceError::Passage("no change"));
+        }
+        module.passages = passages.to_vec();
+        proposed.schema_version = proposed.expected_schema_version();
+        proposed.validate()?;
+        Ok(proposed)
     }
 
     fn with_module_package(

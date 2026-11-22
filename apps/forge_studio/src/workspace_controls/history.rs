@@ -51,6 +51,9 @@ fn label(action: &WorkspaceAction) -> String {
             format!("Import du module « {} »", module.name)
         }
         WorkspaceAction::ConfigureGame { .. } => "Configuration du jeu".into(),
+        WorkspaceAction::ConfigurePassages { .. } => {
+            "Configuration des passages entre zones".into()
+        }
         WorkspaceAction::AttachZone { .. } => {
             "Ajout d’une zone au module (création ou adoption)".into()
         }

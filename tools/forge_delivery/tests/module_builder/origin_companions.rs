@@ -168,6 +168,7 @@ fn private_origin_keeps_all_source_companions_on_a_retouched_secondary_area() {
         primary_head,
         workspace_hash: None,
         creator: admitted.creator.clone(),
+        passages: admitted.passages.clone(),
         zones: vec![
             ModuleAreaArchive {
                 area_id: primary_area,
@@ -357,6 +358,7 @@ fn private_origin_scene_wind_preserves_real_module_companions() {
         primary_head,
         workspace_hash: None,
         creator: admitted.creator.clone(),
+        passages: admitted.passages.clone(),
         zones,
         source_blobs,
     };

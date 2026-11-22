@@ -134,6 +134,14 @@ pub fn build_module_with_history(
         "studio/module/{}",
         snapshot.workspace_hash.unwrap_or(snapshot.primary_head)
     );
+    if !snapshot.passages.is_empty() {
+        prepared.module.passages = snapshot.passages.clone();
+        prepared.module.compatibility.module_api_version = prepared
+            .module
+            .compatibility
+            .module_api_version
+            .max(forge_project::module_package::MODULE_PASSAGES_API_VERSION);
+    }
     update_proof(&mut prepared, snapshot)?;
     for source in &snapshot.zones {
         prepared

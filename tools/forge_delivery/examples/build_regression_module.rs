@@ -323,6 +323,7 @@ fn build(
         fish_profiles: Vec::new(),
             vegetation: Vec::new(),
         creator: None,
+        passages: Vec::new(),
         schema:MODULE_PACKAGE_SCHEMA.into(),version:MODULE_PACKAGE_VERSION,project_id,module_id,name:name.into(),module_version:module_version.into(),
         compatibility:ModuleCompatibility { engine_version:orpmod::ENGINE_VERSION.into(),module_api_version:orpmod::MODULE_API_VERSION },
         provenance:ModuleProvenance { publisher:"OpenRPG Forge".into(),source:source.into(),source_revision:source_revision.into(),rights:module_rights,license_paths:license_paths.clone(),proof_paths,credits_path:"CREDITS.txt".into() },

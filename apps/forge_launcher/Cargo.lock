@@ -944,7 +944,9 @@ name = "forge_launcher_prototype"
 version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
+ "forge_core",
  "forge_delivery",
+ "getrandom 0.4.3",
  "serde",
  "serde_json",
  "tauri",

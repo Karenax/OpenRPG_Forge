@@ -1,6 +1,64 @@
 //! Native entry point for any admitted Forge module.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--coop-zone-worker") {
+        let config = args
+            .next()
+            .ok_or("Cooperative configuration path required")?;
+        return forge_runtime::module_game::run_cooperative_zone_worker(config, args);
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--verify-local-cooperative"))
+    {
+        println!("{}", forge_delivery::manifest::COOPERATIVE_RUNTIME_CONTRACT);
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify-cooperative-passages")
+    {
+        println!(
+            "{}",
+            forge_delivery::manifest::COOPERATIVE_PASSAGE_RUNTIME_CONTRACT
+        );
+        return Ok(());
+    }
+    if let Some(mode) = std::env::var_os("FORGE_COOPERATIVE_ROLE") {
+        let config = std::env::var_os("FORGE_COOPERATIVE_CONFIG")
+            .ok_or("Cooperative configuration path required")?;
+        if mode != "server" && mode != "client" {
+            return Err("Unknown cooperative role".into());
+        }
+        return forge_runtime::module_game::run_cooperative(
+            mode == "server",
+            config,
+            std::env::args_os().skip(1),
+        );
+    }
+    #[cfg(feature = "qualification")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if let Some(mode) = args.next()
+            && (mode == "--coop-server" || mode == "--coop-client")
+        {
+            let config = args
+                .next()
+                .ok_or("Cooperative configuration path required")?;
+            return forge_runtime::module_game::run_cooperative(
+                mode == "--coop-server",
+                config,
+                args,
+            );
+        }
+    }
+    #[cfg(feature = "qualification")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--check-server-module")
+    {
+        return forge_runtime::module_game::check_server_module(std::env::args_os().skip(2));
+    }
     #[cfg(feature = "qualification")]
     if std::env::args_os()
         .nth(1)

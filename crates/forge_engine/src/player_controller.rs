@@ -17,7 +17,7 @@ use bevy_rapier3d::{
     },
 };
 use forge_core::ContentHash;
-use forge_project::PlayerControllerProfileDocument;
+use forge_project::{PlayerControllerProfile, PlayerControllerProfileDocument};
 use std::{error::Error, fmt};
 
 const CAMERA_COLLISION_MARGIN_M: f32 = 0.05;
@@ -374,6 +374,7 @@ pub struct PlayerRuntimeSnapshot {
     pub fixed_tick: u64,
     /// Inclusive high-water mark of the last coalesced command batch applied by `Drive`.
     pub last_applied_sequence: Option<u64>,
+    pub applied_command: PlayerControlCommand,
     pub player_position: Vec3,
     pub desired_translation: Vec3,
     pub effective_translation: Vec3,
@@ -399,6 +400,7 @@ impl Default for PlayerRuntimeSnapshot {
             profile_content_hash: None,
             fixed_tick: 0,
             last_applied_sequence: None,
+            applied_command: PlayerControlCommand::default(),
             player_position: Vec3::ZERO,
             desired_translation: Vec3::ZERO,
             effective_translation: Vec3::ZERO,
@@ -489,6 +491,61 @@ impl Default for PlayerMotionState {
             fixed_tick: 0,
             last_desired_translation: Vec3::ZERO,
         }
+    }
+}
+
+impl PlayerMotionState {
+    /// Advance one body's movement from the admitted input and its horizontal heading.
+    /// The caller runs Rapier and observes the resulting pose after writeback.
+    pub fn drive(
+        &mut self,
+        controller: &mut KinematicCharacterController,
+        profile: &PlayerControllerProfile,
+        command: PlayerControlCommand,
+        horizontal_rotation: Quat,
+        delta_seconds: f32,
+        sliding_down_slope: bool,
+    ) {
+        let right = horizontal_rotation * Vec3::X;
+        let forward = horizontal_rotation * Vec3::NEG_Z;
+        let direction =
+            (right * command.move_axis.x + forward * command.move_axis.y).normalize_or_zero();
+        let speed = profile.walk_speed_mps
+            * if command.sprint {
+                profile.sprint_multiplier
+            } else {
+                1.0
+            };
+        let acceleration = if direction == Vec3::ZERO {
+            profile.braking_mps2
+        } else {
+            profile.acceleration_mps2
+        };
+        self.horizontal_velocity = move_towards(
+            self.horizontal_velocity,
+            direction * speed,
+            acceleration * delta_seconds,
+        );
+        if self.grounded && self.vertical_velocity_mps < 0.0 {
+            self.vertical_velocity_mps = 0.0;
+        }
+        if command.jump && self.grounded {
+            self.vertical_velocity_mps = profile.jump_speed_mps;
+            self.grounded = false;
+        }
+        self.vertical_velocity_mps += profile.gravity_mps2 * delta_seconds;
+
+        let desired_translation = self.horizontal_velocity * delta_seconds
+            + Vec3::Y * self.vertical_velocity_mps * delta_seconds;
+        // Retain the downward probe without accumulating Rapier's lateral nudge
+        // while resting on walkable ground.
+        controller.slide = !self.grounded
+            || self.horizontal_velocity != Vec3::ZERO
+            || self.vertical_velocity_mps > 0.0
+            || sliding_down_slope;
+        controller.translation = Some(desired_translation);
+        self.fixed_tick = self.fixed_tick.saturating_add(1);
+        self.last_desired_translation = desired_translation;
     }
 }
 
@@ -683,21 +740,7 @@ fn spawn_player_controller(
             controller_profile.capsule_half_segment_m,
             controller_profile.capsule_radius_m,
         ),
-        KinematicCharacterController {
-            up: Vec3::Y,
-            offset: CharacterLength::Absolute(0.01),
-            slide: true,
-            autostep: Some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(controller_profile.max_step_height_m),
-                min_width: CharacterLength::Absolute(controller_profile.min_step_width_m),
-                include_dynamic_bodies: false,
-            }),
-            max_slope_climb_angle: controller_profile.max_slope_climb_degrees.to_radians(),
-            min_slope_slide_angle: controller_profile.min_slope_slide_degrees.to_radians(),
-            snap_to_ground: Some(CharacterLength::Absolute(controller_profile.ground_snap_m)),
-            filter_flags: QueryFilterFlags::EXCLUDE_SENSORS,
-            ..default()
-        },
+        character_controller(controller_profile),
         PlayerMotionState::default(),
         Transform::from_translation(spawn_point.0),
         if camera_mode.0 == PlayerCameraMode::FirstPerson {
@@ -767,6 +810,25 @@ fn spawn_player_controller(
     snapshot.camera_pitch_radians = rig.pitch_radians;
     snapshot.camera_boom_distance_m = rig.boom_distance_m;
     snapshot.camera_vertical_fov_radians = vertical_fov_degrees.to_radians();
+}
+
+#[must_use]
+pub fn character_controller(profile: &PlayerControllerProfile) -> KinematicCharacterController {
+    KinematicCharacterController {
+        up: Vec3::Y,
+        offset: CharacterLength::Absolute(0.01),
+        slide: true,
+        autostep: Some(CharacterAutostep {
+            max_height: CharacterLength::Absolute(profile.max_step_height_m),
+            min_width: CharacterLength::Absolute(profile.min_step_width_m),
+            include_dynamic_bodies: false,
+        }),
+        max_slope_climb_angle: profile.max_slope_climb_degrees.to_radians(),
+        min_slope_slide_angle: profile.min_slope_slide_degrees.to_radians(),
+        snap_to_ground: Some(CharacterLength::Absolute(profile.ground_snap_m)),
+        filter_flags: QueryFilterFlags::EXCLUDE_SENSORS,
+        ..default()
+    }
 }
 
 #[allow(
@@ -867,57 +929,21 @@ fn drive_player_controller(
     }
     camera_rig.apply_look(command.look_delta, &profile.0.camera);
 
-    let delta_seconds = fixed_time.timestep().as_secs_f32();
-    let horizontal_rotation = camera_rig.horizontal_rotation();
-    let right = horizontal_rotation * Vec3::X;
-    let forward = horizontal_rotation * Vec3::NEG_Z;
-    let desired_direction =
-        (right * command.move_axis.x + forward * command.move_axis.y).normalize_or_zero();
-    let speed = profile.0.controller.walk_speed_mps
-        * if command.sprint {
-            profile.0.controller.sprint_multiplier
-        } else {
-            1.0
-        };
-    let target_horizontal_velocity = desired_direction * speed;
-    let acceleration = if desired_direction == Vec3::ZERO {
-        profile.0.controller.braking_mps2
-    } else {
-        profile.0.controller.acceleration_mps2
-    };
-    motion.horizontal_velocity = move_towards(
-        motion.horizontal_velocity,
-        target_horizontal_velocity,
-        acceleration * delta_seconds,
+    motion.drive(
+        &mut controller,
+        &profile.0.controller,
+        command,
+        camera_rig.horizontal_rotation(),
+        fixed_time.timestep().as_secs_f32(),
+        snapshot.sliding_down_slope,
     );
 
-    if motion.grounded && motion.vertical_velocity_mps < 0.0 {
-        motion.vertical_velocity_mps = 0.0;
-    }
-    if command.jump && motion.grounded {
-        motion.vertical_velocity_mps = profile.0.controller.jump_speed_mps;
-        motion.grounded = false;
-    }
-    motion.vertical_velocity_mps += profile.0.controller.gravity_mps2 * delta_seconds;
-
-    let desired_translation = motion.horizontal_velocity * delta_seconds
-        + Vec3::Y * motion.vertical_velocity_mps * delta_seconds;
-    // Keep the downward collision probe, but do not accumulate Rapier's normal
-    // nudge as lateral motion while resting on walkable ground. Restore sliding
-    // for movement, jumping, falling, and a previously observed steep-slope slide.
-    controller.slide = !motion.grounded
-        || motion.horizontal_velocity != Vec3::ZERO
-        || motion.vertical_velocity_mps > 0.0
-        || snapshot.sliding_down_slope;
-    controller.translation = Some(desired_translation);
-    motion.fixed_tick = motion.fixed_tick.saturating_add(1);
-    motion.last_desired_translation = desired_translation;
-
     snapshot.fixed_tick = motion.fixed_tick;
+    snapshot.applied_command = command;
     if sequence.is_some() {
         snapshot.last_applied_sequence = sequence;
     }
-    snapshot.desired_translation = desired_translation;
+    snapshot.desired_translation = motion.last_desired_translation;
     snapshot.horizontal_velocity = motion.horizontal_velocity;
     snapshot.vertical_velocity_mps = motion.vertical_velocity_mps;
     snapshot.camera_mode = camera_rig.mode;
@@ -930,6 +956,7 @@ pub fn freeze_player_controller(
     motion: &mut PlayerMotionState,
     snapshot: &mut PlayerRuntimeSnapshot,
 ) {
+    snapshot.applied_command = PlayerControlCommand::default();
     controller.translation = None;
     motion.horizontal_velocity = Vec3::ZERO;
     motion.vertical_velocity_mps = 0.0;
@@ -1153,6 +1180,75 @@ mod tests {
     use bevy_rapier3d::prelude::{NoUserData, RapierPhysicsPlugin, TimestepMode};
     use forge_world::VisualValleyPlayerControllerRecipe;
     use std::time::Duration;
+
+    #[test]
+    fn two_bodies_use_the_same_controller_without_a_camera() {
+        let profile = test_profile();
+        let mut app = physics_app();
+        let height = capsule_half_height(&profile);
+        spawn_box(
+            &mut app,
+            Vec3::new(0.0, -0.1, 0.0),
+            Vec3::new(12.0, 0.1, 12.0),
+            Quat::IDENTITY,
+        );
+        spawn_box(
+            &mut app,
+            Vec3::new(0.0, 1.0, -2.0),
+            Vec3::new(0.7, 1.0, 0.2),
+            Quat::IDENTITY,
+        );
+        let [blocked, clear] = [0.0, 3.0].map(|x| {
+            app.world_mut()
+                .spawn((
+                    Collider::capsule_y(
+                        profile.controller.capsule_half_segment_m,
+                        profile.controller.capsule_radius_m,
+                    ),
+                    Transform::from_xyz(x, height + 0.02, 0.0),
+                    character_controller(&profile.controller),
+                    PlayerMotionState::default(),
+                ))
+                .id()
+        });
+        app.update();
+        let mut bodies = app.world_mut().query::<(
+            &mut PlayerMotionState,
+            &mut KinematicCharacterController,
+            Option<&KinematicCharacterControllerOutput>,
+        )>();
+        for _ in 0..45 {
+            for (mut motion, mut controller, output) in bodies.iter_mut(app.world_mut()) {
+                motion.grounded = output.is_some_and(|output| output.grounded);
+                motion.drive(
+                    &mut controller,
+                    &profile.controller,
+                    PlayerControlCommand {
+                        move_axis: Vec2::Y,
+                        ..default()
+                    },
+                    Quat::IDENTITY,
+                    1.0 / 60.0,
+                    false,
+                );
+            }
+            app.update();
+        }
+        let pose = |entity| app.world().get::<Transform>(entity).unwrap().translation;
+        assert!(
+            (-1.6..-1.3).contains(&pose(blocked).z),
+            "{:?}",
+            pose(blocked)
+        );
+        assert!(pose(clear).z < -2.5, "{:?}", pose(clear));
+        assert!(
+            app.world_mut()
+                .query::<&Camera>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
+    }
 
     #[test]
     fn external_motion_provider_controls_eye_and_releases_the_standard_driver() {
@@ -2151,6 +2247,15 @@ mod tests {
         spawn_position: Vec3,
         interactive_input: bool,
     ) -> App {
+        let mut app = physics_app();
+        app.add_plugins(
+            PlayerControllerPlugin::new(profile, spawn_position)
+                .with_interactive_input(interactive_input),
+        );
+        app
+    }
+
+    fn physics_app() -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_plugins(TransformPlugin)
@@ -2162,11 +2267,7 @@ mod tests {
                 dt: 1.0 / 60.0,
                 substeps: 1,
             })
-            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
-            .add_plugins(
-                PlayerControllerPlugin::new(profile, spawn_position)
-                    .with_interactive_input(interactive_input),
-            );
+            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule());
         app
     }
 

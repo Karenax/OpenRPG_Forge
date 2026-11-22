@@ -483,6 +483,51 @@ fn start_selected_after_plan_with_owner<T>(
     after_plan: impl FnOnce() -> Result<()>,
     spawn: impl FnOnce(Command) -> Result<T>,
 ) -> Result<T> {
+    start_selected_in_mode(
+        root,
+        selection,
+        require_entry,
+        owner,
+        LaunchMode::Solo(resume),
+        after_plan,
+        |command, _| spawn(command),
+    )
+}
+
+enum LaunchMode {
+    Solo(Option<ContentHash>),
+    LocalCooperative,
+}
+
+/// Launch a local cooperative role from a pinned standalone installation.
+/// Only the native callback can choose the role and prepare its session configuration.
+pub fn start_local_cooperative_for_profile<T>(
+    root: &Path,
+    selection: ModuleSelection,
+    expected: ProjectId,
+    expected_user_root: Option<&str>,
+    spawn: impl FnOnce(Command, &Path) -> Result<T>,
+) -> Result<T> {
+    start_selected_in_mode(
+        root,
+        selection,
+        false,
+        profile_owner(expected, expected_user_root),
+        LaunchMode::LocalCooperative,
+        || Ok(()),
+        spawn,
+    )
+}
+
+fn start_selected_in_mode<T>(
+    root: &Path,
+    selection: ModuleSelection,
+    require_entry: bool,
+    owner: LaunchOwner<'_>,
+    mode: LaunchMode,
+    after_plan: impl FnOnce() -> Result<()>,
+    spawn: impl FnOnce(Command, &Path) -> Result<T>,
+) -> Result<T> {
     let mut planned = plan(root, selection)?;
     after_plan()?;
     // Hold the same native lock as apply/uninstall throughout the final
@@ -518,7 +563,10 @@ fn start_selected_after_plan_with_owner<T>(
             }
             Some(application)
         } else if require_entry
-            || resume.is_some()
+            || matches!(
+                mode,
+                LaunchMode::Solo(Some(_)) | LaunchMode::LocalCooperative
+            )
             || matches!(
                 owner,
                 LaunchOwner::Standalone(_) | LaunchOwner::Profile(_, _)
@@ -544,7 +592,14 @@ fn start_selected_after_plan_with_owner<T>(
             return Err("Module archive or game executable changed before launch".into());
         }
         let mut resume_prepared = false;
-        if let Some(application) = application {
+        if matches!(mode, LaunchMode::LocalCooperative)
+            && !application
+                .as_ref()
+                .is_some_and(crate::standalone::VerifiedGameApplication::allows_local_cooperation)
+        {
+            return Err("Ce jeu installé ne propose pas de coopération locale.".into());
+        }
+        if let (Some(application), LaunchMode::Solo(resume)) = (application, mode) {
             let save_root = application.save_root(Path::new(&state.user_root))?;
             let directory = save_root
                 .join(selection.module_id.to_string())
@@ -591,7 +646,8 @@ fn start_selected_after_plan_with_owner<T>(
                 .get_mut(flag + 1)
                 .ok_or("Standalone start intent value is missing")? = intent;
         }
-        let result = prepare_command(&planned).and_then(spawn);
+        let result = prepare_command(&planned)
+            .and_then(|command| spawn(command, Path::new(&state.user_root)));
         if resume_prepared {
             result.map_err(|error| {
                 format!(

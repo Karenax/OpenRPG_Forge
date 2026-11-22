@@ -157,7 +157,7 @@ pub(super) fn start_uninstall(
     result.unwrap_or_else(|reason| LauncherResponse::Rejected { reason })
 }
 
-fn distribution_root() -> Result<PathBuf, String> {
+pub(super) fn distribution_root() -> Result<PathBuf, String> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--root" {
@@ -589,11 +589,12 @@ pub(super) fn resume(
 }
 
 #[derive(Clone, Copy)]
-enum LaunchRequest {
+enum LaunchRequest<'a> {
     Default,
     Entry(ModuleSelection),
     Module(ModuleSelection),
     Resume(ResumeSelection),
+    Cooperative(ModuleSelection, &'a crate::cooperative::ClientConfig),
 }
 
 fn launch_at(
@@ -610,7 +611,7 @@ fn launch_at(
 fn launch_request(
     root: &Path,
     game: &Mutex<GameProcess>,
-    request: LaunchRequest,
+    request: LaunchRequest<'_>,
     expected: Option<ProjectId>,
     expected_user_root: Option<&str>,
 ) -> LauncherResponse {
@@ -677,6 +678,18 @@ fn launch_request(
         }
         .and_then(confirm_startup),
         LaunchRequest::Default => start_default(root, expected, expected_user_root),
+        LaunchRequest::Cooperative(selection, config) => expected
+            .ok_or_else(|| "Rouvrez le lanceur du jeu installé.".to_owned())
+            .and_then(|id| {
+                installed_modules::start_local_cooperative_for_profile(
+                    root,
+                    selection,
+                    id,
+                    expected_user_root,
+                    |command, _| crate::cooperative::start_client(command, config),
+                )
+            })
+            .and_then(confirm_startup),
     };
     match result {
         Ok(child) => {
@@ -692,6 +705,7 @@ fn launch_request(
                 LaunchRequest::Entry(_) => "entry-launch-failed",
                 LaunchRequest::Module(_) => "module-launch-failed",
                 LaunchRequest::Resume(_) => "resume-failed",
+                LaunchRequest::Cooperative(_, _) => "cooperative-launch-failed",
                 LaunchRequest::Default => "runtime-missing",
             },
             if matches!(request, LaunchRequest::Resume(_)) {
@@ -702,6 +716,25 @@ fn launch_request(
                 reason
             },
         ),
+    }
+}
+
+pub(super) fn launch_cooperative(
+    game: &Mutex<GameProcess>,
+    selection: ModuleSelection,
+    expected: ProjectId,
+    profile: Option<&str>,
+    config: &crate::cooperative::ClientConfig,
+) -> LauncherResponse {
+    match distribution_root() {
+        Ok(root) => launch_request(
+            &root,
+            game,
+            LaunchRequest::Cooperative(selection, config),
+            Some(expected),
+            profile,
+        ),
+        Err(reason) => blocked("runtime-missing", reason),
     }
 }
 

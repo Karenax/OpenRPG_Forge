@@ -33,7 +33,10 @@ pub const MODULE_HISTORICAL_MODELS_API_VERSION: u32 = 14;
 pub const MODULE_SCANNED_DEBRIS_API_VERSION: u32 = 15;
 pub const MODULE_SOURCE_STALL_API_VERSION: u32 = 16;
 pub const MODULE_CAPTURED_DIFFUSE_API_VERSION: u32 = 17;
-pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_CAPTURED_DIFFUSE_API_VERSION;
+pub const MODULE_PASSAGES_API_VERSION: u32 = 18;
+pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_PASSAGES_API_VERSION;
+pub(crate) mod passages;
+pub use passages::ModulePassage;
 mod source_stalls;
 pub use source_stalls::{
     MAX_STALL_DESCRIPTOR_BYTES, MAX_STALL_MODEL_BYTES, ModuleSourceStallBinding,
@@ -186,6 +189,8 @@ pub struct ModulePackageManifest {
     pub asset_catalog_path: String,
     pub files: Vec<ModuleFile>,
     pub zones: Vec<ModuleZone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passages: Vec<ModulePassage>,
     pub assets: Vec<ModuleAsset>,
     /// Older exact revisions used only when replaying the authored journal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -282,6 +287,13 @@ impl ModulePackageManifest {
             .iter()
             .map(|zone| zone.area_id)
             .collect::<Vec<_>>();
+        if !self.passages.is_empty()
+            && self.compatibility.module_api_version < MODULE_PASSAGES_API_VERSION
+        {
+            return Err(ModulePackageError::Compatibility);
+        }
+        passages::validate(&self.passages, areas.iter().copied())
+            .map_err(ModulePackageError::Reference)?;
         let pins = self
             .assets
             .iter()
@@ -369,6 +381,7 @@ impl ModulePackageManifest {
             ("historical_models", MODULE_HISTORICAL_MODELS_API_VERSION),
             ("scanned_debris", MODULE_SCANNED_DEBRIS_API_VERSION),
             ("source_stalls", MODULE_SOURCE_STALL_API_VERSION),
+            ("passages", MODULE_PASSAGES_API_VERSION),
         ];
         if (matches!(version, 1 | 2) && raw.get("vegetation").is_some())
             || versioned_fields
@@ -517,6 +530,8 @@ impl ModulePackageManifest {
             return Err(archive_error("zone identity or canonical head differs"));
         }
         let actual_gameplay = head.corrections.gameplay.as_deref();
+        passages::validate_area(&self.passages, area_id, actual_gameplay)
+            .map_err(ModulePackageError::Reference)?;
         if let (Some(definition), Some(document)) = (&self.creator, actual_gameplay) {
             definition
                 .validate_document(document)
@@ -594,6 +609,7 @@ impl ModulePackageManifest {
                 | MODULE_SCANNED_DEBRIS_API_VERSION
                 | MODULE_SOURCE_STALL_API_VERSION
                 | MODULE_CAPTURED_DIFFUSE_API_VERSION
+                | MODULE_PASSAGES_API_VERSION
         ) {
             let sources = session
                 .required_source_blobs()

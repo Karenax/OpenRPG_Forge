@@ -10,6 +10,7 @@ extern crate self as forge_delivery;
 mod standalone_fixture;
 
 pub mod archive;
+pub mod cooperative_status;
 pub mod game_builder;
 pub mod game_presentation;
 pub mod install;

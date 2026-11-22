@@ -1123,7 +1123,10 @@ pub(super) fn cpu_ready(world: &mut World, state: &State) -> Result<bool, String
     if !water_cpu_ready(world, state.terrain)? {
         return Ok(false);
     }
+    // Cooperative clients use authority-owned ground movement. Only the solo
+    // amphibious controller provides an initial player water sample.
     if state.water
+        && !world.contains_resource::<crate::module_game::cooperative::client::Client>()
         && world
             .get_resource::<forge_engine::amphibious_player::WaterSampleReadiness>()
             .is_none_or(|readiness| readiness.initial_step.is_none())

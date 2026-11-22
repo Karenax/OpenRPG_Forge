@@ -4,6 +4,7 @@
 mod ability_runtime;
 mod actions;
 mod blueprints;
+mod campaign_inventory;
 mod cinematic_ledger;
 mod cinematic_runtime;
 mod cinematic_validation;
@@ -45,6 +46,7 @@ mod validation;
 
 pub use actions::{DialogueOption, DialogueView};
 pub use blueprints::*;
+pub use campaign_inventory::CampaignInventoryTransfer;
 pub use cinematics::*;
 pub use containers::{ContainerDefinition, ContainerState, MAX_INVENTORY_UNITS, TransferDirection};
 pub use creator::*;

@@ -129,6 +129,7 @@ fn candidate_zone() -> (forge_core::AreaId, Vec<u8>, ReviewedZone, WorkspaceHead
             game: None,
             modules: vec![ModuleEntry {
                 creator: None,
+                passages: Vec::new(),
                 id: ModuleId::deterministic("recovery-module"),
                 name: "Recovered module".into(),
                 origin: None,

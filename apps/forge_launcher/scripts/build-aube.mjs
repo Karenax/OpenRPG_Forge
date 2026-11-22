@@ -94,7 +94,7 @@ if (profile === 'standalone') {
     '<a href="#accueil" class="brand" aria-label="Accueil"><span id="launcher-brand">Jeu</span></a>');
   index = replaceOnce(index,
     '<a href="#accueil">Accueil</a><a href="#aventures">Jouer</a><a href="#multijoueur">Multijoueur</a><a href="#guide">Guide du joueur</a><a href="#bestiaire">Bestiaire</a><a href="#reglages">Réglages</a>',
-    '<a href="#accueil">Accueil</a><a href="#aventures">Jouer</a><a href="#reglages">Réglages</a>');
+    '<a href="#accueil">Accueil</a><a href="#aventures">Jouer</a><a href="#multijoueur" hidden>Multijoueur</a><a href="#reglages">Réglages</a>');
   index = replaceOnce(index, '    <button id="motion" class="quiet-button" aria-pressed="false">Fond animé</button>\n', '');
   index = replaceOnce(index, '<main id="main" tabindex="-1"></main>',
     '<main id="main" tabindex="-1"><section class="utility"><h1>Votre jeu</h1><p role="status">Vérification du jeu installé…</p></section></main>');

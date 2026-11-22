@@ -142,6 +142,7 @@ impl Fixture {
             fish_profiles: Vec::new(),
             vegetation: Vec::new(),
             creator: None,
+            passages: Vec::new(),
             schema: MODULE_PACKAGE_SCHEMA.into(),
             version: MODULE_PACKAGE_VERSION,
             project_id,

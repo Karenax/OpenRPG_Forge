@@ -47,3 +47,35 @@ body{min-width:280px}
 .article-body .reference-record dt,.article-body .fact dt{font-size:.75em}.article-body .reference-record dd,.article-body .fact dd{font-size:.94em}.article-body .tag,.article-body figcaption{font-size:.8em}.article-body .stat-hint,.article-body .notice{font-size:.87em}
 .article-body figure img{object-fit:contain;max-height:700px;background:#e7e3d5}.article-body a{text-decoration:underline;text-underline-offset:3px}.article-body .reference-record h3{font-size:1.5em;margin:4px 0 18px}.article-body [tabindex='-1']:focus{outline:2px solid #8c713d;outline-offset:8px}.article-body [id]{scroll-margin-top:30px}
 @media(max-width:700px){.category-nav{display:grid;overflow:visible}.category-nav a{width:100%}.navigation-fold{border-top:1px solid #c2cab8}.local-navigation nav{max-height:240px}.learning-path{padding:22px 18px}.learning-path li{gap:14px}.quick-links{gap:10px 18px}.editorial-note,.domain-intro{padding:16px}.reader-tabs a{padding:12px 9px;font-size:12px}.pagination{gap:8px;font-size:11px}.pagination a{padding:10px}.article-body figure img{max-height:620px}.article-body h2,.article-body h3{font-size:1.75em}.article-body .reference-record{padding:16px}.article-body .facts{gap:8px}.ability{padding:16px}.catalog-tools{align-items:flex-start}.sidebar .cross-link{display:inline-block;font-size:11px;margin:14px 15px 0 0}}
+.cooperative-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px 24px;
+  margin-bottom: 14px;
+}
+.cooperative-settings[hidden] { display: none; }
+#cooperative-join-code {
+  width: 100%;
+  padding: 12px;
+  background: #fffdf7;
+  border: 1px solid #a8b5a0;
+  color: var(--text);
+}
+.cooperative-server {
+  margin: 24px 0;
+  padding-block: 16px;
+  border-block: 1px solid #c3cdb8;
+}
+.cooperative-server h3 { margin: 0 0 12px; }
+.cooperative-server dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 14px 24px;
+  margin: 0;
+}
+.cooperative-server dt { color: var(--sub); font-size: 13px; line-height: 1.35; }
+.cooperative-server dd {
+  margin: 3px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}

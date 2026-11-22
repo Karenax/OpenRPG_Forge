@@ -13,6 +13,8 @@ pub struct GameExportRequest {
     pub license_text: String,
     #[serde(default)]
     pub redistributable: bool,
+    #[serde(default)]
+    pub local_cooperative: bool,
 }
 
 impl GameExportRequest {

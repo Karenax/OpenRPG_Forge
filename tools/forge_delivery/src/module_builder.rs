@@ -324,6 +324,7 @@ fn prepare(
         fish_profiles: companions.fish.clone(),
         vegetation: companions.vegetation.iter().cloned().collect(),
         creator: None,
+        passages: Vec::new(),
         schema: MODULE_PACKAGE_SCHEMA.into(),
         version: MODULE_PACKAGE_VERSION,
         project_id: head.base.terrain.project_id,

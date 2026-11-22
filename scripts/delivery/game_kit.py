@@ -518,10 +518,14 @@ def read_assembled(root, expected_receipt_sha256, expected_source_manifest_sha25
     manifest = runtime_notices.document(manifest_data, 'game kit manifest')
     expected_fields = {'schema', 'platform', 'version', 'source_revision', 'launcher_contract',
                        'launcher', 'module_runtime', 'rights', 'license_paths', 'files'}
+    cooperative = manifest.get('local_cooperative', False)
+    if 'local_cooperative' in manifest:
+        expected_fields.add('local_cooperative')
     rights = manifest.get('rights')
     require(isinstance(rights, str) and rights in KIT_SCOPES and
             (manifest.get('schema'), receipt.get('schema'), receipt.get('status')) == KIT_SCOPES[rights] and
             set(manifest) == expected_fields and
+            type(cooperative) is bool and (not cooperative or expected_platform == PLATFORM) and
             manifest.get('platform') == expected_platform and manifest.get('source_revision') == expected_source_manifest_sha256 and
             manifest.get('launcher_contract') == 'forge.game-launcher.v2' and
             manifest.get('launcher') == launcher_name and manifest.get('module_runtime') == runtime_name and
@@ -532,6 +536,9 @@ def read_assembled(root, expected_receipt_sha256, expected_source_manifest_sha25
     require(kit_root.is_dir(), 'Game kit content must be a physical directory')
     files = inventory(kit_root)
     require(files == manifest.get('files'), 'Game kit files differ from the manifest inventory')
+    if cooperative:
+        require(supports_local_cooperation(kit_root / launcher_name, kit_root / runtime_name),
+                'Cooperative game kit binaries are incompatible')
     lookup = {entry['path']: entry for entry in files}
     licenses = sorted(name for name in lookup if name.startswith('licenses/'))
     required = {'licenses/THIRD_PARTY_NOTICES.md', *('licenses/rust-runtime-candidate/' + name
@@ -733,6 +740,11 @@ def cleanup_owned(staging, parent):
     shutil.rmtree(staging)
 
 
+def supports_local_cooperation(launcher, runtime):
+    return (contains_bytes(launcher, b'FORGE_LAUNCHER_LOCAL_COOPERATIVE_V1') and
+            contains_bytes(runtime, b'FORGE_MODULE_LOCAL_COOPERATIVE_V1'))
+
+
 def assemble(args, *, repo=None, launcher_verifier=verify_launcher):
     require(args.platform in PLATFORM_BINARIES, 'Unsupported game kit platform')
     repo = Path(repo or SOURCE)
@@ -832,6 +844,8 @@ def assemble(args, *, repo=None, launcher_verifier=verify_launcher):
                     'source_revision':manifest_hash,'launcher_contract':'forge.game-launcher.v2',
                     'launcher':launcher_name,'module_runtime':runtime_name,'rights':rights,
                     'license_paths':licenses,'files':files}
+        if args.platform == PLATFORM and supports_local_cooperation(kit / launcher_name, kit / runtime_name):
+            manifest['local_cooperative'] = True
         encoded = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2)+'\n').encode('utf-8')
         require(len(encoded) <= 8 * 1024 * 1024, 'Game kit manifest exceeds Studio budget')
         manifest_path = staging / 'forge-kit/game-export-v1.json'

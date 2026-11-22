@@ -84,10 +84,26 @@ fn kit_file(root: &std::path::Path, path: &str, bytes: &[u8]) -> Entry {
 }
 
 fn kit(root: &std::path::Path) -> Vec<u8> {
+    kit_with_capability(root, false)
+}
+
+fn kit_with_capability(root: &std::path::Path, local_cooperative: bool) -> Vec<u8> {
+    use forge_delivery::manifest::{COOPERATIVE_LAUNCHER_CONTRACT, COOPERATIVE_RUNTIME_CONTRACT};
     std::fs::create_dir(root).unwrap();
+    let (launcher, runtime) = if local_cooperative {
+        (
+            COOPERATIVE_LAUNCHER_CONTRACT.as_bytes(),
+            COOPERATIVE_RUNTIME_CONTRACT.as_bytes(),
+        )
+    } else {
+        (
+            b"fixture launcher".as_slice(),
+            b"fixture runtime".as_slice(),
+        )
+    };
     let mut files = vec![
-        kit_file(root, "bin/launcher", b"fixture launcher"),
-        kit_file(root, "bin/runtime", b"fixture runtime"),
+        kit_file(root, "bin/launcher", launcher),
+        kit_file(root, "bin/runtime", runtime),
         kit_file(root, "licenses/THIRD_PARTY_NOTICES.md", b"Fixture notices"),
     ];
     let index =
@@ -144,6 +160,7 @@ fn kit(root: &std::path::Path) -> Vec<u8> {
         launcher_contract: "forge.game-launcher.v2".into(),
         launcher: "bin/launcher".into(),
         module_runtime: "bin/runtime".into(),
+        local_cooperative,
         rights: Rights::PrivateLocalOnly,
         license_paths,
         files,
@@ -254,8 +271,15 @@ fn frontend_cannot_supply_kit_paths_and_missing_kit_creates_no_export() {
         publisher: "Auteur".into(),
         license_text: "Usage local".into(),
         redistributable: false,
+        local_cooperative: false,
     };
     let mut untrusted = serde_json::to_value(&request).unwrap();
+    untrusted
+        .as_object_mut()
+        .unwrap()
+        .remove("local_cooperative");
+    let legacy: GameExportRequest = serde_json::from_value(untrusted.clone()).unwrap();
+    assert!(!legacy.local_cooperative);
     untrusted["kit_path"] = "C:/untrusted".into();
     assert!(serde_json::from_value::<GameExportRequest>(untrusted).is_err());
     let exports = fixture.0.join("exports");
@@ -295,6 +319,24 @@ fn frontend_cannot_supply_kit_paths_and_missing_kit_creates_no_export() {
     std::fs::write(&existing, b"existing export").unwrap();
     let kit_root = fixture.0.join("kit");
     let manifest = kit(&kit_root);
+    let cooperative_request = GameExportRequest {
+        local_cooperative: true,
+        ..request.clone()
+    };
+    let incompatible_kit = export_game(
+        &host,
+        &exports,
+        &cooperative_request,
+        || {
+            Ok((
+                VerifiedGameKit::read(&kit_root, &manifest)?,
+                bytes_sha256(&manifest),
+            ))
+        },
+        |_, _, _, _| panic!("incompatible kit must reject cooperative export before building"),
+    )
+    .unwrap_err();
+    assert!(incompatible_kit.contains("coopération locale"));
     let public_request = GameExportRequest {
         redistributable: true,
         ..request.clone()
@@ -342,13 +384,17 @@ fn frontend_cannot_supply_kit_paths_and_missing_kit_creates_no_export() {
     clippy::too_many_lines,
     reason = "one fixture exercises the saved game through package closure and revalidation"
 )]
-fn saved_procedural_game_builds_a_private_candidate_and_rejects_a_changed_kit() {
+fn saved_game_exports_with_supported_mode_and_rejects_a_changed_kit() {
     use forge_assets::governed_import::{
         GOVERNED_IMPORT_SCHEMA, GOVERNED_IMPORT_VERSION, GovernedImportCatalog,
     };
     use forge_core::EntityId;
-    use forge_delivery::{archive, module_builder, orpmod, standalone};
-    use forge_project::workspace::file_session::FileWorkspaceSession;
+    use forge_delivery::{archive, manifest, module_builder, orpmod, standalone};
+    use forge_project::{
+        HeightSamplingAlgorithm, TerrainExtent,
+        sampled_terrain::{HeightEncoding, SAMPLED_TERRAIN_SCHEMA, SampledTerrainSource},
+        workspace::{file_session::FileWorkspaceSession, source_blobs::SourceBlobStore},
+    };
     use std::collections::BTreeMap;
 
     let fixture = Fixture::new();
@@ -384,9 +430,38 @@ fn saved_procedural_game_builds_a_private_candidate_and_rejects_a_changed_kit() 
     );
     let mut areas = Vec::new();
     for key in ["native-positive-entry", "native-positive-rpg"] {
-        let document =
+        let mut document =
             prepare_module_terrain(project, module, key, "Carte", NewTerrainSettings::default())
                 .unwrap();
+        if key == "native-positive-rpg" {
+            let raster = vec![0; 256 * 256 * 4];
+            let hash = bytes_sha256(&raster);
+            SourceBlobStore::open(&fixture.0.join("workspace-v1"))
+                .unwrap()
+                .publish(hash, &raster)
+                .unwrap();
+            document.schema_version = 4;
+            document.extent_m = TerrainExtent::new(512.0, 512.0);
+            document.height_sampling.algorithm = HeightSamplingAlgorithm::SampledRasterV1;
+            document.height_sampling.sample_spacing_m = 2.0;
+            document.height_sampling.base_elevation_m = 0.0;
+            document.height_sampling.amplitude_m = 0.0;
+            document.height_sampling.base_frequency_cycles_per_m = 1.0;
+            document.height_sampling.octaves = 1;
+            document.height_sampling.lacunarity = 2.0;
+            document.height_sampling.persistence = 0.5;
+            document.sampled_source = Some(SampledTerrainSource {
+                schema: SAMPLED_TERRAIN_SCHEMA.into(),
+                schema_version: 1,
+                width: 256,
+                height: 256,
+                origin_xz_m: [-256.0; 2],
+                sample_spacing_m: 2.0,
+                outside_height_m: 0.0,
+                encoding: HeightEncoding::Float32Le,
+                samples_sha256: hash,
+            });
+        }
         areas.push(document.area_id);
         let reviewed = workspace.review_new_zone(module, document.clone()).unwrap();
         workspace
@@ -449,7 +524,7 @@ fn saved_procedural_game_builds_a_private_candidate_and_rejects_a_changed_kit() 
         WorkspaceAction::ConfigureGame {
             project_id: project,
             before: None,
-            after: Some(Box::new(configuration)),
+            after: Some(Box::new(configuration.clone())),
         },
     );
     workspace.save().unwrap();
@@ -465,6 +540,7 @@ fn saved_procedural_game_builds_a_private_candidate_and_rejects_a_changed_kit() 
         publisher: "Auteur".into(),
         license_text: "Usage local".into(),
         redistributable: false,
+        local_cooperative: false,
     };
     let kit_root = fixture.0.join("kit");
     let manifest = kit(&kit_root);
@@ -628,4 +704,47 @@ fn saved_procedural_game_builds_a_private_candidate_and_rejects_a_changed_kit() 
             .join(candidate.application_file)
             .is_file()
     );
+
+    let cooperative_kit = fixture.0.join("coop-kit");
+    let cooperative_manifest = kit_with_capability(&cooperative_kit, true);
+    let load_cooperative = || {
+        Ok((
+            VerifiedGameKit::read(&cooperative_kit, &cooperative_manifest)?,
+            bytes_sha256(&cooperative_manifest),
+        ))
+    };
+    let mut cooperative = GameExportRequest {
+        local_cooperative: true,
+        ..request
+    };
+    assert!(
+        export_game(&host, &exports, &cooperative, load_cooperative, build)
+            .unwrap_err()
+            .contains("terrain importé")
+    );
+    assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 2);
+    let mut rpg_entry = configuration.clone();
+    rpg_entry.entry.area_id = areas[1];
+    apply(
+        &mut host,
+        "native-positive-coop-entry",
+        WorkspaceAction::ConfigureGame {
+            project_id: project,
+            before: Some(Box::new(configuration)),
+            after: Some(Box::new(rpg_entry)),
+        },
+    );
+    let head = host
+        .execute_workspace(HostRequest::Save)
+        .unwrap()
+        .head
+        .unwrap();
+    cooperative.expected_workspace_hash = head.content_hash().unwrap();
+    let candidate = export_game(&host, &exports, &cooperative, load_cooperative, build).unwrap();
+    let (package, _) =
+        archive::inspect(&candidate.directory.join(candidate.application_file)).unwrap();
+    assert!(package.files.iter().any(|entry| {
+        entry.path == manifest::LOCAL_COOPERATIVE_MARKER
+            && entry.sha256 == bytes_sha256(manifest::LOCAL_COOPERATIVE_MARKER_BYTES).to_string()
+    }));
 }

@@ -11,6 +11,16 @@ mod simulation;
 pub mod visuals;
 pub use danger_motion::{DangerMotionActor, DangerMotionState};
 pub use projection::GameplayProjectionStatus;
+pub use simulation::observe_character_target;
+
+/// The collider used for an authored non-player character.
+#[must_use]
+pub fn npc_collider() -> bevy_rapier3d::prelude::Collider {
+    bevy_rapier3d::prelude::Collider::capsule_y(
+        danger_motion::NPC_CAPSULE_HALF_SEGMENT_M,
+        danger_motion::NPC_CAPSULE_RADIUS_M,
+    )
+}
 
 /// Runtime-owned identities never enter authored documents or game saves.
 #[derive(Component, Default)]

@@ -27,7 +27,9 @@ standalone = ["production", "dep:winsafe"]
 
 [dependencies]
 base64 = "=0.22.1"
+forge_core = { path = "../../crates/forge_core" }
 forge_delivery = { path = "../../tools/forge_delivery" }
+getrandom = "=0.4.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 
@@ -35,7 +37,7 @@ serde_json = "=1.0.151"
 tauri = { version = "=2.11.5", optional = true, features = ["image-png"] }
 
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "=0.0.28", optional = true, features = ["shell", "advapi"] }
+winsafe = { version = "=0.0.28", optional = true, features = ["shell", "advapi", "psapi"] }
 
 [build-dependencies]
 tauri-build = "=2.6.3"

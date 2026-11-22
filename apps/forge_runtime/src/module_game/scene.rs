@@ -34,7 +34,9 @@ pub fn run(
     water_qualification: bool,
     source_graph_qualification: bool,
     default_display_mode: Option<forge_project::workspace::launcher::DisplayMode>,
+    cooperative: Option<super::cooperative::client::Client>,
 ) -> Result<(), String> {
+    let is_cooperative = cooperative.is_some();
     let environment = super::environment::prepare(&loaded)?;
     let manual = super::manual::prepare(&loaded, source_graph_qualification)?;
     let temporal_dry = super::temporal::prepare_dry(
@@ -91,6 +93,9 @@ pub fn run(
         .map_err(|error| error.to_string())?;
     forge_engine::amphibious_player::configure_player_profile(&mut profile);
     forge_engine::player_controller::configure_source_camera_look(&mut profile);
+    if is_cooperative {
+        super::cooperative::configure_motion_start(&mut profile, "client")?;
+    }
     let player_sampled_plan = sampled.as_ref().map(|prepared| prepared.plan.clone());
     let player_procedural_plan = if player_sampled_plan.is_none() {
         Some(std::sync::Arc::new(
@@ -150,33 +155,41 @@ pub fn run(
     let capture_frame = options
         .exit_after_frames
         .map_or(120, |last| last.saturating_sub(30).max(1));
-    let evidence = super::evidence::prepare(
-        &options,
-        &loaded,
-        &manual,
-        capture_frame,
-        species.as_ref().map(|prepared| prepared.identity.clone()),
-        imported.as_ref().map(super::imported::expected),
-        super::evidence::AdditionalSources {
-            local_lights: local_lights.as_ref().map(super::lights::expected),
-            procedural_streaming: procedural_policy
-                .as_ref()
-                .zip(player_procedural_plan.as_ref())
-                .map(
-                    |(policy, plan)| super::evidence_contract::ExpectedProceduralTerrain {
-                        document_hash: plan.document_hash(),
-                        maximum_cells: policy.max_resident_cells,
-                        maximum_cpu_mesh_bytes: policy.max_resident_bytes,
-                        dimensions: policy.dimensions,
-                        maximum_staging_cpu_mesh_bytes: policy.max_staging_bytes,
-                    },
-                ),
-        },
-    )?;
+    let evidence = if is_cooperative {
+        None
+    } else {
+        super::evidence::prepare(
+            &options,
+            &loaded,
+            &manual,
+            capture_frame,
+            species.as_ref().map(|prepared| prepared.identity.clone()),
+            imported.as_ref().map(super::imported::expected),
+            super::evidence::AdditionalSources {
+                local_lights: local_lights.as_ref().map(super::lights::expected),
+                procedural_streaming: procedural_policy
+                    .as_ref()
+                    .zip(player_procedural_plan.as_ref())
+                    .map(
+                        |(policy, plan)| super::evidence_contract::ExpectedProceduralTerrain {
+                            document_hash: plan.document_hash(),
+                            maximum_cells: policy.max_resident_cells,
+                            maximum_cpu_mesh_bytes: policy.max_resident_bytes,
+                            dimensions: policy.dimensions,
+                            maximum_staging_cpu_mesh_bytes: policy.max_staging_bytes,
+                        },
+                    ),
+            },
+        )?
+    };
     if probe_value.is_some() && evidence.is_none() {
         return Err("Procedural streaming qualification requires gameplay evidence".into());
     }
-    let prepared_gameplay = prepare_gameplay(&loaded, &options.save_root, options.start_intent)?;
+    let prepared_gameplay = if is_cooperative {
+        None
+    } else {
+        prepare_gameplay(&loaded, &options.save_root, options.start_intent)?
+    };
     let root = loaded
         .package_root
         .to_str()
@@ -188,13 +201,21 @@ pub fn run(
         }
         _ => return Err("FORGE_GAME_PROFILE_PRESENT_MODE=immediate requires CPU profiling".into()),
     };
+    let synchronous_cooperative_render = cfg!(feature = "qualification")
+        && is_cooperative
+        && std::env::var_os("FORGE_COOP_QUALIFY_SYNCHRONOUS_RENDER")
+            .is_some_and(|value| value == "1");
     let mut app = module_app(
         root,
         &loaded.manifest.name,
         species.as_ref(),
         present_mode,
         default_display_mode.unwrap_or(DisplayMode::Windowed),
+        synchronous_cooperative_render,
     );
+    if is_cooperative {
+        configure_cooperative_frame_pacing(&mut app)?;
+    }
     configure_source_graph_contacts(
         &mut app,
         manual.has_source_graphs(),
@@ -301,10 +322,12 @@ pub fn run(
             player_procedural_plan.ok_or("Player terrain plan absent")?,
         )
     };
-    app.add_plugins((
-        locomotion.with_first_person(false),
-        forge_engine::amphibious_player::ladder_prompt::LadderPromptPlugin,
-    ));
+    if !is_cooperative {
+        app.add_plugins((
+            locomotion.with_first_person(false),
+            forge_engine::amphibious_player::ladder_prompt::LadderPromptPlugin,
+        ));
+    }
     if let Some(local_lights) = local_lights {
         super::lights::install(&mut app, local_lights)?;
     }
@@ -318,10 +341,37 @@ pub fn run(
         temporal_dry,
     )?;
     install_player_input(&mut app);
+    if let Some(client) = cooperative {
+        client.install(&mut app);
+    }
     // All adapters own their admitted inputs; do not retain a second raw raster
     // and the module archive throughout the rendered session.
     drop(loaded);
     run_app(app, evidence, water_qualification)
+}
+
+fn configure_cooperative_frame_pacing(app: &mut App) -> Result<(), String> {
+    use bevy::winit::{UpdateMode, WinitSettings};
+    #[cfg(feature = "qualification")]
+    if let Some(rate) = std::env::var_os("FORGE_COOP_QUALIFY_FRAME_PACING") {
+        match rate.to_str() {
+            Some("uncapped") => return Ok(()),
+            Some("60") => {}
+            _ => return Err("FORGE_COOP_QUALIFY_FRAME_PACING expects 60 or uncapped".into()),
+        }
+    }
+    let mode = UpdateMode::Reactive {
+        wait: std::time::Duration::from_nanos(16_666_667),
+        react_to_device_events: false,
+        react_to_user_events: false,
+        react_to_window_events: false,
+    };
+    app.insert_resource(WinitSettings {
+        focused_mode: mode,
+        unfocused_mode: mode,
+    });
+    info!("Cooperative client uses 60 Hz frame pacing");
+    Ok(())
 }
 
 fn install_source_hosts(
@@ -604,6 +654,7 @@ fn module_app(
     species: Option<&super::species::Prepared>,
     present_mode: PresentMode,
     display_mode: DisplayMode,
+    synchronous_cooperative_render: bool,
 ) -> App {
     let mut app = App::new();
     app.add_plugins(forge_engine::model_nodes::ModelNodeIdentityPlugin);
@@ -621,12 +672,15 @@ fn module_app(
     // This diagnostic observes the existing Main-owned auxiliary path. Its
     // synchronization requirement is explicit and does not qualify production
     // Render-owned history or the complete source HDR chain.
-    let plugins = if super::temporal::enabled() {
+    let plugins = if super::temporal::enabled() || synchronous_cooperative_render {
         plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
     } else {
         plugins
     };
     app.add_plugins(plugins);
+    if synchronous_cooperative_render {
+        info!("Cooperative qualification uses synchronous rendering");
+    }
     // Use the same source-fragment loader and material as the Studio. Its GLB
     // route refuses source graphs until their separate renderer is connected.
     app.add_plugins(forge_engine::source_fragment::SourceFragmentPlugin);
@@ -757,10 +811,11 @@ fn toggle_module_window(
     clippy::needless_pass_by_value,
     reason = "Bevy borrows system parameters"
 )]
-fn cancel_blocked_player_input(
+pub(super) fn cancel_blocked_player_input(
     keys: Res<ButtonInput<KeyCode>>,
     ui: Option<Res<NativeGameplayUi>>,
     graphics: Option<Res<super::graphics::GraphicsUi>>,
+    cooperative: Option<Res<super::cooperative::client::Client>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focus: ResMut<PlayerInputFocus>,
     mut pending: ResMut<PendingPlayerControlCommand>,
@@ -776,6 +831,9 @@ fn cancel_blocked_player_input(
         || ui
             .as_ref()
             .is_some_and(|ui| ui.is_open() || keys.just_pressed(KeyCode::KeyG))
+        || cooperative
+            .as_ref()
+            .is_some_and(|client| client.blocks_story_movement(&keys))
     {
         focus.0 = false;
         pending.cancel_input();

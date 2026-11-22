@@ -172,6 +172,7 @@ class GameKitTests(unittest.TestCase):
         self.assertEqual(manifest['launcher_contract'],'forge.game-launcher.v2')
         self.assertEqual(manifest['rights'],'private_local_only')
         self.assertEqual(manifest['platform'],'windows-x64')
+        self.assertNotIn('local_cooperative', manifest)
         self.assertEqual((output/'game-export-kit'/manifest['launcher']).read_bytes(),self.launcher.read_bytes())
         self.assertEqual((output/'game-export-kit'/manifest['module_runtime']).read_bytes(),self.runtime.read_bytes())
         self.assertIn('licenses/THIRD_PARTY_NOTICES.md',manifest['license_paths'])
@@ -180,6 +181,25 @@ class GameKitTests(unittest.TestCase):
         self.assertEqual(kit.inventory(output/'game-export-kit'),manifest['files'])
         self.assertFalse(proof['runtime_verified'] or proof['installation_verified'] or proof['distribution_qualified'])
         self.assertTrue((output/'game-kit-assembly-receipt.json').is_file())
+
+    def test_cooperative_capability_requires_the_matching_launcher_and_runtime(self):
+        self.launcher.write_bytes(self.launcher_bytes + b'FORGE_LAUNCHER_LOCAL_COOPERATIVE_V1')
+        launcher_sha = build_delivery.digest(self.launcher)
+        self.launcher_proof['executable_sha256'] = launcher_sha
+        self.launcher_proof['launcher_verification']['executable_sha256'] = launcher_sha
+        self.save_proofs()
+        self.assemble()
+        source_sha = build_delivery.digest(self.source_path)
+        def read():
+            receipt = self.args.output / 'game-kit-assembly-receipt.json'
+            return kit.read_assembled(self.args.output, build_delivery.digest(receipt), source_sha)
+        self.assertNotIn('local_cooperative', read().manifest)
+        self.runtime.write_bytes(self.runtime_bytes + b'FORGE_MODULE_LOCAL_COOPERATIVE_V1')
+        self.runtime_proof['executable_sha256'] = build_delivery.digest(self.runtime)
+        self.save_proofs()
+        self.args.output = self.root / 'cooperative-output'
+        self.assemble()
+        self.assertIs(read().manifest['local_cooperative'], True)
 
     def test_reader_revalidates_the_assembled_kit(self):
         self.assemble()

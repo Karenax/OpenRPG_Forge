@@ -32,6 +32,8 @@ pub struct VerifiedGameModule {
 /// Player-facing projection of an admitted game, with no native paths or commands.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GameView {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cooperative: bool,
     pub game_id: ProjectId,
     pub title: String,
     pub summary: String,
@@ -130,6 +132,14 @@ impl VerifiedGameApplication {
         &self.descriptor
     }
 
+    pub(crate) fn allows_local_cooperation(&self) -> bool {
+        let marker = crate::hash(manifest::LOCAL_COOPERATIVE_MARKER_BYTES);
+        self.descriptor
+            .files
+            .iter()
+            .any(|entry| entry.path == manifest::LOCAL_COOPERATIVE_MARKER && entry.sha256 == marker)
+    }
+
     #[must_use]
     pub fn allows(&self, module: ModuleId, area: AreaId) -> bool {
         self.game
@@ -164,6 +174,10 @@ impl VerifiedGameModule {
     #[must_use]
     pub fn module_id(&self) -> ModuleId {
         self.module.module_id
+    }
+
+    pub(crate) fn has_passages(&self) -> bool {
+        !self.module.passages.is_empty()
     }
 
     #[must_use]
@@ -597,6 +611,7 @@ pub fn game_view_for_profile(
             });
         }
         Ok(GameView {
+            local_cooperative: application.allows_local_cooperation(),
             game_id: application.game.game_id(),
             title: configuration.title.clone(),
             summary: configuration.summary.clone(),

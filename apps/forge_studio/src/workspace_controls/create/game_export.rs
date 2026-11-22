@@ -19,6 +19,8 @@ pub(super) fn GameExportControls(
     let license = RwSignal::new(String::new());
     let redistributable = RwSignal::new(false);
     let can_redistribute = RwSignal::new(false);
+    let local_cooperative = RwSignal::new(false);
+    let can_export_cooperative = RwSignal::new(false);
     wasm_bindgen_futures::spawn_local(async move {
         if let Ok(Some(bytes)) = crate::governed_kit::transport::fetch_game_export_kit().await
             && let Ok(kit) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -27,6 +29,7 @@ pub(super) fn GameExportControls(
                 kit["schema"].as_str() == Some("forge.delivery.game-kit.v2")
                     && kit["rights"].as_str() == Some("redistributable"),
             );
+            let _ = can_export_cooperative.try_set(kit["local_cooperative"].as_bool() == Some(true));
         }
     });
     let status = RwSignal::new(String::new());
@@ -39,6 +42,7 @@ pub(super) fn GameExportControls(
             status.set(String::new());
             error.set(String::new());
             redistributable.set(false);
+            local_cooperative.set(false);
         }
     });
     let has_game = move || {
@@ -76,6 +80,14 @@ pub(super) fn GameExportControls(
                     "Autoriser la redistribution du jeu"
                 </label>
             </Show>
+            <Show when=move || can_export_cooperative.get()>
+                <label><input type="checkbox" prop:checked=move || local_cooperative.get()
+                    on:change=move |event| local_cooperative.set(event_target_checked(&event))
+                    aria-describedby="workspace-game-cooperative-help"/>
+                    "Coopération locale à deux"
+                </label>
+                <p id="workspace-game-cooperative-help">"Les deux joueurs utilisent le même PC et jouent dans la zone de départ."</p>
+            </Show>
             <button type="button" disabled=move || blocked.get() || controls.busy.get() || needs_save() || needs_review() || !has_game()
                 on:click=move |_| {
                     status.set(String::new());
@@ -92,6 +104,7 @@ pub(super) fn GameExportControls(
                             version: version.get_untracked(), publisher: publisher.get_untracked(),
                             license_text: license.get_untracked(),
                             redistributable: can_redistribute.get_untracked() && redistributable.get_untracked(),
+                            local_cooperative: can_export_cooperative.get_untracked() && local_cooperative.get_untracked(),
                         };
                         request.validate()?;
                         Ok::<_, String>(request)

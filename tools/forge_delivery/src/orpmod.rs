@@ -489,6 +489,7 @@ fn validate(source: &Source, publication: bool) -> Result<ModulePackageManifest>
             | forge_project::module_package::MODULE_SCANNED_DEBRIS_API_VERSION
             | forge_project::module_package::MODULE_SOURCE_STALL_API_VERSION
             | forge_project::module_package::MODULE_CAPTURED_DIFFUSE_API_VERSION
+            | forge_project::module_package::MODULE_PASSAGES_API_VERSION
     ) {
         return Err("Unsupported module API version".into());
     }

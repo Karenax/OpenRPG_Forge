@@ -8,6 +8,7 @@ use std::{
 };
 use tauri::Manager;
 
+mod cooperative;
 mod installer;
 mod maintenance;
 #[path = "installed_play.rs"]
@@ -19,6 +20,7 @@ mod webview_profile;
 struct LauncherState {
     settings: Mutex<LauncherSettings>,
     game: Mutex<play::GameProcess>,
+    cooperative: Mutex<cooperative::Cooperative>,
     installer: Mutex<installer::Installer>,
     rollback: Mutex<Option<forge_delivery::install::Plan>>,
     uninstaller: Option<Mutex<maintenance::Session>>,
@@ -94,6 +96,19 @@ fn execute_state_command(command: LauncherCommand, state: &LauncherState) -> Lau
                 reason: "Cette fenêtre sert uniquement à désinstaller le jeu.".into(),
             },
         };
+    }
+    if matches!(
+        command,
+        LauncherCommand::PrepareRollback
+            | LauncherCommand::ApplyRollback
+            | LauncherCommand::StartUninstall
+    ) && let Err(reason) = with_cooperative(state, |host| {
+        if let Some(id) = state.expected_game {
+            host.reattach(id, state.expected_user_root.as_deref())?;
+        }
+        host.require_stopped()
+    }) {
+        return LauncherResponse::Rejected { reason };
     }
     match command {
         LauncherCommand::Snapshot => match state.settings.lock() {
@@ -181,10 +196,119 @@ fn execute_state_command(command: LauncherCommand, state: &LauncherState) -> Lau
             state.expected_user_root.as_deref(),
         ),
         LauncherCommand::GameStatus { launch_id } => play::game_status(&state.game, launch_id),
+        command @ (LauncherCommand::CooperativeStatus { .. }
+        | LauncherCommand::HostLocalCooperative
+        | LauncherCommand::HostNetworkCooperative { .. }
+        | LauncherCommand::HostCooperativeParty { .. }
+        | LauncherCommand::HostInternetCooperative { .. }
+        | LauncherCommand::RecoverCooperative { .. }
+        | LauncherCommand::PlayLocalCooperative
+        | LauncherCommand::JoinLocalCooperative { .. }
+        | LauncherCommand::ReplaceCooperativeInvitation { .. }
+        | LauncherCommand::DisconnectCooperativeGuest { .. }
+        | LauncherCommand::StopLocalCooperative) => cooperative_command(command, state),
         LauncherCommand::Window { .. } => LauncherResponse::Rejected {
             reason: "L’action de fenêtre doit être traitée par la fenêtre appelante.".to_owned(),
         },
     }
+}
+
+fn with_cooperative<T>(
+    state: &LauncherState,
+    action: impl FnOnce(&mut cooperative::Cooperative) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut cooperative = state
+        .cooperative
+        .lock()
+        .map_err(|_| "État du multijoueur indisponible.")?;
+    action(&mut cooperative)
+}
+
+fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> LauncherResponse {
+    use forge_delivery::cooperative_status::authority::TWO_PLAYERS;
+
+    let action = || {
+        let id = state
+            .expected_game
+            .ok_or("Rouvrez le lanceur du jeu installé.")?;
+        let profile = state.expected_user_root.as_deref();
+        match command {
+            LauncherCommand::CooperativeStatus { player_count } => {
+                with_cooperative(state, |host| {
+                    host.reattach(id, profile)?;
+                    host.observe_status(player_count.unwrap_or(TWO_PLAYERS))
+                })
+            }
+            LauncherCommand::HostLocalCooperative => with_cooperative(state, |host| {
+                host.start_host(id, profile, None, None, TWO_PLAYERS, None)
+            }),
+            LauncherCommand::HostNetworkCooperative { address } => {
+                with_cooperative(state, |host| {
+                    host.start_host(id, profile, Some(&address), None, TWO_PLAYERS, None)
+                })
+            }
+            LauncherCommand::HostCooperativeParty {
+                address,
+                player_count,
+            } => with_cooperative(state, |host| {
+                host.start_host(id, profile, address.as_deref(), None, player_count, None)
+            }),
+            LauncherCommand::HostInternetCooperative {
+                address,
+                internet,
+                player_count,
+            } => with_cooperative(state, |host| {
+                host.start_host(
+                    id,
+                    profile,
+                    Some(&address),
+                    Some(&internet),
+                    player_count,
+                    None,
+                )
+            }),
+            LauncherCommand::RecoverCooperative {
+                address,
+                internet,
+                player_count,
+                recovery,
+            } => with_cooperative(state, |host| {
+                host.start_host(
+                    id,
+                    profile,
+                    address.as_deref(),
+                    internet.as_ref(),
+                    player_count.unwrap_or(TWO_PLAYERS),
+                    Some(recovery),
+                )
+            }),
+            LauncherCommand::PlayLocalCooperative => with_cooperative(state, |host| {
+                host.reattach(id, profile)?;
+                host.play_host(&state.game, id, profile)
+            }),
+            LauncherCommand::JoinLocalCooperative { invitation } => {
+                cooperative::join(&state.game, id, profile, &invitation)
+            }
+            LauncherCommand::ReplaceCooperativeInvitation { seat } => {
+                with_cooperative(state, |host| {
+                    host.reattach(id, profile)?;
+                    host.change_guest_invitation(seat, false)
+                })
+            }
+            LauncherCommand::DisconnectCooperativeGuest { seat } => {
+                with_cooperative(state, |host| {
+                    host.reattach(id, profile)?;
+                    host.change_guest_invitation(seat, true)
+                })
+            }
+            LauncherCommand::StopLocalCooperative => with_cooperative(state, |host| {
+                host.reattach(id, profile)?;
+                host.stop()
+            }),
+            _ => unreachable!("cooperative command dispatch"),
+        }
+    };
+    action().unwrap_or_else(|reason| LauncherResponse::Rejected { reason })
 }
 
 fn save_settings(state: &LauncherState, settings: LauncherSettings) -> LauncherResponse {
@@ -348,6 +472,17 @@ fn setup_profile_window(
 
 fn main() {
     let context = launcher_context();
+    #[cfg(feature = "standalone")]
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-local-cooperative")) {
+        if !embedded_frontend_ready(&context) {
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            forge_delivery::manifest::COOPERATIVE_LAUNCHER_CONTRACT
+        );
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-game-launch")) {
         if cfg!(feature = "standalone")
             && match std::env::current_exe() {

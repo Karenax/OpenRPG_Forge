@@ -2,7 +2,7 @@
 use crate::game_export_protocol::GameExportRequest;
 use forge_core::{ContentHash, bytes_sha256};
 use forge_delivery::{
-    game_builder::{GameCandidate, VerifiedGameKit, build_candidate_in_scope},
+    game_builder::{GameBuildOptions, GameCandidate, VerifiedGameKit, build_candidate_in_scope},
     game_presentation::PresentationBundle,
     manifest::{self, Rights},
     module_builder::{ExportMetadata, ExportedModule},
@@ -63,6 +63,9 @@ where
     request.validate()?;
     let plan = host.game_export_plan(request.project_id, request.expected_workspace_hash)?;
     let (kit, kit_hash) = load_kit()?;
+    if request.local_cooperative && !kit.supports_local_cooperation() {
+        return Err("Cette version du Studio ne peut pas exporter la coopération locale.".into());
+    }
     let (scope, module_rights) = if request.redistributable {
         if !kit.supports_redistribution() {
             return Err("Cette version du Studio permet l’export de jeux à usage privé.".into());
@@ -82,6 +85,7 @@ where
     let result = (|| {
         let mut modules = Vec::with_capacity(plan.modules.len());
         let mut snapshot_hashes = Vec::with_capacity(plan.modules.len());
+        let entry = plan.game.configuration().entry;
         for selection in &plan.modules {
             let mut snapshot = host.game_export_module(
                 request.project_id,
@@ -89,6 +93,18 @@ where
                 request.expected_workspace_hash,
             )?;
             choose_primary(&mut snapshot)?;
+            if request.local_cooperative && selection.module_id == entry.module_id {
+                let zone = snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.area_id == entry.area_id)
+                    .ok_or("La zone de départ manque dans le module exporté.")?;
+                let archive = ZoneEditSession::from_archive_bytes(&zone.bytes)?;
+                forge_delivery::module_runtime::prepare_local_cooperative_session(
+                    archive.head(),
+                    zone.head_hash,
+                )?;
+            }
             let metadata = ExportMetadata {
                 name: selection.name.clone(),
                 version: request.version.clone(),
@@ -108,7 +124,10 @@ where
             request.expected_workspace_hash,
             &modules,
             presentation.as_ref(),
-            scope,
+            GameBuildOptions {
+                rights: scope,
+                local_cooperative: request.local_cooperative,
+            },
         )?;
         if candidate.kit_manifest_sha256 != kit_hash {
             return Err("Le manifeste du kit ne correspond pas à la ressource du Studio.".into());
@@ -192,6 +211,7 @@ fn verify_module(snapshot: &ModuleExportSnapshot, exported: &ExportedModule) -> 
     if module.project_id != snapshot.project_id
         || module.module_id != snapshot.module_id
         || module.creator != snapshot.creator
+        || module.passages != snapshot.passages
         || module.zones.len() != snapshot.zones.len()
     {
         return Err("Le contenu du module exporté ne correspond pas au projet.".into());
@@ -278,6 +298,7 @@ mod tests {
             primary_head: first.head().content_hash().unwrap(),
             workspace_hash: Some(bytes_sha256(b"workspace")),
             creator: None,
+            passages: Vec::new(),
             zones: vec![archive(&first), archive(&second)],
             source_blobs: BTreeMap::new(),
         };

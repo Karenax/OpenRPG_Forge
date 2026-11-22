@@ -1,9 +1,27 @@
-use crate::{GameSession, GameState, GameplayDocument, GameplayError, ObjectKind};
+use crate::{
+    ActorRole, GameSession, GameState, GameplayDocument, GameplayError, MAX_COOPERATIVE_PLAYERS,
+    MIN_COOPERATIVE_PLAYERS, ObjectKind,
+};
 use forge_core::{ContentHash, canonical_json_bytes, canonical_json_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const MAX_SAVE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum SaveKind {
+    Solo,
+    Cooperative,
+}
+
+impl SaveKind {
+    const fn schema(self) -> &'static str {
+        match self {
+            Self::Solo => "forge.game-save",
+            Self::Cooperative => "forge.cooperative-game-save",
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +39,26 @@ struct GameSave {
 impl GameplayDocument {
     /// Text and initial door pose may be retouched without changing persistent meaning.
     pub fn functional_hash(&self) -> Result<ContentHash, GameplayError> {
-        self.validate()?;
+        self.functional_hash_for(SaveKind::Solo)
+    }
+
+    fn functional_hash_for(&self, kind: SaveKind) -> Result<ContentHash, GameplayError> {
+        match kind {
+            SaveKind::Solo => self.validate()?,
+            SaveKind::Cooperative => {
+                let players = self
+                    .actors
+                    .iter()
+                    .filter(|actor| actor.role == ActorRole::Player)
+                    .count();
+                if !(MIN_COOPERATIVE_PLAYERS..=MAX_COOPERATIVE_PLAYERS).contains(&players) {
+                    return Err(GameplayError::InvalidDocument(
+                        "a cooperative save requires two to eight playable actors".into(),
+                    ));
+                }
+                self.validate_players(players)?;
+            }
+        }
         let mut functional = self.clone();
         // Authoring surface visibility never changes the meaning of a saved game.
         functional.creator = None;
@@ -117,6 +154,20 @@ impl GameplayDocument {
 
 impl GameSession {
     pub fn save_bytes(&self) -> Result<Vec<u8>, GameplayError> {
+        self.save_for(SaveKind::Solo)
+    }
+
+    /// A campaign with its admitted roster has its own schema.
+    pub fn save_cooperative_bytes(&self) -> Result<Vec<u8>, GameplayError> {
+        self.save_for(SaveKind::Cooperative)
+    }
+
+    fn save_for(&self, kind: SaveKind) -> Result<Vec<u8>, GameplayError> {
+        if matches!(kind, SaveKind::Solo) && !self.state.inventory_transfers.is_empty() {
+            return Err(GameplayError::ActionRefused(
+                "campaign inventory requires a cooperative save".into(),
+            ));
+        }
         if self.state.requires_physics_revalidation {
             return Err(GameplayError::ActionRefused(
                 "wait for the current physics projection after compatible edits".into(),
@@ -129,12 +180,12 @@ impl GameSession {
         }
         self.validate_state()?;
         let save = GameSave {
-            schema: "forge.game-save".into(),
+            schema: kind.schema().into(),
             version: self.document.save_version(),
             module_id: self.document.module_id,
             area_id: self.document.area_id,
             source_hash: self.source_hash,
-            functional_hash: self.document.functional_hash()?,
+            functional_hash: self.document.functional_hash_for(kind)?,
             state_hash: canonical_json_sha256(&self.state)
                 .map_err(|e| GameplayError::Codec(e.to_string()))?,
             state: self.state.clone(),
@@ -152,13 +203,44 @@ impl GameSession {
         bytes: &[u8],
         allow_compatible_edits: bool,
     ) -> Result<Self, GameplayError> {
-        document.validate()?;
+        Self::resume_for(
+            document,
+            source_hash,
+            bytes,
+            allow_compatible_edits,
+            SaveKind::Solo,
+        )
+    }
+
+    /// Restore into the exact previously derived roster for this campaign.
+    pub fn resume_cooperative(self, bytes: &[u8]) -> Result<Self, GameplayError> {
+        Self::resume_for(
+            self.document,
+            self.source_hash,
+            bytes,
+            false,
+            SaveKind::Cooperative,
+        )
+    }
+
+    fn resume_for(
+        document: GameplayDocument,
+        source_hash: ContentHash,
+        bytes: &[u8],
+        allow_compatible_edits: bool,
+        kind: SaveKind,
+    ) -> Result<Self, GameplayError> {
         if bytes.len() > MAX_SAVE_BYTES {
             return Err(GameplayError::Codec("save exceeds 4 MiB".into()));
         }
         let save: GameSave =
             serde_json::from_slice(bytes).map_err(|e| GameplayError::Codec(e.to_string()))?;
-        if save.schema != "forge.game-save"
+        if matches!(kind, SaveKind::Solo) && !save.state.inventory_transfers.is_empty() {
+            return Err(GameplayError::IncompatibleSave(
+                "campaign inventory requires a cooperative save".into(),
+            ));
+        }
+        if save.schema != kind.schema()
             || save.version != document.save_version()
             || save.module_id != document.module_id
             || save.area_id != document.area_id
@@ -172,7 +254,7 @@ impl GameSession {
                 "source changed; explicitly review compatible edits".into(),
             ));
         }
-        if save.functional_hash != document.functional_hash()? {
+        if save.functional_hash != document.functional_hash_for(kind)? {
             return Err(GameplayError::IncompatibleSave(
                 "functional identity or rules changed".into(),
             ));

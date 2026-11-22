@@ -126,9 +126,50 @@ pub enum LauncherCommand {
     GameStatus {
         launch_id: u32,
     },
+    CooperativeStatus {
+        player_count: Option<usize>,
+    },
+    HostLocalCooperative,
+    HostNetworkCooperative {
+        address: String,
+    },
+    HostCooperativeParty {
+        address: Option<String>,
+        player_count: usize,
+    },
+    HostInternetCooperative {
+        address: String,
+        internet: CooperativeInternet,
+        player_count: usize,
+    },
+    RecoverCooperative {
+        address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        internet: Option<CooperativeInternet>,
+        player_count: Option<usize>,
+        recovery: forge_delivery::cooperative_status::CampaignRecovery,
+    },
+    PlayLocalCooperative,
+    JoinLocalCooperative {
+        invitation: String,
+    },
+    ReplaceCooperativeInvitation {
+        seat: usize,
+    },
+    DisconnectCooperativeGuest {
+        seat: usize,
+    },
+    StopLocalCooperative,
     Window {
         action: WindowAction,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CooperativeInternet {
+    pub public_address: String,
+    pub port: u16,
 }
 
 /// Process observation only; a running process is not proof that the game is ready.
@@ -156,7 +197,7 @@ pub struct RejectedAdventure {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LauncherResponse {
     NotInstaller,
@@ -243,12 +284,42 @@ pub enum LauncherResponse {
         launch_id: u32,
         status: GameProcessStatus,
     },
+    CooperativeStatus {
+        hosted: bool,
+        stopping: bool,
+        player_count: usize,
+        invitation: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        guest_invitations: Vec<String>,
+        #[serde(default)]
+        can_replace_invitation: bool,
+        #[serde(default)]
+        can_disconnect_guest: bool,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<CooperativeServerStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<forge_delivery::cooperative_status::CampaignRecovery>,
+    },
     WindowActionAccepted {
         action: WindowAction,
     },
     Rejected {
         reason: String,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CooperativeServerStatus {
+    pub simulation: Option<forge_delivery::cooperative_status::SimulationStatus>,
+    pub resources: CooperativeResources,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct CooperativeResources {
+    pub cpu_percent_one_core: Option<f64>,
+    pub resident_bytes: Option<u64>,
+    pub campaign_free_bytes: Option<u64>,
 }
 
 #[cfg(test)]
@@ -365,9 +436,10 @@ mod tests {
             "module_id": "b65b7a97-77d4-58a1-9a0f-3304d680ff2c",
             "area_id": "30e53b52-88ff-50bf-8ded-18283e0a48d6",
         });
-        let response = serde_json::json!({
+        let mut response = serde_json::json!({
             "kind": "game-view",
             "runtime_connected": true,
+            "legacy_installation_found": false,
             "game": {
                 "game_id": "62284c67-e993-5a8e-a6e8-9932ea8d0cf1",
                 "title": "Les deux criques",
@@ -378,6 +450,9 @@ mod tests {
                 ]}],
             },
         });
+        let parsed: LauncherResponse = serde_json::from_value(response.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), response);
+        response["game"]["local_cooperative"] = true.into();
         let parsed: LauncherResponse = serde_json::from_value(response.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), response);
         let command: LauncherCommand = serde_json::from_value(serde_json::json!({

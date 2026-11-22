@@ -740,6 +740,7 @@ fn build_manifest(
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(ModulePackageManifest {
+        passages: Vec::new(),
         schema: MODULE_PACKAGE_SCHEMA.to_owned(),
         version: MODULE_PACKAGE_VERSION,
         project_id,

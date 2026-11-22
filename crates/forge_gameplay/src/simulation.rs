@@ -245,6 +245,8 @@ pub struct GameState {
     pub objects: BTreeMap<EntityId, ObjectState>,
     pub quests: BTreeMap<EntityId, crate::QuestStatus>,
     pub receipts: Vec<GameReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) inventory_transfers: Vec<crate::campaign_inventory::TransferReceipt>,
     pub contacts: BTreeMap<CommandId, crate::ContactReceipt>,
     pub last_frame: Option<crate::PhysicsFrameReceipt>,
     #[serde(default)]
@@ -253,11 +255,15 @@ pub struct GameState {
     pub dialogue_cursors: BTreeMap<EntityId, EntityId>,
 }
 
+#[derive(Clone)]
 pub struct GameSession {
     pub(crate) document: GameplayDocument,
     pub(crate) source_hash: ContentHash,
     pub(crate) state: GameState,
 }
+
+pub const MIN_COOPERATIVE_PLAYERS: usize = 2;
+pub const MAX_COOPERATIVE_PLAYERS: usize = 8;
 
 impl GameSession {
     pub fn new(
@@ -265,6 +271,47 @@ impl GameSession {
         source_hash: ContentHash,
     ) -> Result<Self, GameplayError> {
         document.validate()?;
+        Ok(Self::from_validated(document, source_hash))
+    }
+
+    /// Derive a second controllable actor for a live cooperative campaign.
+    /// Solo archives and their save schema continue to validate a single actor.
+    pub fn new_cooperative(
+        document: GameplayDocument,
+        source_hash: ContentHash,
+        guest: EntityId,
+        guest_position: Vec3,
+    ) -> Result<Self, GameplayError> {
+        Self::new_cooperative_party(document, source_hash, &[(guest, guest_position)])
+    }
+
+    /// Derive the admitted guest actors in seat order from the authored player.
+    pub fn new_cooperative_party(
+        mut document: GameplayDocument,
+        source_hash: ContentHash,
+        guests: &[(EntityId, Vec3)],
+    ) -> Result<Self, GameplayError> {
+        document.validate()?;
+        if !(1..MAX_COOPERATIVE_PLAYERS).contains(&guests.len()) {
+            return Err(GameplayError::InvalidDocument(
+                "a cooperative party requires two to eight playable actors".into(),
+            ));
+        }
+        let primary = document
+            .actor(document.player)
+            .ok_or_else(|| GameplayError::MissingReference(document.player.to_string()))?
+            .clone();
+        document.actors.extend(guests.iter().map(|&(id, position)| {
+            let mut actor = primary.clone();
+            actor.id = id;
+            actor.position = position;
+            actor
+        }));
+        document.validate_players(guests.len() + 1)?;
+        Ok(Self::from_validated(document, source_hash))
+    }
+
+    fn from_validated(document: GameplayDocument, source_hash: ContentHash) -> Self {
         let state = GameState {
             cinematic: None,
             simulation: document
@@ -281,6 +328,7 @@ impl GameSession {
                 .map(crate::NarrativeDefinition::initial_state),
             sequence: 0,
             tick: 0,
+            inventory_transfers: Vec::new(),
             actors: document
                 .actors
                 .iter()
@@ -341,11 +389,11 @@ impl GameSession {
             tick_events_used: 0,
             dialogue_cursors: BTreeMap::new(),
         };
-        Ok(Self {
+        Self {
             document,
             source_hash,
             state,
-        })
+        }
     }
     #[must_use]
     pub const fn state(&self) -> &GameState {

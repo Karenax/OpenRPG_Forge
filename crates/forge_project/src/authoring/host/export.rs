@@ -91,6 +91,7 @@ impl AuthoringHost {
             primary_head: expected_head,
             workspace_hash: None,
             creator: None,
+            passages: Vec::new(),
             zones: vec![ModuleAreaArchive {
                 area_id: head.base.terrain.area_id,
                 head_hash: expected_head,

@@ -1,9 +1,11 @@
 //! Read-only item conservation proof derived from the retained action journal.
 //! No positions, simulation clock or second executable game state are stored here.
+use crate::campaign_inventory::withdraw;
 use crate::containers::{insert_units, transfer_units};
 use crate::{
-    ContainerState, DialogueEffect, GameAction, GameReceipt, GameSession, GameplayDocument,
-    GameplayError, GameplayEvent, ObjectKind, QuestStatus, TransferDirection,
+    ActorRole, CampaignInventoryTransfer, ContainerState, DialogueEffect, GameAction, GameReceipt,
+    GameSession, GameplayDocument, GameplayError, GameplayEvent, ObjectKind, QuestStatus,
+    TransferDirection,
 };
 use forge_core::EntityId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,16 +95,38 @@ impl<'a> ItemLedger<'a> {
             .actors
             .get_mut(&actor)
             .ok_or_else(|| invalid("actor absent"))?;
-        let remaining = inventory
-            .get(&item)
-            .copied()
-            .unwrap_or_default()
-            .checked_sub(quantity)
-            .ok_or_else(|| invalid("quest consumes unavailable items"))?;
-        if remaining == 0 {
-            inventory.remove(&item);
+        withdraw(inventory, item, quantity)
+    }
+
+    fn carry(&mut self, transfer: &CampaignInventoryTransfer) -> Result<(), GameplayError> {
+        let area = self.document.area_id;
+        let receives = transfer.destination == area;
+        let actor = if receives {
+            transfer.arriving_actor
         } else {
-            inventory.insert(item, remaining);
+            transfer.departing_actor
+        };
+        if transfer.origin == transfer.destination
+            || (!receives && transfer.origin != area)
+            || transfer.items.is_empty()
+            || self
+                .document
+                .actor(actor)
+                .is_none_or(|definition| definition.role != ActorRole::Player)
+        {
+            return Err(invalid(
+                "campaign transfer does not belong to this player and area",
+            ));
+        }
+        for (&item, &quantity) in &transfer.items {
+            if quantity == 0 || self.document.item(item).is_none() {
+                return Err(invalid("invalid campaign transfer stack"));
+            }
+            if receives {
+                self.give(actor, item, quantity)?;
+            } else {
+                self.spend(actor, item, quantity)?;
+            }
         }
         Ok(())
     }
@@ -318,8 +342,24 @@ impl<'a> ItemLedger<'a> {
 
 impl GameSession {
     pub(crate) fn validate_inventory_ledger(&self) -> Result<(), GameplayError> {
-        if !self.document.has_containers() && self.document.narrative.is_none() {
+        let transfers = &self.state.inventory_transfers;
+        if transfers.is_empty()
+            && !self.document.has_containers()
+            && self.document.narrative.is_none()
+        {
             return Ok(());
+        }
+        let mut previous_transfer = 0;
+        let mut previous_action = 0;
+        for receipt in transfers {
+            if receipt.transfer.sequence <= previous_transfer
+                || receipt.after_action < previous_action
+                || receipt.after_action > self.state.sequence
+            {
+                return Err(invalid("campaign inventory timeline is invalid"));
+            }
+            previous_transfer = receipt.transfer.sequence;
+            previous_action = receipt.after_action;
         }
         if self
             .state
@@ -334,9 +374,22 @@ impl GameSession {
             ));
         }
         let mut ledger = ItemLedger::new(&self.document);
+        let mut transfers = transfers.iter().peekable();
         for receipt in &self.state.receipts {
+            while let Some(transfer) =
+                transfers.next_if(|entry| entry.after_action < receipt.sequence)
+            {
+                ledger
+                    .carry(&transfer.transfer)
+                    .map_err(|error| invalid(error.to_string()))?;
+            }
             ledger
                 .apply(receipt)
+                .map_err(|error| invalid(error.to_string()))?;
+        }
+        for transfer in transfers {
+            ledger
+                .carry(&transfer.transfer)
                 .map_err(|error| invalid(error.to_string()))?;
         }
         for (id, inventory) in &ledger.actors {

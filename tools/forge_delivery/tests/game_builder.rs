@@ -8,11 +8,11 @@ use forge_core::{ContentHash, bytes_sha256};
 use forge_delivery::{
     archive,
     game_builder::{
-        GameKitManifest, VerifiedGameKit, apply_candidate_install, build_candidate,
-        inspect_candidate, prepare_candidate_install,
+        GameBuildOptions, GameKitManifest, VerifiedGameKit, apply_candidate_install,
+        build_candidate, build_candidate_in_scope, inspect_candidate, prepare_candidate_install,
     },
     install,
-    manifest::{Entry, Rights},
+    manifest::{self, Entry, Rights},
     module_builder::ExportedModule,
     standalone,
 };
@@ -116,6 +116,7 @@ fn kit(root: &Path) -> (GameKitManifest, Vec<u8>) {
         launcher_contract: "forge.game-launcher.v2".into(),
         launcher: "bin/launcher".into(),
         module_runtime: "bin/runtime".into(),
+        local_cooperative: false,
         rights: Rights::PrivateLocalOnly,
         license_paths,
         files,
@@ -132,6 +133,68 @@ fn inputs(
     ExportedModule,
 ) {
     inputs_with_image(game, None)
+}
+
+#[test]
+fn cooperative_marker_is_opt_in_and_requires_both_kit_binaries() {
+    let fixture = fixture::Fixture::new();
+    let root = fixture.root().join("cooperative-kit");
+    let (mut kit, legacy) = kit(&root);
+    let legacy = VerifiedGameKit::read(&root, &legacy).unwrap();
+    let (game, workspace, module) = inputs(&fixture.first);
+    let output = fixture.root().join("cooperative-candidates");
+    let options = || GameBuildOptions {
+        rights: Rights::PrivateLocalOnly,
+        local_cooperative: true,
+    };
+    let modules = std::slice::from_ref(&module);
+    assert!(
+        build_candidate_in_scope(&output, &legacy, &game, workspace, modules, None, options())
+            .is_err()
+    );
+    assert!(!output.exists());
+    kit.local_cooperative = true;
+    let launcher = put(
+        &root,
+        &kit.launcher,
+        manifest::COOPERATIVE_LAUNCHER_CONTRACT.as_bytes(),
+    );
+    kit.files.retain(|entry| entry.path != launcher.path);
+    kit.files.push(launcher);
+    assert!(VerifiedGameKit::read(&root, &serde_json::to_vec(&kit).unwrap()).is_err());
+    let runtime = put(
+        &root,
+        &kit.module_runtime,
+        manifest::COOPERATIVE_RUNTIME_CONTRACT.as_bytes(),
+    );
+    kit.files.retain(|entry| entry.path != runtime.path);
+    kit.files.push(runtime);
+    let verified = VerifiedGameKit::read(&root, &serde_json::to_vec(&kit).unwrap()).unwrap();
+    let solo = build_candidate(&output, &verified, &game, workspace, modules).unwrap();
+    let cooperative = build_candidate_in_scope(
+        &output,
+        &verified,
+        &game,
+        workspace,
+        modules,
+        None,
+        options(),
+    )
+    .unwrap();
+    for (candidate, enabled) in [(solo, false), (cooperative, true)] {
+        let (descriptor, _) =
+            archive::inspect(&candidate.directory.join(candidate.application_file)).unwrap();
+        let marker = descriptor
+            .files
+            .iter()
+            .find(|entry| entry.path == manifest::LOCAL_COOPERATIVE_MARKER);
+        assert_eq!(
+            marker.map(|entry| entry.sha256.as_str()),
+            enabled
+                .then(|| bytes_sha256(manifest::LOCAL_COOPERATIVE_MARKER_BYTES).to_string())
+                .as_deref()
+        );
+    }
 }
 
 fn inputs_with_image(

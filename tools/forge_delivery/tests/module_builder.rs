@@ -16,12 +16,12 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+#[path = "module_builder/fish_packages.rs"]
+mod fish_packages;
 #[path = "module_builder/light_packages.rs"]
 mod light_packages;
 #[path = "module_builder/object_packages.rs"]
 mod object_packages;
-#[path = "module_builder/fish_packages.rs"]
-mod fish_packages;
 #[path = "support/ocean_package.rs"]
 mod ocean_fixture;
 #[path = "module_builder/ocean_packages.rs"]
@@ -887,6 +887,7 @@ fn aggregate_snapshot(
         primary_head: fixture.zone.head().content_hash().unwrap(),
         workspace_hash: Some(bytes_sha256(b"explicit test workspace revision")),
         creator: Some(definition),
+        passages: Vec::new(),
         zones: [&fixture.zone, &second, &blank]
             .into_iter()
             .map(|zone| ModuleAreaArchive {
@@ -928,6 +929,243 @@ fn complete_module_export_transports_common_profile_all_areas_and_exact_archives
         );
         assert_eq!(loaded.manifest.creator, snapshot.creator);
     }
+}
+
+#[test]
+fn authored_zone_passage_survives_workspace_save_and_pinned_module_export() {
+    use forge_gameplay::{ObjectDefinition, ObjectKind, ObjectPhysics};
+    use forge_project::{
+        authoring::{host::AuthoringHost, workspace::WorkspaceHostRequest},
+        module_package::{MODULE_PASSAGES_API_VERSION, ModulePassage},
+        workspace::{
+            file_session::FileWorkspaceSession,
+            session::{WorkspaceAction, WorkspaceRequest},
+            source_blobs::SourceBlobStore,
+        },
+    };
+
+    let temp = Temp::new();
+    let mut workspace = FileWorkspaceSession::create(&temp.0).unwrap();
+    let fixture = Fixture::new(true);
+    let template = fixture.zone.head().corrections.gameplay.as_ref().unwrap();
+    let project_id = fixture.zone.head().base.terrain.project_id;
+    let module_id = template.module_id;
+    let request = |workspace: &FileWorkspaceSession, key: &str, action| {
+        let head = workspace.session().head();
+        WorkspaceRequest {
+            command_id: CommandId::deterministic(key),
+            base_revision: head.revision,
+            base_hash: head.content_hash().unwrap(),
+            action,
+        }
+    };
+    for (key, action) in [
+        (
+            "passage/project",
+            WorkspaceAction::CreateProject {
+                id: project_id,
+                name: "Le relais".into(),
+            },
+        ),
+        (
+            "passage/module",
+            WorkspaceAction::CreateModule {
+                project_id,
+                id: module_id,
+                name: "Les deux cartes".into(),
+            },
+        ),
+    ] {
+        workspace
+            .execute(&request(&workspace, key, action))
+            .unwrap();
+    }
+    let source = fixture.zone.head().base.terrain.clone();
+    let raster = vec![0; 256 * 256 * 4];
+    let raster_hash = bytes_sha256(&raster);
+    SourceBlobStore::open(&temp.0.join("workspace-v1"))
+        .unwrap()
+        .publish(raster_hash, &raster)
+        .unwrap();
+    let mut destination = new_terrain("builder-review", "passage-target", "La cour").unwrap();
+    configure_raster(&mut destination, raster_hash);
+    let passage = ModulePassage {
+        source: source.area_id,
+        door: EntityId::deterministic("passage/door"),
+        destination: destination.area_id,
+    };
+    for terrain in [source, destination] {
+        let area = terrain.area_id;
+        let review = workspace
+            .review_new_zone(module_id, terrain.clone())
+            .unwrap();
+        workspace.create_new_zone(&review.request, terrain).unwrap();
+        let mut document = template.as_ref().clone();
+        document.area_id = area;
+        if area == passage.source {
+            document.objects.push(ObjectDefinition {
+                id: passage.door,
+                name: "Porte de la cour".into(),
+                position: Vec3::new(2.0, 1.0, 0.0),
+                kind: ObjectKind::Door {
+                    initially_open: false,
+                },
+                physics: ObjectPhysics::default(),
+            });
+        }
+        let zone = workspace.read_zone(area).unwrap();
+        let edit = zone
+            .head()
+            .prepare_gameplay(
+                Some(document),
+                CommandId::deterministic(format!("passage/gameplay/{area}")),
+            )
+            .unwrap();
+        let (review, _) = workspace
+            .preview_zone_edit(
+                area,
+                &edit,
+                CommandId::deterministic(format!("passage/edit/{area}")),
+            )
+            .unwrap();
+        workspace.apply_zone_edit(&review.request, &edit).unwrap();
+    }
+    let configure = |passages| WorkspaceAction::ConfigurePassages {
+        project_id,
+        module_id,
+        passages,
+    };
+    let before = workspace.session().head().content_hash().unwrap();
+    for (key, invalid) in [
+        (
+            "passage/missing",
+            vec![ModulePassage {
+                door: template.player,
+                ..passage
+            }],
+        ),
+        ("passage/duplicate", vec![passage, passage]),
+        (
+            "passage/cycle-one",
+            vec![ModulePassage {
+                destination: passage.source,
+                ..passage
+            }],
+        ),
+    ] {
+        assert!(
+            workspace
+                .execute(&request(&workspace, key, configure(invalid)))
+                .is_err()
+        );
+        assert_eq!(workspace.session().head().content_hash().unwrap(), before);
+    }
+    let missing_door = request(
+        &workspace,
+        "passage/missing-door-review",
+        configure(vec![ModulePassage {
+            door: template.player,
+            ..passage
+        }]),
+    );
+    let author = request(&workspace, "passage/set", configure(vec![passage]));
+    workspace.save().unwrap();
+    drop(workspace);
+    let mut host = AuthoringHost::new(&temp.0).unwrap();
+    host.execute_workspace(WorkspaceHostRequest::Open).unwrap();
+    assert!(
+        host.execute_workspace(WorkspaceHostRequest::Preview {
+            request: Box::new(missing_door.clone())
+        })
+        .is_err()
+    );
+    assert!(
+        host.execute_workspace(WorkspaceHostRequest::Apply {
+            request: Box::new(missing_door)
+        })
+        .is_err()
+    );
+    let reviewed = host
+        .execute_workspace(WorkspaceHostRequest::Preview {
+            request: Box::new(author.clone()),
+        })
+        .unwrap();
+    let expected = reviewed.receipt.unwrap().after.content_hash().unwrap();
+    for _ in 0..2 {
+        let applied = host
+            .execute_workspace(WorkspaceHostRequest::Apply {
+                request: Box::new(author.clone()),
+            })
+            .unwrap();
+        assert_eq!(applied.head.unwrap().content_hash().unwrap(), expected);
+    }
+    let saved = host.execute_workspace(WorkspaceHostRequest::Save).unwrap();
+    let authored = saved.head.unwrap().content_hash().unwrap();
+    assert_eq!(authored, expected);
+    drop(host);
+    let workspace = FileWorkspaceSession::open(&temp.0).unwrap();
+    let head = workspace
+        .read_zone(passage.source)
+        .unwrap()
+        .head()
+        .content_hash()
+        .unwrap();
+    let snapshot = workspace
+        .module_export_snapshot(module_id, passage.source, head, authored)
+        .unwrap();
+    assert_eq!(snapshot.passages, vec![passage]);
+    assert_eq!(snapshot.zones.len(), 2);
+    let exported = build_module_with_origin(
+        &temp.0.join("exports"),
+        &snapshot,
+        Fixture::metadata(),
+        fixture.catalog,
+        fixture.payloads,
+        None,
+    )
+    .unwrap();
+    let package = orpmod::inspect(&exported.package_path, false).unwrap();
+    assert_eq!(package.passages, vec![passage]);
+    assert_eq!(
+        package.compatibility.module_api_version,
+        MODULE_PASSAGES_API_VERSION
+    );
+    for area in [passage.source, passage.destination] {
+        let loaded =
+            module_runtime::load(&exported.package_path, area, Some(&temp.0.join("cache")))
+                .unwrap();
+        assert_eq!(loaded.manifest, package);
+        assert_eq!(loaded.zone.head().base.terrain.area_id, area);
+        let head = loaded.zone.head();
+        let (session, roster) =
+            module_runtime::prepare_cooperative_party(head, head.content_hash().unwrap(), 4)
+                .unwrap();
+        assert_eq!(roster.len(), 4);
+        assert_eq!(session.document().area_id, area);
+    }
+    assert_eq!(exported.module_hash, Some(snapshot.content_hash().unwrap()));
+    println!(
+        "passage package_sha256={} transport_sha256={} source={} destination={} playable_seats_per_area=4",
+        exported.package_sha256,
+        exported.transport_manifest_sha256,
+        passage.source,
+        passage.destination,
+    );
+    let mut incompatible = package;
+    incompatible.passages[0].door = template.player;
+    let source_archive = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.area_id == passage.source)
+        .unwrap();
+    assert!(
+        incompatible
+            .validate_zone_archive(passage.source, &source_archive.bytes)
+            .is_err()
+    );
+    incompatible.passages[0] = passage;
+    incompatible.compatibility.module_api_version -= 1;
+    assert!(incompatible.validate().is_err());
 }
 
 #[test]

@@ -1,5 +1,218 @@
 # Reprendre OpenRPG Forge hors Codex
 
+**Gate 8 ouverte le 18 novembre 2026.** La qualification vise un jeu coopératif
+exporté à faible latence, avec serveur Rust et administration graphique.
+Voir le [plan](planning/GATE8_IMPLEMENTATION_PLAN.md) et le
+[suivi des preuves](evidence/gate8/GATE8_PROGRESS_20261118.md).
+
+Le lot 39 a exporté Le Grand Plateau depuis Studio Release. Quatre
+installations graphiques ont joué en QUIC sur le même PC Windows.
+Le test a observé les déplacements, un ramassage persistant, le retour
+du troisième invité et la réouverture de la fenêtre hôte sans interrompre
+la partie. Le launcher a préservé les deux campagnes. La mesure sur deux
+fenêtres pendant ce parcours atteint 215,38 ms au p95 local et 166,06 ms
+au p95 distant jusqu’au premier déplacement de 1 pixel dans la capture.
+Sur le même export, le lot 40 horodate précisément l’image du bureau.
+Le seuil fin de mouvement est observé à 68,20 ms au p95 local et
+81,72 ms au p95 distant. Le lot 41 compare FIFO et immédiat sur
+les pixels natifs à 144 Hz, avec profilage identique et témoins.
+Le p95 local à 1 pixel est proche de 75 ms dans les deux modes.
+Le lot 42 mesure un p95 local de 53,38 ms avec le rendu synchrone
+dans la compilation de qualification, avec un coût côté invité.
+Le lot 43 vérifie sur deux clients installés que le launcher Debug
+affiche l’aller-retour maximal, les débits et les pertes QUIC,
+avec retour à l’état indisponible au départ du dernier client.
+Le lot 44 conserve dans le paquet un passage entre deux cartes
+choisies par une commande révisable du workspace. Chaque carte a
+préparé quatre places lors de la recette native. Le transfert en
+partie et la reprise après interruption restent à réaliser pour N08.
+Le lot 45 vérifie le point de reprise des déplacements sans interaction
+sur Le Grand Plateau. Les deux clients graphiques ont retrouvé leur
+position après l’arrêt forcé du serveur et le ramassage est resté unique.
+La mise en file du premier rendu de déplacement atteint 27,28 ms au
+p95 sur huit mesures dans le moteur de qualification.
+Le lot 46 fait tourner deux simulations physiques et de jeu
+indépendantes chargées depuis le même export natif. Le parcours
+graphique à une carte reste validé après cette séparation du serveur.
+Le lot 47 restaure un groupe déjà réparti à partir d’une sauvegarde
+atomique. Le serveur route chaque place vers une seule des deux
+cartes et isole les commandes et les objets de chaque zone.
+Deux connexions QUIC ont vérifié ce routage après une écriture
+interrompue. La traversée d’une porte en cours de partie et le
+chargement de la destination restent ouverts pour ce lot.
+Le lot 48 valide la traversée côté serveur avec deux connexions
+QUIC. Après confirmation de l’écriture et arrêt de l’autorité
+avant la réponse, l’invité reprend dans la zone de destination.
+L’objet acquis et l’état de quête du camp sont conservés.
+Le lot 49 a installé un jeu autonome privé à deux cartes et
+validé le passage avec deux fenêtres sur le même PC. L’invité
+a repris dans la destination avec son jeton après l’arrêt du
+serveur puis une interruption du chargement client. Le lot 50
+ajoute le journal de campagne. La quête du camp est consultable
+dans la cour avant et après cette reprise. Le lot 51 valide N08
+sur deux clients Windows du même PC. L’invité remet dans la cour
+le jeton pris au camp. Après l’arrêt du serveur et l’interruption
+du chargement, il retrouve son personnage dans la cour, sans
+récupérer le jeton consommé. L’hôte est resté au camp pendant le
+passage. Les objets transportés doivent partager le même identifiant
+et la même limite de pile. Le surplus reste dans sa carte d’origine.
+Le lot 52 compare Ultra et Faible sur Le Grand Plateau installé.
+Le lot 53 sépare les étapes sur 64 entrées clavier avec deux
+clients locaux. Le lot 54 teste un premier pas quatre fois plus
+long en gardant la vitesse de marche. Le rendu synchrone atteint
+32,76 ms au p95 dans la vue hôte sur le bureau à 144 Hz.
+Le rendu parallèle obtient le meilleur p95 dans la vue invitée.
+Le lot 55 mesure la cadence réelle des deux clients à 60 images/s
+sur le même poste. En Vulkan parallèle, 64 appuis sur deux séries
+donnent 32,09 ms au p95 et 33,10 ms au maximum dans la vue hôte.
+Le lot 56 installe le Grand Plateau en Release avec le nouveau
+profil de mouvement et le rendu à 60 images/s. Deux clients sur
+le même PC ont rejoué les déplacements, le ramassage et la
+reconnexion. Le p95 du mouvement visible vaut 26,18 ms dans la
+vue hôte et 67,67 ms dans la vue invitée. Le candidat privé est
+conservé dans `.build/qualification-data/gate8-release-20261120`
+du workspace. Le réseau entre machines reste à qualifier.
+
+Le lot 57 ajoute l’option **Sur Internet** au launcher. L’hôte
+choisit un port UDP et l’invitation porte l’IPv4 publique.
+Le candidat privé `.build/qualification-data/gate8-internet-20261120`
+réunit ce launcher Release et le runtime du lot 56. Le parcours
+hôte a vérifié la reprise du code après réouverture. La répétition
+graphique avec l’invité et la partie sur deux accès Internet
+réels restent à qualifier.
+
+Le lot 58 vérifie les empreintes du candidat Internet dans deux
+installations privées et ouvre la page Multijoueur du lanceur invité.
+La boîte « Sécurité Windows » intercepte la saisie sur le bureau.
+Le lancement direct des deux clients graphiques confirme leur présence
+sur le serveur QUIC, la récupération de la place après interruption du
+processus invité et l’arrêt propre du serveur. Reprendre l’admission
+par le bouton Rejoindre quand le bureau est disponible. Les mesures de
+jeu sur ce poste restent celles du lot 56.
+
+Le lot 59 retire l’arrêt automatique après une heure des parties hébergées
+depuis le lanceur compatible. Sur le nouveau candidat installé, deux clients
+graphiques sont restés connectés pendant la fermeture et la réouverture du
+lanceur. Le même serveur a enregistré la campagne à la commande de l’hôte.
+Les quatre fichiers du candidat privé sont dans
+`.build/qualification-data/gate8-managed-host-20261120`. L’endurance de deux
+heures et la partie sur deux accès Internet restent à qualifier.
+
+Le lot 60 renouvelle les codes d’invitation au démarrage du serveur.
+Le lanceur retrouve le code courant après réouverture. Le nouveau jeu
+installé a repris une sauvegarde de l’ancien export, refusé l’ancien
+code sur le serveur redémarré et admis le même personnage avec le
+nouveau code. Le candidat privé est dans
+`.build/qualification-data/gate8-session-invitations-20261120`.
+La révocation pendant une partie et l’expiration selon une échéance
+restent à réaliser pour N11.
+
+Le lot 61 ajoute **Remplacer le code** et fixe l’expiration à quatre
+heures pour les invités. L’essai Release a remplacé un code sur un
+serveur actif avec deux clients graphiques. Après départ, l’invité a
+retrouvé son personnage avec le nouveau code. Une limite d’essai de
+cinq secondes a vérifié l’expiration sur le même runtime. Le candidat
+privé est dans `.build/qualification-data/gate8-live-invitations-20261120`.
+
+Le lot 62 ajoute **Déconnecter l’invité**. Deux clients graphiques se sont
+connectés sur le même PC pendant l’essai du lanceur installé. L’hôte est resté
+connecté pendant que l’autorité retirait l’invité et changeait son code.
+Le nouveau code a rendu le même personnage et l’arrêt a sauvegardé la
+campagne. L’essai Release a aussi vérifié la déconnexion et le retour
+en QUIC sur ce PC. Le nouveau candidat privé est dans
+`.build/qualification-data/gate8-disconnect-guest-20261120`.
+Le p99 global avec et sans tableau de bord et la latence sur deux accès
+Internet restent à qualifier.
+
+Le lot 63 mesure l’endurance du même export. Deux clients graphiques
+et deux clients Rust pilotés par script occupent les quatre places sur
+ce PC en QUIC. L’essai intégral est terminé depuis 07 h 45 le
+20 novembre, heure de Paris. Les quatre blocs de 30 minutes ont relevé
+7 130 observations et quatre échéances manquées, toutes dans le
+troisième bloc. Les joueurs sont restés connectés pendant les blocs.
+Le redémarrage confirme le ramassage sans duplication. Les reçus
+figurent dans `Preuves-et-analyses/actives/gate8-multijoueur/lot63-endurance`
+dans le workspace. La recette sur deux accès Internet et le contrat LLM
+restent ouverts.
+
+Après l’arrêt du lot 63, `scripts/gate8/verify_endurance.py` relit le
+répertoire de preuve, y compris ses quatre blocs. L’option `--checkpoint`
+permet de vérifier `party-4/state/authoring.json` dans le profil du test
+et de conserver un reçu de ramassage condensé avec le rapport final. Le
+contrôle indépendant est terminé et publie ses empreintes et ses
+résultats dans `lot63-endurance/independent-audit.json`. Les tests Rust
+des lots 64 et 65 ont démarré après l’arrêt du superviseur.
+
+Le lot 64 qualifie en test Rust le contrat de reformulation narrative.
+Un travailleur hors simulation traite les demandes bornées. La recette
+avec deux clients QUIC et des fournisseurs simulés a confirmé le combat,
+la quête et le ramassage malgré les erreurs du fournisseur. La suite
+runtime des lots 64 et 65 a passé 121 tests, avec quatre essais ignorés.
+Le build Release a démarré après ces tests. La contention avec un modèle
+local reste à mesurer avec le jeu installé.
+
+Le lot 65 ajoute une trace facultative des durées de pas du serveur et le
+lecteur `scripts/gate8/read_step_trace.py`. L’activer sur le seul serveur
+de qualification avec `FORGE_COOP_TRACE_STEPS=1`. Le lecteur prend la trace
+`cooperative-steps.jsonl` et les observations `steps.csv`, dans l’ordre.
+Il calcule le p99 des pas avec le tableau de bord ouvert et fermé. Les
+contrôles synthétiques du lecteur ont réussi. La compilation de cette
+instrumentation et la vérification Release attendent la fin du lot 63.
+
+Le processus de validation des lots 64 et 65 attend déjà le superviseur du
+lot 63. Il vérifie la fin de la mesure et la preuve de reprise avant de
+lancer les tests Rust puis le build Release dans le cache commun. Suivre
+`.build/tmp/gate8-lot64-65-validation-20261120/validation.json`. Les reçus
+Cargo portent les noms `lot64-65-runtime-tests` et `lot64-65-runtime-release`
+dans la campagne centrale. Consulter ce processus avant toute autre
+compilation du runtime.
+
+Le lot 66 ajoute au rejeu graphique les deux horodatages du mouvement distant.
+`scripts/gate8/read_remote_projection.py` calcule le p95 du mouvement projeté
+avec un intervalle de décalage d’horloge observé sur les deux machines. La
+recette Internet avec deux accès indépendants reste à exécuter. Le propriétaire
+a confirmé qu’il peut préparer un deuxième PC Windows. Pour la recette,
+l’hôte garde son accès habituel et le PC invité utilise le partage mobile.
+Le propriétaire a aussi confirmé son accès à la redirection UDP de la box.
+Le port de recette retenu est 37081 en UDP. L’adresse Ethernet de l’hôte
+sera à relire au démarrage de la recette. Le pare-feu Windows applique
+le profil privé sur cette interface. Vérifier l’autorisation entrante
+pour l’exécutable de l’installation retenue.
+Un relevé HTTPS le 20 novembre à 07 h 02, heure de Paris, a confirmé une
+IPv4 de sortie publique sur Ethernet. Rapprocher cette adresse de l’IPv4
+WAN affichée par la box au moment de l’essai. La liaison UDP entrante
+se vérifiera depuis le PC invité sur son accès mobile.
+[Méthode de relevé Cloudflare](https://developers.cloudflare.com/fundamentals/reference/cdn-cgi-endpoint/)
+Les quatre fichiers du candidat privé
+`.build/qualification-data/gate8-disconnect-guest-20261120` ont été relus
+par SHA-256. Ils peuvent préparer l’installation sur ce PC via `Installer.exe`.
+Vérifier les versions des deux jeux au moment de lancer N02. Relever le RTT,
+la perception des joueurs et, séparément, l’apparition dans l’image.
+
+Après le lot 63 et le reçu `lot64-65-runtime-release`, le lot 70 utilise
+`.build/tmp/gate8-lot70-trace-20261120/lot70-run.ps1` pour lancer le jeu
+Release installé avec la trace. La calibration vérifie le raccordement
+des pas aux relevés et la reprise du ramassage avant la campagne de deux
+heures, avec `-PhaseSeconds 1800`. Ajouter `-CheckVisibleMotion` à la
+calibration courte pour mesurer ensuite le déplacement au clavier dans
+les deux vues du même candidat installé. Le reçu `visible-motion.json`
+relie l’analyse DXGI à l’empreinte du runtime. Un repère masqué ou
+insuffisamment mobile rend ce relevé inexploitable.
+L’option `-MotionNetworkProfiles` ajoute un parcours clavier par profil
+sur cette même installation. Elle accepte LAN, nominal, dégradé,
+doublons avec réordre et débit montant contraint, dans l’ordre fourni.
+Le reçu réseau est relié au ramassage, au retour de l’invité et à la
+capture des vues locale et distante. Les profils et la capture se
+calibrent séparément avant la longue mesure de l’autorité.
+
+La première calibration Release `candidate-a` est en attente du contrôle
+d’endurance et de la validation Rust. Le processus de recette vérifie que
+ces deux reçus couvrent le même essai puis mesure quatre blocs de 30 s.
+Il lance ensuite deux parcours graphiques sur le candidat installé, en
+boucle locale directe puis avec le profil nominal. Lire
+`.build/tmp/gate8-lot70-trace-20261120/scheduled-calibration.json` pour
+connaître son état.
+
 **Gate 9 planifiée, non ouverte — 7 novembre.** Tidewater doit être un jeu créé
 avec Studio, reposant sur des capacités génériques de l'éditeur et du moteur,
 reproductibles dans d'autres jeux. L'inventaire et les critères R9-01 à R9-06
@@ -10382,8 +10595,8 @@ sans gain général d'efficacité démontré. **Gate 7 est ouverte depuis le 23 
 avec objectif de clôture documentée ; suivre son
 [plan](planning/GATE7_IMPLEMENTATION_PLAN.md) et son
 [suivi](evidence/gate7/GATE7_PROGRESS_20261023.md). Les verdicts à jour
-figurent dans l'[état courant](#gate-7-etat-courant). Gate 8 et la gate bonus
-restent non ouvertes. GitHub sert
+figurent dans l'[état courant](#gate-7-etat-courant). La perspective bonus reste
+planifiée. GitHub sert
 de sauvegarde distante ; ses contrôles sont arrêtés et ne conditionnent plus
 les gates, selon ADR-0034. Les validations locales restent exigées. La clôture
 n'atteste pas un commit ou un push des modifications locales.

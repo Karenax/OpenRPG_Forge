@@ -862,6 +862,7 @@ mod tests {
             primary_head: head_hash,
             workspace_hash: None,
             creator: None,
+            passages: Vec::new(),
             zones: vec![ModuleAreaArchive {
                 area_id,
                 head_hash,

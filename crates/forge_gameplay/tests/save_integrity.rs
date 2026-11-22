@@ -109,6 +109,124 @@ fn source_hash() -> ContentHash {
     ContentHash::from_bytes([7; 32])
 }
 
+#[test]
+fn campaign_handover_respects_capacity_and_replays_each_local_ledger() {
+    let (mut origin_doc, ids) = fixture();
+    let object = origin_doc
+        .objects
+        .iter_mut()
+        .find(|object| object.id == ids.pickup)
+        .unwrap();
+    object.kind = ObjectKind::Pickup {
+        item: ids.item,
+        quantity: 3,
+    };
+    let (mut target_doc, _) = fixture();
+    target_doc.area_id = AreaId::deterministic("save-integrity/campaign-destination");
+    target_doc.actors[0].inventory_capacity = 2;
+    let guest = EntityId::deterministic("save-integrity/campaign-guest");
+    let open = |document| {
+        GameSession::new_cooperative(document, source_hash(), guest, Vec3::ZERO).unwrap()
+    };
+    let mut origin = open(origin_doc.clone());
+    let mut target = open(target_doc.clone());
+    for (session, label) in [(&mut origin, "origin"), (&mut target, "destination")] {
+        session
+            .execute(
+                &GameRequest {
+                    command_id: CommandId::deterministic(format!("campaign-carry/pickup/{label}")),
+                    expected_sequence: 0,
+                    actor: ids.player,
+                    action: GameAction::Pickup { object: ids.pickup },
+                },
+                ActionObservation {
+                    line_of_sight: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    let transfer = origin
+        .carry_campaign_inventory_to(&mut target, ids.player, ids.player, 1)
+        .unwrap()
+        .expect("one unit fits");
+    assert_eq!(transfer.items[&ids.item], 1);
+    assert_eq!(origin.state().actors[&ids.player].inventory[&ids.item], 2);
+    assert_eq!(target.state().actors[&ids.player].inventory[&ids.item], 2);
+    let before = origin.save_cooperative_bytes().unwrap();
+    let after = target.save_cooperative_bytes().unwrap();
+    assert!(
+        origin
+            .apply_campaign_inventory_transfer(&mut target, &transfer)
+            .is_err()
+    );
+    assert!(
+        origin
+            .carry_campaign_inventory_to(&mut target, ids.player, ids.player, 2)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(origin.save_cooperative_bytes().unwrap(), before);
+    assert_eq!(target.save_cooperative_bytes().unwrap(), after);
+    assert!(origin.save_bytes().is_err());
+    for (document, bytes) in [(origin_doc, before), (target_doc, after)] {
+        let saved = open(document).resume_cooperative(&bytes).unwrap();
+        assert_eq!(saved.campaign_inventory_transfers().next(), Some(&transfer));
+        assert_eq!(saved.save_cooperative_bytes().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn cooperative_save_requires_the_original_ordered_party() {
+    let (document, ids) = fixture();
+    let guests = [
+        (
+            EntityId::deterministic("party/guest-1"),
+            Vec3::new(1.0, 0.0, 0.0),
+        ),
+        (
+            EntityId::deterministic("party/guest-2"),
+            Vec3::new(2.0, 0.0, 0.0),
+        ),
+        (
+            EntityId::deterministic("party/guest-3"),
+            Vec3::new(3.0, 0.0, 0.0),
+        ),
+    ];
+    let start =
+        GameSession::new_cooperative_party(document.clone(), source_hash(), &guests).unwrap();
+    let saved = start.save_cooperative_bytes().unwrap();
+    let resumed = start.resume_cooperative(&saved).unwrap();
+    assert_eq!(resumed.state().actors[&ids.player].position, Vec3::ZERO);
+    for (id, position) in guests {
+        assert_eq!(resumed.state().actors[&id].position, position);
+    }
+    assert_eq!(resumed.save_cooperative_bytes().unwrap(), saved);
+
+    let (guest, position) = guests[0];
+    let legacy =
+        GameSession::new_cooperative(document.clone(), source_hash(), guest, position).unwrap();
+    let party =
+        GameSession::new_cooperative_party(document.clone(), source_hash(), &guests[..1]).unwrap();
+    assert_eq!(
+        legacy.save_cooperative_bytes().unwrap(),
+        party.save_cooperative_bytes().unwrap()
+    );
+    assert!(party.resume_cooperative(&saved).is_err());
+    let reordered = GameSession::new_cooperative_party(
+        document.clone(),
+        source_hash(),
+        &[guests[1], guests[0], guests[2]],
+    )
+    .unwrap();
+    assert!(reordered.resume_cooperative(&saved).is_err());
+    assert!(
+        GameSession::new_cooperative_party(document, source_hash(), &[(ids.player, Vec3::ZERO)])
+            .is_err()
+    );
+}
+
 fn fresh_save() -> (GameplayDocument, FixtureIds, ContentHash, Vec<u8>) {
     let (document, ids) = fixture();
     let source_hash = source_hash();

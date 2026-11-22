@@ -119,6 +119,11 @@
     let handoffPath = '';
     let legacyInstallationFound = false;
     let legacyBusy = false;
+    let coopState = null;
+    let coopBusy = false;
+    let coopProblem = '';
+    let coopPanel = null;
+    let coopTimer = null;
 
     function entryZone() {
       return game.modules.flatMap(module => module.zones).find(zone =>
@@ -144,6 +149,7 @@
           ? zone.resume.status !== 'ready'
           : zone.pending_resume !== false || zone.resume.status !== 'absent');
       }
+      showCoopStatus();
     }
 
     function resumeDescription(zone) {
@@ -207,6 +213,10 @@
 
     function render() {
       main.replaceChildren();
+      coopPanel = null;
+      document.querySelectorAll('.main-nav a').forEach(link => {
+        if (link.hash === '#multijoueur') link.hidden = game?.local_cooperative !== true;
+      });
       const panel = appendText(main, 'section', '', 'utility');
       if (handoffPath) {
         appendText(panel, 'h1', 'Désinstallation ouverte');
@@ -243,8 +253,9 @@
         }
         return;
       }
-      const page = ['aventures', 'reglages'].includes(location.hash.slice(1))
-        ? location.hash.slice(1) : 'accueil';
+      const section = location.hash.slice(1);
+      const page = ['aventures', 'reglages'].includes(section) || (section === 'multijoueur' && game.local_cooperative)
+        ? section : 'accueil';
       document.querySelectorAll('.main-nav a').forEach(link => {
         if (link.hash === `#${page}`) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
@@ -260,6 +271,10 @@
         if (!icon) { icon = document.createElement('link'); icon.id = 'game-presentation-icon'; icon.rel = 'icon'; document.head.append(icon); }
         icon.href = visuals.icon;
       } else icon?.remove();
+      if (page === 'multijoueur') {
+        renderCooperative(panel);
+        return;
+      }
       if (page === 'reglages') {
         appendText(panel, 'h1', 'Réglages');
         appendText(panel, 'p', 'La qualité graphique se règle dans le jeu avec F2.');
@@ -337,6 +352,378 @@
       }
       panel.append(list);
       updateControls();
+    }
+
+    function cooperativeRecovery(playerCount) {
+      return (coopState?.player_count ?? 2) === playerCount ? coopState?.recovery : null;
+    }
+
+    function renderCooperative(panel) {
+      appendText(panel, 'h1', 'Multijoueur');
+      appendText(panel, 'p', 'Jouez à deux ou à quatre. La campagne est enregistrée dans le profil de l’hôte.');
+      appendText(panel, 'h2', 'Votre partie');
+      const hostOptions = appendText(panel, 'div', '', 'cooperative-settings');
+      const capacityField = appendText(hostOptions, 'div', '', 'setting');
+      const capacityLabel = appendText(capacityField, 'label', 'Places');
+      const capacity = appendText(capacityField, 'select', '');
+      capacity.id = 'cooperative-host-capacity';
+      capacityLabel.htmlFor = capacity.id;
+      appendText(capacity, 'option', '2 joueurs').value = '2';
+      appendText(capacity, 'option', '4 joueurs').value = '4';
+      capacity.value = '2';
+      const campaignHint = appendText(capacityField, 'p', 'La partie à quatre a sa propre campagne.');
+      campaignHint.id = 'cooperative-campaign-hint';
+      capacity.setAttribute('aria-describedby', campaignHint.id);
+      const scopeField = appendText(hostOptions, 'div', '', 'setting');
+      const scopeLabel = appendText(scopeField, 'label', 'Accès à la partie');
+      const scope = appendText(scopeField, 'select', '');
+      scope.id = 'cooperative-host-scope';
+      scopeLabel.htmlFor = scope.id;
+      appendText(scope, 'option', 'Sur ce PC').value = 'computer';
+      appendText(scope, 'option', 'Sur le réseau local').value = 'lan';
+      appendText(scope, 'option', 'Sur Internet').value = 'internet';
+      scope.value = 'computer';
+      const addressField = appendText(hostOptions, 'div', '', 'setting');
+      const addressLabel = appendText(addressField, 'label', 'Adresse IPv4 de ce PC');
+      const address = document.createElement('input');
+      address.type = 'text';
+      address.id = 'cooperative-host-address';
+      address.maxLength = 15;
+      address.placeholder = '192.168.1.20';
+      address.autocomplete = 'off';
+      addressLabel.htmlFor = address.id;
+      addressField.append(address);
+      const internetField = appendText(hostOptions, 'div', '', 'setting');
+      const publicLabel = appendText(internetField, 'label', 'Adresse IPv4 publique');
+      const publicAddress = document.createElement('input');
+      publicAddress.type = 'text';
+      publicAddress.id = 'cooperative-public-address';
+      publicAddress.maxLength = 15;
+      publicAddress.autocomplete = 'off';
+      publicLabel.htmlFor = publicAddress.id;
+      internetField.append(publicAddress);
+      const portField = appendText(hostOptions, 'div', '', 'setting');
+      const portLabel = appendText(portField, 'label', 'Port UDP');
+      const port = document.createElement('input');
+      port.type = 'text';
+      port.inputMode = 'numeric';
+      port.id = 'cooperative-host-port';
+      port.maxLength = 5;
+      port.autocomplete = 'off';
+      portLabel.htmlFor = port.id;
+      portField.append(port);
+      const forwarding = appendText(portField, 'p', 'Sur le routeur, redirigez ce port UDP vers l’adresse locale de ce PC et gardez le même port.');
+      forwarding.id = 'cooperative-forwarding';
+      port.setAttribute('aria-describedby', forwarding.id);
+      const recoveryNote = appendText(panel, 'p', 'Une écriture a été interrompue. La partie repartira de la dernière sauvegarde validée et le fichier partiel sera conservé.');
+      recoveryNote.id = 'cooperative-recovery';
+      recoveryNote.hidden = true;
+      const open = button(panel, 'Héberger', 'button primary');
+      const play = button(panel, 'Jouer dans ma partie', 'button');
+      const stop = button(panel, 'Fermer la partie', 'button');
+      const invitationField = appendText(panel, 'div', '', 'setting');
+      const inviteChoice = appendText(invitationField, 'div', '', 'setting');
+      const inviteChoiceLabel = appendText(inviteChoice, 'label', 'Invité');
+      const guestSeat = appendText(inviteChoice, 'select', '');
+      guestSeat.id = 'cooperative-host-guest';
+      inviteChoiceLabel.htmlFor = guestSeat.id;
+      const inviteLabel = appendText(invitationField, 'label', 'Code à transmettre');
+      const code = document.createElement('input');
+      code.type = 'text';
+      code.id = 'cooperative-host-code';
+      code.readOnly = true;
+      inviteLabel.htmlFor = code.id;
+      invitationField.append(code);
+      const copy = button(invitationField, 'Copier le code', 'button');
+      const replaceCode = button(invitationField, 'Remplacer le code', 'button');
+      const disconnectGuest = button(invitationField, 'Déconnecter l’invité', 'button');
+      const copyStatus = appendText(invitationField, 'p', '');
+      copyStatus.setAttribute('role', 'status');
+
+      const serverPanel = appendText(panel, 'section', '', 'cooperative-server');
+      const serverHeading = appendText(serverPanel, 'h3', 'État du serveur');
+      serverHeading.id = 'cooperative-server-heading';
+      serverPanel.setAttribute('aria-labelledby', serverHeading.id);
+      const serverFacts = appendText(serverPanel, 'dl', '');
+      const fact = (label, id) => {
+        const row = appendText(serverFacts, 'div', '');
+        appendText(row, 'dt', label);
+        const value = appendText(row, 'dd', 'Indisponible');
+        value.id = `cooperative-${id}`;
+        return value;
+      };
+      const facts = {
+        players: fact('Joueurs connectés', 'players'),
+        uptime: fact('Durée de la partie', 'uptime'),
+        cpu: fact('CPU du serveur', 'cpu'),
+        memory: fact('Mémoire du serveur', 'memory'),
+        disk: fact('Espace disponible pour la campagne', 'disk'),
+        ticks: fact('Cadence de simulation', 'ticks'),
+        step: fact('Durée des pas (p95 / p99)', 'step'),
+        deadlines: fact('Échéances dépassées depuis l’ouverture', 'deadlines'),
+        rtt: fact('Aller-retour réseau maximal', 'rtt'),
+        receive: fact('Débit entrant', 'receive'),
+        send: fact('Débit sortant', 'send'),
+        loss: fact('Pertes QUIC estimées', 'loss'),
+        save: fact('Dernier enregistrement', 'save'),
+      };
+
+      appendText(panel, 'h2', 'Rejoindre une partie');
+      const form = document.createElement('form');
+      const field = appendText(form, 'div', '', 'setting');
+      const label = appendText(field, 'label', 'Code d’invitation');
+      const input = document.createElement('input');
+      input.id = 'cooperative-join-code';
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.required = true;
+      input.maxLength = 4200;
+      label.htmlFor = input.id;
+      field.append(input);
+      const join = button(form, 'Rejoindre', 'button primary');
+      join.type = 'submit';
+      panel.append(form);
+      const status = appendText(panel, 'p', '');
+      status.setAttribute('role', 'status');
+      status.id = 'cooperative-status';
+      const error = appendText(panel, 'p', '');
+      error.setAttribute('role', 'alert');
+      coopPanel = {open, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, error,
+        serverPanel, facts, hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
+        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat};
+      if (coopState) coopState = {...coopState, server: null};
+
+      scope.addEventListener('change', showCoopStatus);
+      capacity.addEventListener('change', showCoopStatus);
+      guestSeat.addEventListener('change', showCoopStatus);
+      const host = () => {
+        if (open.disabled || open.hidden) return;
+        const onNetwork = scope.value !== 'computer';
+        const destination = onNetwork ? address.value?.trim() : null;
+        if (onNetwork && !destination) {
+          coopProblem = 'Indiquez l’adresse IPv4 de ce PC sur le réseau local.';
+          showCoopStatus();
+          address.focus();
+          return;
+        }
+        let internet;
+        if (scope.value === 'internet') {
+          const publicIp = publicAddress.value?.trim();
+          const udp = port.value?.trim();
+          const validPort = /^\d{1,5}$/.test(udp) && Number(udp) >= 1 && Number(udp) <= 65535;
+          if (!publicIp || !validPort) {
+            coopProblem = publicIp ? 'Choisissez un port UDP entre 1 et 65535.' : 'Indiquez l’adresse IPv4 publique du routeur.';
+            showCoopStatus();
+            (publicIp ? port : publicAddress).focus();
+            return;
+          }
+          internet = {public_address: publicIp, port: Number(udp)};
+        }
+        const playerCount = Number(capacity.value);
+        const recovery = cooperativeRecovery(playerCount);
+        if (recovery) {
+          const command = {kind: 'recover-cooperative', address: destination, recovery};
+          if (playerCount === 4) command.player_count = playerCount;
+          if (internet) command.internet = internet;
+          askCooperative(command);
+        } else if (internet) {
+          askCooperative({kind: 'host-internet-cooperative', address: destination, internet, player_count: playerCount});
+        } else if (playerCount === 4) {
+          askCooperative({kind: 'host-cooperative-party', address: destination, player_count: playerCount});
+        } else if (onNetwork) {
+          askCooperative({kind: 'host-network-cooperative', address: destination});
+        } else {
+          askCooperative({kind: 'host-local-cooperative'});
+        }
+      };
+      open.addEventListener('click', host);
+      for (const field of [address, publicAddress, port]) {
+        field.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !cooperativeRecovery(Number(capacity.value))) host();
+        });
+      }
+      copy.addEventListener('click', async () => {
+        if (copy.disabled || !code.value) return;
+        const value = code.value;
+        try {
+          await navigator.clipboard.writeText(value);
+          if (code.value === value) copyStatus.textContent = 'Code copié.';
+        } catch {
+          if (code.value !== value) return;
+          code.select();
+          copyStatus.textContent = 'Code sélectionné. Appuyez sur Ctrl+C pour le copier.';
+        }
+      });
+      stop.addEventListener('click', () => askCooperative({kind: 'stop-local-cooperative'}));
+      replaceCode.addEventListener('click', () => askCooperative({
+        kind: 'replace-cooperative-invitation', seat: Number(guestSeat.value) + 1,
+      }));
+      disconnectGuest.addEventListener('click', () => askCooperative({
+        kind: 'disconnect-cooperative-guest', seat: Number(guestSeat.value) + 1,
+      }));
+      play.addEventListener('click', () => askCooperative({kind: 'play-local-cooperative'}));
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (join.disabled) return;
+        const invitation = input.value.trim();
+        if (!invitation) { input.focus(); return; }
+        askCooperative({kind: 'join-local-cooperative', invitation});
+      });
+      showCoopStatus();
+      if (coopTimer === null) pollCooperative();
+    }
+
+    function showCoopStatus() {
+      if (!coopPanel) return;
+      const {open, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, error,
+        hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
+        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat} = coopPanel;
+      const hosted = !!coopState?.hosted;
+      const stopping = !!coopState?.stopping;
+      if (hosted && [2, 4].includes(coopState.player_count)) capacity.value = String(coopState.player_count);
+      const playerCount = Number(capacity.value);
+      const checkingCampaign = !hosted && (coopState?.player_count ?? 2) !== playerCount;
+      const canRecover = !hosted && !!cooperativeRecovery(playerCount);
+      campaignHint.hidden = playerCount !== 4;
+      recoveryNote.hidden = !canRecover;
+      const openLabel = canRecover ? 'Reprendre la sauvegarde' : 'Héberger';
+      if (open.textContent !== openLabel) open.textContent = openLabel;
+      if (canRecover) open.setAttribute('aria-describedby', recoveryNote.id);
+      else open.removeAttribute('aria-describedby');
+      open.hidden = hosted;
+      open.disabled = !coopState || coopBusy || checkingCampaign;
+      hostOptions.hidden = hosted;
+      addressField.hidden = scope.value === 'computer';
+      internetField.hidden = portField.hidden = scope.value !== 'internet';
+      scope.disabled = address.disabled = publicAddress.disabled = port.disabled = !coopState || coopBusy;
+      capacity.disabled = !coopState || coopBusy;
+      play.hidden = !hosted;
+      play.disabled = stopping || coopBusy || trackedLaunch !== null;
+      stop.hidden = !hosted;
+      stop.disabled = stopping || coopBusy;
+      join.disabled = coopBusy || trackedLaunch !== null;
+      const canReplace = !!coopState?.can_replace_invitation;
+      const invitations = coopState?.guest_invitations ??
+        (coopState?.invitation || canReplace ? [coopState.invitation || ''] : []);
+      invitationField.hidden = !invitations.length;
+      inviteChoice.hidden = invitations.length < 2;
+      guestSeat.disabled = coopBusy || invitationField.hidden;
+      replaceCode.hidden = !canReplace;
+      replaceCode.disabled = coopBusy || stopping;
+      if (guestSeat.children.length !== invitations.length) {
+        guestSeat.replaceChildren();
+        invitations.forEach((_, index) => {
+          appendText(guestSeat, 'option', `Invité ${index + 1}`).value = String(index);
+        });
+        guestSeat.value = '0';
+      }
+      const invitation = invitations[Number(guestSeat.value)] || '';
+      disconnectGuest.hidden = !coopState?.can_disconnect_guest;
+      const selectedOnline = coopState?.server?.simulation?.online?.[Number(guestSeat.value) + 1] === true;
+      disconnectGuest.disabled = coopBusy || stopping || !selectedOnline;
+      copy.disabled = coopBusy || !invitation;
+      code.placeholder = canReplace && !invitation ? 'Code expiré' : '';
+      if (code.value !== invitation) {
+        code.value = invitation;
+        copyStatus.textContent = '';
+      }
+      const gameStatus = trackedLaunch !== null ? 'Jeu ouvert.' : '';
+      const serverStatus = checkingCampaign ? 'Vérification de la campagne…'
+        : coopState?.message || (coopState ? '' : 'Vérification de la partie…');
+      const message = coopBusy ? 'Action en cours…' : [serverStatus, gameStatus].filter(Boolean).join(' ');
+      if (status.textContent !== message) status.textContent = message;
+      if (error.textContent !== coopProblem) error.textContent = coopProblem;
+      showCooperativeServer(hosted);
+    }
+
+    function showCooperativeServer(hosted) {
+      const {serverPanel, facts} = coopPanel;
+      serverPanel.hidden = !hosted;
+      if (!hosted) return;
+
+      const {simulation, resources} = coopState?.server || {};
+      const network = simulation?.network;
+      const unavailable = 'Indisponible';
+      const numeric = value => Number.isFinite(value) && value >= 0;
+      const format = new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 1});
+      const quantity = (value, unit) => numeric(value) ? `${format.format(value)} ${unit}` : unavailable;
+      const scaled = (value, scale, unit) => numeric(value) ? quantity(value / scale, unit) : unavailable;
+      const duration = seconds => {
+        if (!numeric(seconds)) return unavailable;
+        const minutes = Math.floor(seconds / 60);
+        return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+      };
+      const players = Array.isArray(simulation?.online)
+        ? `${simulation.online.filter(online => online === true).length} / ${simulation.online.length}`
+        : unavailable;
+      const percentiles = numeric(simulation?.step_p95_us) && numeric(simulation?.step_p99_us)
+        ? `${format.format(simulation.step_p95_us / 1000)} / ${format.format(simulation.step_p99_us / 1000)} ms`
+        : unavailable;
+      const save = simulation?.saving ? 'En cours…' : numeric(simulation?.last_save_ago_seconds)
+        ? `Il y a ${duration(simulation.last_save_ago_seconds)}`
+        : simulation ? 'Aucun depuis l’ouverture' : unavailable;
+      const values = {
+        players,
+        uptime: duration(simulation?.uptime_seconds),
+        cpu: quantity(resources?.cpu_percent_one_core, '% d’un cœur logique'),
+        memory: scaled(resources?.resident_bytes, 1e6, 'Mo'),
+        disk: scaled(resources?.campaign_free_bytes, 1e9, 'Go'),
+        ticks: quantity(simulation?.ticks_per_second, 'pas/s'),
+        step: percentiles,
+        deadlines: numeric(simulation?.missed_deadlines) ? format.format(simulation.missed_deadlines) : unavailable,
+        rtt: scaled(network?.worst_rtt_us, 1000, 'ms'),
+        receive: scaled(network?.receive_bits_per_second, 1000, 'kbit/s'),
+        send: scaled(network?.send_bits_per_second, 1000, 'kbit/s'),
+        loss: quantity(network?.loss_percent, '%'),
+        save,
+      };
+      for (const [key, label] of Object.entries(values)) {
+        if (facts[key].textContent !== label) facts[key].textContent = label;
+      }
+    }
+
+    async function pollCooperative() {
+      coopTimer = null;
+      if (!coopPanel) return;
+      if (!coopBusy) {
+        try {
+          const playerCount = Number(coopPanel.capacity.value);
+          const response = await invoke('execute_launcher_command', {command: {kind: 'cooperative-status', player_count: playerCount}});
+          if (response.kind !== 'cooperative-status') throw new Error(response.reason || 'État de la partie indisponible.');
+          if (!coopBusy) coopState = response;
+        } catch (error) {
+          if (!coopBusy) {
+            coopProblem = String(error);
+            if (coopState) coopState = {...coopState, server: null};
+          }
+        }
+        showCoopStatus();
+      }
+      if (coopPanel && coopTimer === null) coopTimer = setTimeout(pollCooperative, 1000);
+    }
+
+    async function askCooperative(command) {
+      if (coopBusy) return;
+      coopBusy = true;
+      coopProblem = '';
+      showCoopStatus();
+      try {
+        const response = await invoke('execute_launcher_command', {command});
+        if (response.kind === 'cooperative-status') {
+          coopState = response;
+        } else if (response.kind === 'launch-started' && Number.isSafeInteger(response.launch_id) && response.launch_id > 0) {
+          trackedLaunch = response.launch_id;
+          setLaunchStatus('Jeu ouvert.');
+          scheduleLaunchObservation(trackedLaunch);
+        } else {
+          throw new Error(response.reason || 'La demande n’a pas abouti.');
+        }
+      } catch (error) {
+        coopProblem = String(error);
+      } finally {
+        coopBusy = false;
+        showCoopStatus();
+      }
     }
 
     function renderLegacySave(panel) {

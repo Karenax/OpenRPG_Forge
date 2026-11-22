@@ -37,6 +37,7 @@ pub struct ModuleExportSnapshot {
     pub primary_head: ContentHash,
     pub workspace_hash: Option<ContentHash>,
     pub creator: Option<ModuleCreatorProfile>,
+    pub passages: Vec<crate::module_package::ModulePassage>,
     pub zones: Vec<ModuleAreaArchive>,
     /// Native snapshot only, never serialized to the `WebView` or canonical head.
     /// Archives pin these immutable bytes, including retained edit history.
@@ -111,8 +112,18 @@ impl ModuleExportSnapshot {
             })
             .collect();
         zones.sort_by_key(|zone| zone.area_id);
-        forge_core::canonical_json_sha256(&(self.project_id, self.module_id, creator, zones))
-            .map_err(|error| error.to_string())
+        if self.passages.is_empty() {
+            forge_core::canonical_json_sha256(&(self.project_id, self.module_id, creator, zones))
+        } else {
+            forge_core::canonical_json_sha256(&(
+                self.project_id,
+                self.module_id,
+                creator,
+                zones,
+                &self.passages,
+            ))
+        }
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -278,6 +289,7 @@ impl FileWorkspaceSession {
             primary_head,
             workspace_hash: Some(expected),
             creator,
+            passages: entry.passages.clone(),
             zones,
             source_blobs: BTreeMap::new(),
         };

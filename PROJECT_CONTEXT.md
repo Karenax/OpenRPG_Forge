@@ -104,6 +104,23 @@ et du Grand Plateau livré. Le module conserve le CC0 du contenu original.
 Les droits de redistribution du contenu Tidewater privé restent ouverts.
 [Reçu de licences](docs/HANDOFF.md#gate-7-windows-060-licences-chaine).
 
+**Déclaration propriétaire du 20 novembre 2026.** Karen déclare avoir
+reconstruit les modèles Tidewater concernés, en détenir les droits et
+disposer de tous les droits sur les modèles du Vault OpenRPG. Elle demande
+un installateur Tidewater multijoueur à partager avec ses amis. Cette
+déclaration complète les reçus de droits existants. Les ressources tierces
+du kit conservent leurs notices et leur provenance propres.
+
+**Kit Tidewater entre amis, 20 novembre 2026.** Le kit Windows x64
+`Tidewater-a-partager` est conservé dans la campagne centrale
+`actives/tidewater-multijoueur`. L’export joueur reprend la base et les
+corrections de la scène en cours avec une nouvelle révision, ainsi que
+quatre aventuriers KayKit du Vault. La recette locale a ouvert
+`Jouer.exe`, admis deux clients graphiques sur la même autorité Rust
+et observé le chevalier et le mage dans les fenêtres réciproques.
+L’invité a repris sa place et son mage après relance. La partie sur deux
+accès Internet reste à essayer avec ce kit.
+
 Au village de Tidewater, le jeu exporté avec l'étal, les 83 poissons et
 Joe animé a rejoué la pose du lecteur 012 à 2560 × 1440. La correction
 du routage des ombres a ramené les entrées directionnelles Bevy de 9 426
@@ -3764,6 +3781,32 @@ Forge ; la physique des bateaux, la flottabilité, les sillages, les courants et
 formeront une tranche distincte du rendu océanique.
 
 ### Gate 8 — Multijoueur autoritaire
+
+Gate ouverte le 18 novembre 2026 par le propriétaire avec objectif de clôture
+sur un jeu coopératif exporté, joué et mesuré. Le
+[suivi de qualification](docs/evidence/gate8/GATE8_PROGRESS_20261118.md)
+consigne l’état des travaux et des preuves.
+
+Orientation propriétaire du 18 novembre 2026. Le serveur de partie utilisera le moteur
+Rust et disposera d’une interface graphique pour héberger, régler la partie et suivre
+les ressources. Prévoir une connexion ultérieure à un LLM pour des fonctions en jeu.
+Le [plan Gate 8](docs/planning/GATE8_IMPLEMENTATION_PLAN.md) détaille le parcours
+de l’hôte, les responsabilités du serveur et les mesures de latence à réaliser.
+
+Le lanceur d’un jeu exporté ouvre une autorité Rust qui reste active jusqu’à
+la commande d’arrêt de l’hôte. La fenêtre d’administration peut se fermer et
+retrouver cette même autorité. Le serveur confirme l’enregistrement avant
+de quitter. Les essais à durée fixe gardent leur limite explicite.
+Avec le lanceur et le runtime de session compatibles, une nouvelle autorité
+émet de nouveaux codes d’admission. La sauvegarde conserve les identifiants
+durables d’attribution des places. Rouvrir la fenêtre d’administration d’un
+serveur actif permet de retrouver ses codes courants.
+Dans la fenêtre Multijoueur, l’hôte peut remplacer le code de la place
+invitée sélectionnée. Chaque code invité expire après quatre heures. Le
+serveur applique l’expiration et le remplacement à la prochaine admission.
+La commande **Déconnecter l’invité** renouvelle le code de sa place et
+écarte sa connexion active au prochain pas. Le nouveau code permet de
+reprendre le personnage associé à cette place dans la campagne.
 
 Ne commence qu’après stabilité du solo. Transport, synchronisation, reconnexion et sécurité sont
 séparés de la simulation. Une tranche coopérative réelle doit être prouvée avant toute promesse WAN.

@@ -116,6 +116,7 @@ impl FileWorkspaceSession {
                     origin: Some(origin),
                     creator,
                     zones: zones.iter().map(|zone| zone.reference().clone()).collect(),
+                    passages: manifest.passages.clone(),
                 },
             },
         };

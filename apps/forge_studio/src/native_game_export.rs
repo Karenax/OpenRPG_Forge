@@ -321,6 +321,7 @@ mod gate7_headless_export {
             publisher: "Qualification locale".into(),
             license_text: "Usage privé de qualification.".into(),
             redistributable: false,
+            local_cooperative: false,
         };
         let candidate = export_game(&host, &root.join("exports"), &request, || kit.load(),
             |scratch, selection, snapshot, metadata| {

@@ -581,6 +581,7 @@ fn builder_exports_history_companions_for_multiple_areas_without_vault_access() 
         primary_head: zones[0].head_hash,
         workspace_hash: None,
         creator: None,
+        passages: Vec::new(),
         zones,
         source_blobs: BTreeMap::new(),
     };

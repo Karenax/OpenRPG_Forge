@@ -4326,6 +4326,11 @@ natif/WebGPU avant implémentation.
 
 # Gate 8 — Multijoueur autoritaire
 
+**Ouverte le 18 novembre 2026.** Le [plan de réalisation et de qualification](GATE8_IMPLEMENTATION_PLAN.md)
+couvre le serveur Rust avec administration graphique, la coopération à faible latence,
+la campagne persistante et le point d’extension LLM. Le
+[suivi](../evidence/gate8/GATE8_PROGRESS_20261118.md) consigne les résultats observés.
+
 - [ ] simulation serveur ;
 - [ ] transport ;
 - [ ] admission ;

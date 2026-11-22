@@ -167,7 +167,61 @@ impl FileWorkspaceSession {
                 "Zone attachment requires explicit adoption of reviewed saved bytes".into(),
             );
         }
+        self.validate_passage_request(request)?;
         self.session.execute(request).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn validate_passage_request(
+        &self,
+        request: &WorkspaceRequest,
+    ) -> Result<(), String> {
+        if let WorkspaceAction::ConfigurePassages {
+            project_id,
+            module_id,
+            passages,
+        } = &request.action
+        {
+            let preview = self.session.preview(request).map_err(|e| e.to_string())?;
+            if !self
+                .session
+                .audit()
+                .iter()
+                .any(|entry| entry.request.command_id == request.command_id)
+            {
+                let module = preview
+                    .after
+                    .projects
+                    .iter()
+                    .find(|project| project.id == *project_id)
+                    .and_then(|project| {
+                        project
+                            .modules
+                            .iter()
+                            .find(|module| module.id == *module_id)
+                    })
+                    .ok_or("Reviewed passage module is absent")?;
+                for reference in module.zones.iter().filter(|zone| {
+                    passages.iter().any(|passage| {
+                        passage.source == zone.area_id || passage.destination == zone.area_id
+                    })
+                }) {
+                    let bytes = self.read_export_area(
+                        *project_id,
+                        reference,
+                        crate::zone_authoring::MAX_ZONE_HEAD_BYTES,
+                    )?;
+                    let area = crate::zone_authoring::session::ZoneEditSession::from_archive_bytes(
+                        &bytes,
+                    )?;
+                    crate::module_package::passages::validate_area(
+                        passages,
+                        reference.area_id,
+                        area.head().corrections.gameplay.as_deref(),
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The request names exact reviewed hashes, not a free-form filesystem path.

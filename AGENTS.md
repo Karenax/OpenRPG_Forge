@@ -42,8 +42,9 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
   [transition éditeur/launcher](docs/planning/GATE7_IMPLEMENTATION_PLAN.md#transition-editeur-launcher).
   Préserver les travaux et preuves en cours ; requalifier les parcours affectés
   sans réécrire les reçus historiques ni transformer un plan en verdict PASS.
-  Gate 8 et le bonus restent non ouverts. Une demande de contexte/plan ne lance
-  pas implicitement le refactoring, les builds, la suppression ou la publication.
+  Gate 8 est ouverte le 18 novembre pour qualifier le multijoueur. Le bonus
+  reste planifié. Une demande de contexte/plan ne lance pas implicitement le
+  refactoring, les builds, la suppression ou la publication.
 
 ## Autonomie et portée de la demande
 
@@ -144,7 +145,10 @@ Gate 6 est clôturée localement le 23 octobre selon
 preuves, comparaison et archive vérifiée. Gate 7 est clôturée localement le
 18 novembre selon `docs/evidence/gate7/GATE7_CLOSURE_20261118.md`. Le propriétaire
 reporte Linux et le rejeu du candidat 063 sur Windows propre.
-Gate 8 et la perspective bonus restent non ouvertes ; aucune publication Git n'est implicite.
+Gate 8 est ouverte le 18 novembre avec objectif de clôture sur un jeu multijoueur
+à faible latence. Suivre `docs/planning/GATE8_IMPLEMENTATION_PLAN.md` et
+`docs/evidence/gate8/GATE8_PROGRESS_20261118.md`. La perspective bonus reste planifiée.
+Aucune publication Git n'est implicite.
 Le run historique du 11 octobre 2026 `38123749165` sur
 `48a894d550c5770a5ea50bc54707113e85ab5218` a exécuté les runners : WASM et supply-chain
 ont réussi ; Windows/Linux ont échoué à Clippy, sans exécuter les tests/builds natifs suivants.

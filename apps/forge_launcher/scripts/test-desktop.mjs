@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./desktop.js', import.meta.url), 'utf8');
 class Element {
-  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.disabled = false; this.selected = false; this.dataset = {}; }
+  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; }
   set textContent(value) { this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   set innerHTML(value) {
@@ -36,7 +36,7 @@ function environment(invoke, standalone=true, installer=false) {
   doc.getElementById=id=>doc.body.find(node=>node.id===id);
   doc.querySelector=selector=>selector==='#main [role="status"]'?doc.getElementById('initial-status'):null;
   const nav=doc.createElement('nav'); nav.className='main-nav';
-  for(const hash of ['#accueil','#aventures','#reglages']) { const link=doc.createElement('a'); link.hash=hash; nav.append(link); }
+  for(const hash of ['#accueil','#aventures','#multijoueur','#reglages']) { const link=doc.createElement('a'); link.hash=hash; nav.append(link); }
   doc.querySelectorAll=selector=>selector==='.main-nav a'?nav.children:[];
   const brand=doc.createElement('span'); brand.id='launcher-brand';
   const main=doc.createElement('main'); main.id='main';
@@ -71,6 +71,7 @@ await flush();
 assert.equal(env.doc.getElementById('launcher-brand').textContent,unsafeText);
 assert.equal(env.main.find(node=>node.tagName==='H1').textContent,unsafeText);
 assert.equal(env.main.find(node=>node.tagName==='H1').innerHTML,'');
+assert.ok(env.doc.querySelectorAll('.main-nav a').find(link=>link.hash==='#multijoueur').hidden);
 let buttons=env.main.querySelectorAll('button'); assert.equal(buttons.length,3);
 env.main.fire('click',{target:buttons[0]}); await flush();
 assert.equal(requests.at(-1).kind,'request-entry-launch');
@@ -117,6 +118,227 @@ clickRollback('Restaurer la version précédente'); await flush(); clickRollback
 assert.match(rollback.main.textContent,/Fermez et rouvrez le lanceur/);
 assert.equal(rollback.doc.activeElement.tagName,'H1');
 assert.equal(rollback.main.querySelectorAll('button').length,0);
+const cooperativeCalls = [];
+const invite = '127.0.0.1:4100~1234567890abcdef1234567890abcdef';
+const server = {
+  simulation: {
+    online: [true, false],
+    uptime_seconds: 66,
+    ticks_per_second: 60,
+    step_p95_us: 1200,
+    step_p99_us: 1700,
+    missed_deadlines: 2,
+    saving: false,
+    last_save_ago_seconds: 5,
+  },
+  resources: {cpu_percent_one_core: 4.2, resident_bytes: 39_000_000, campaign_free_bytes: null},
+};
+let cooperativeClosed = false;
+const cooperative = environment(async (_name, {command}) => {
+  cooperativeCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, stopping:false, message:cooperativeClosed ? 'Partie fermée. Campagne enregistrée.' : ''};
+  if (command.kind === 'host-local-cooperative') return {kind:'cooperative-status', hosted:true, stopping:false, message:'Partie ouverte sur ce PC.', invitation:invite, server};
+  if (command.kind === 'join-local-cooperative') return {kind:'rejected', reason:'Code invalide.'};
+  if (command.kind === 'play-local-cooperative') return {kind:'launch-started', launch_id:1};
+  if (command.kind === 'stop-local-cooperative') {
+    cooperativeClosed = true;
+    return {kind:'cooperative-status', hosted:true, stopping:true, message:'Enregistrement…'};
+  }
+  throw new Error('unexpected');
+});
+await flush();
+assert.equal(cooperative.doc.querySelectorAll('.main-nav a').find(link=>link.hash==='#multijoueur').hidden,false);
+cooperative.location.hash='#multijoueur'; cooperative.fireHash(); await flush();
+const coopControl = label => cooperative.main.querySelectorAll('button').find(control=>control.textContent===label);
+const serverPanel = cooperative.doc.getElementById('cooperative-server-heading').parent;
+assert.equal(serverPanel.hidden,true);
+assert.equal(coopControl('Héberger').disabled,false);
+coopControl('Héberger').fire('click'); await flush();
+assert.equal(serverPanel.hidden,false);
+assert.equal(cooperative.doc.getElementById('cooperative-players').textContent,'1 / 2');
+assert.equal(cooperative.doc.getElementById('cooperative-cpu').textContent,'4,2 % d’un cœur logique');
+assert.equal(cooperative.doc.getElementById('cooperative-step').textContent,'1,2 / 1,7 ms');
+assert.equal(cooperative.doc.getElementById('cooperative-disk').textContent,'Indisponible');
+assert.equal(cooperative.doc.getElementById('cooperative-rtt').textContent,'Indisponible');
+assert.equal(cooperative.doc.getElementById('cooperative-save').textContent,'Il y a 5 s');
+assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,invite);
+assert.equal(coopControl('Jouer dans ma partie').hidden,false);
+const guestInput = cooperative.doc.getElementById('cooperative-join-code');
+assert.equal(guestInput.type,'password');
+guestInput.value='mauvais code';
+cooperative.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
+await flush();
+assert.equal(cooperativeCalls.at(-1).kind,'join-local-cooperative');
+assert.equal(cooperative.main.find(node=>node.attrs.role==='alert').textContent,'Error: Code invalide.');
+coopControl('Jouer dans ma partie').fire('click'); await flush();
+coopControl('Fermer la partie').fire('click'); await flush();
+assert.equal(coopControl('Fermer la partie').disabled,true);
+assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,'');
+assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Enregistrement… Jeu ouvert.');
+assert.equal(cooperative.doc.getElementById('cooperative-players').textContent,'Indisponible');
+cooperative.runTimer(); await flush();
+assert.equal(serverPanel.hidden,true);
+assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Partie fermée. Campagne enregistrée. Jeu ouvert.');
+
+const lanCode = 'fq1~192.168.1.20:4100~1234567890abcdef1234567890abcdef~' + '30'.repeat(300);
+const lanCalls = [];
+const lanServer = {...server,simulation:{...server.simulation,network:{
+  worst_rtt_us:26_400, receive_bits_per_second:45_200, send_bits_per_second:null, loss_percent:0,
+}}};
+const lan = environment(async (_name, {command}) => {
+  lanCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
+  if (command.kind === 'host-network-cooperative') return {kind:'cooperative-status', hosted:true, invitation:lanCode, server:lanServer};
+  if (command.kind === 'join-local-cooperative') return {kind:'launch-started', launch_id:2};
+  throw new Error('unexpected');
+});
+await flush();
+lan.location.hash='#multijoueur'; lan.fireHash(); await flush();
+const lanScope = lan.doc.getElementById('cooperative-host-scope');
+const lanAddress = lan.doc.getElementById('cooperative-host-address');
+assert.equal(lanAddress.parent.hidden,true);
+lanScope.value='lan'; lanScope.fire('change');
+assert.equal(lanAddress.parent.hidden,false);
+lan.main.querySelectorAll('button').find(control=>control.textContent==='Héberger').fire('click');
+assert.equal(lan.doc.activeElement,lanAddress);
+assert.match(lan.main.find(node=>node.attrs.role==='alert').textContent,/Indiquez l’adresse IPv4/);
+lanAddress.value='192.168.1.20'; lanAddress.fire('keydown',{key:'Enter'}); await flush();
+assert.equal(lanCalls.at(-1).kind,'host-network-cooperative');
+assert.equal(lanCalls.at(-1).address,'192.168.1.20');
+assert.equal(lan.doc.getElementById('cooperative-host-code').value,lanCode);
+assert.equal(lan.doc.getElementById('cooperative-rtt').textContent,'26,4 ms');
+assert.equal(lan.doc.getElementById('cooperative-receive').textContent,'45,2 kbit/s');
+assert.equal(lan.doc.getElementById('cooperative-send').textContent,'Indisponible');
+assert.equal(lan.doc.getElementById('cooperative-loss').textContent,'0 %');
+const lanInvite = lan.doc.getElementById('cooperative-join-code');
+assert.ok(lanInvite.maxLength > lanCode.length);
+lanInvite.value=lanCode;
+lan.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
+await flush();
+assert.equal(lanCalls.at(-1).invitation,lanCode);
+
+const internetCalls = [];
+const internetCode = `fi1~93.184.216.34:46080~${'a'.repeat(32)}~3042`;
+const internet = environment(async (_name, {command}) => {
+  internetCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
+  if (command.kind === 'host-internet-cooperative') return {kind:'cooperative-status', hosted:true, invitation:internetCode, server};
+  throw new Error('unexpected');
+});
+await flush();
+internet.location.hash='#multijoueur'; internet.fireHash(); await flush();
+const internetScope = internet.doc.getElementById('cooperative-host-scope');
+const internetAddress = internet.doc.getElementById('cooperative-host-address');
+const internetPublic = internet.doc.getElementById('cooperative-public-address');
+const internetPort = internet.doc.getElementById('cooperative-host-port');
+const internetHost = internet.main.querySelectorAll('button').find(control=>control.textContent==='Héberger');
+assert.equal(internetPublic.parent.hidden, true);
+internetScope.value = 'internet'; internetScope.fire('change');
+assert.equal(internetAddress.parent.hidden, false);
+assert.equal(internetPublic.parent.hidden, false);
+assert.equal(internetPort.parent.hidden, false);
+internetAddress.value = '192.168.1.20';
+internetHost.fire('click');
+assert.equal(internet.doc.activeElement, internetPublic);
+internetPublic.value = '93.184.216.34';
+internetPort.value = '65536'; internetPort.fire('keydown',{key:'Enter'});
+assert.equal(internet.doc.activeElement, internetPort);
+assert.equal(internetCalls.at(-1).kind, 'cooperative-status');
+internetPort.value = '46080'; internetPort.fire('keydown',{key:'Enter'}); await flush();
+assert.equal(JSON.stringify(internetCalls.at(-1)), JSON.stringify({
+  kind:'host-internet-cooperative', address:'192.168.1.20', internet:{public_address:'93.184.216.34',port:46080}, player_count:2,
+}));
+assert.equal(internet.doc.getElementById('cooperative-host-code').value, internetCode);
+
+const recoveryPins = {committed: 'a'.repeat(64), interrupted: 'b'.repeat(64)};
+const recoveryCalls = [];
+const recovering = environment(async (_name, {command}) => {
+  recoveryCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, recovery: recoveryPins};
+  if (command.kind === 'recover-cooperative') return {kind:'cooperative-status', hosted:true, invitation:lanCode,
+    message:'Sauvegarde reprise. Partie ouverte sur le réseau local.', server};
+  throw new Error('unexpected');
+});
+await flush();
+recovering.location.hash='#multijoueur'; recovering.fireHash(); await flush();
+const recoveryNote = recovering.doc.getElementById('cooperative-recovery');
+const resumeCampaign = recovering.main.querySelectorAll('button').find(control=>control.textContent==='Reprendre la sauvegarde');
+assert.equal(recoveryNote.hidden,false);
+assert.equal(resumeCampaign.attrs['aria-describedby'],recoveryNote.id);
+const recoveryScope = recovering.doc.getElementById('cooperative-host-scope');
+const recoveryAddress = recovering.doc.getElementById('cooperative-host-address');
+recoveryScope.value='lan';
+recoveryScope.fire('change');
+recoveryAddress.value='192.168.1.20';
+recoveryAddress.fire('keydown',{key:'Enter'});
+assert.equal(recoveryCalls.at(-1).kind,'cooperative-status');
+resumeCampaign.fire('click');
+await flush();
+assert.equal(recoveryCalls.at(-1).kind,'recover-cooperative');
+assert.equal(recoveryCalls.at(-1).address,'192.168.1.20');
+assert.equal(recoveryCalls.at(-1).recovery,recoveryPins);
+assert.equal(recoveryNote.hidden,true);
+assert.equal(recovering.doc.getElementById('cooperative-status').textContent,'Sauvegarde reprise. Partie ouverte sur le réseau local.');
+
+const groupInvites = ['first-invite','second-invite','third-invite'];
+const partyCalls = [];
+const party = environment(async (_name, {command}) => {
+  partyCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, player_count:command.player_count};
+  if (command.kind === 'host-cooperative-party') return {kind:'cooperative-status', hosted:true, player_count:4,
+    invitation:groupInvites[0], guest_invitations:[...groupInvites.slice(0,2),''], can_replace_invitation:true, can_disconnect_guest:true,
+    server:{...server,simulation:{online:[true,true,false,false]}}};
+  if (command.kind === 'replace-cooperative-invitation') return {kind:'cooperative-status', hosted:true, player_count:4,
+    invitation:groupInvites[0], guest_invitations:groupInvites, can_replace_invitation:true, can_disconnect_guest:true,
+    server:{...server,simulation:{online:[true,true,false,false]}}};
+  if (command.kind === 'disconnect-cooperative-guest') return {kind:'cooperative-status', hosted:true, player_count:4,
+    invitation:'code renouvelé', guest_invitations:['code renouvelé', ...groupInvites.slice(1)],
+    can_replace_invitation:true, can_disconnect_guest:true, server:{...server,simulation:{online:[true,false,false,false]}}};
+  throw new Error('unexpected');
+});
+await flush();
+party.location.hash='#multijoueur'; party.fireHash(); await flush();
+const partySize = party.doc.getElementById('cooperative-host-capacity');
+const partyOpen = party.main.querySelectorAll('button').find(control=>control.textContent==='Héberger');
+assert.equal(partySize.value,'2');
+partySize.value='4'; partySize.fire('change');
+assert.equal(partyOpen.disabled,true);
+party.runTimer(); await flush();
+assert.equal(partyOpen.disabled,false);
+partyOpen.fire('click'); await flush();
+assert.equal(partyCalls.at(-1).kind,'host-cooperative-party');
+assert.equal(partyCalls.at(-1).player_count,4);
+assert.equal(party.doc.getElementById('cooperative-players').textContent,'2 / 4');
+const guestChoice = party.doc.getElementById('cooperative-host-guest');
+assert.equal(guestChoice.children.length,3);
+guestChoice.value='2'; guestChoice.fire('change');
+const inviteField = party.doc.getElementById('cooperative-host-code');
+const replaceCode = party.main.querySelectorAll('button').find(control=>control.textContent==='Remplacer le code');
+const copyCode = party.main.querySelectorAll('button').find(control=>control.textContent==='Copier le code');
+assert.equal(inviteField.value,'');
+assert.equal(inviteField.placeholder,'Code expiré');
+assert.equal(copyCode.disabled,true);
+assert.equal(replaceCode.hidden,false);
+replaceCode.fire('click'); await flush();
+assert.equal(partyCalls.at(-1).kind,'replace-cooperative-invitation');
+assert.equal(partyCalls.at(-1).seat,3);
+assert.equal(copyCode.disabled,false);
+assert.equal(party.doc.getElementById('cooperative-host-code').value,groupInvites[2]);
+const disconnectGuest = party.main.querySelectorAll('button').find(control=>control.textContent==='Déconnecter l’invité');
+assert.equal(disconnectGuest.disabled,true);
+guestChoice.value='0'; guestChoice.fire('change');
+assert.equal(disconnectGuest.disabled,false);
+disconnectGuest.fire('click'); await flush();
+assert.equal(partyCalls.at(-1).kind,'disconnect-cooperative-guest');
+assert.equal(partyCalls.at(-1).seat,1);
+assert.equal(disconnectGuest.disabled,true);
+assert.equal(inviteField.value,'code renouvelé');
+
 const rejectedClose=environment(async()=>({kind:'rejected',reason:'fermeture refusée'}),false);
 const closeDialog=rejectedClose.doc.getElementById('launcher-exit-dialog');
 const closeCancel=rejectedClose.doc.getElementById('launcher-exit-cancel');

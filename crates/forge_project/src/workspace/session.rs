@@ -33,6 +33,11 @@ pub enum WorkspaceAction {
         before: Option<Box<super::launcher::GameConfiguration>>,
         after: Option<Box<super::launcher::GameConfiguration>>,
     },
+    ConfigurePassages {
+        project_id: ProjectId,
+        module_id: ModuleId,
+        passages: Vec<crate::module_package::ModulePassage>,
+    },
     AttachZone {
         project_id: ProjectId,
         module_id: ModuleId,
@@ -185,6 +190,11 @@ impl WorkspaceSession {
                 before.as_deref(),
                 after.as_deref().cloned(),
             )?,
+            WorkspaceAction::ConfigurePassages {
+                project_id,
+                module_id,
+                passages,
+            } => self.head.with_passages(*project_id, *module_id, passages)?,
             WorkspaceAction::AttachZone {
                 project_id,
                 module_id,

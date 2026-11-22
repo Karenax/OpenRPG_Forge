@@ -1,11 +1,11 @@
 //! Read an admitted module zone without a workspace, Vault or authoring session.
 use crate::{Result, archive, manifest, orpmod};
-use forge_core::{AreaId, ContentHash};
+use forge_core::{AreaId, ContentHash, EntityId};
 use forge_project::{
     module_package::{
         MAX_MODULE_MANIFEST_BYTES, MODULE_MANIFEST_PATH, ModuleFileRole, ModulePackageManifest,
     },
-    zone_authoring::session::ZoneEditSession,
+    zone_authoring::{ZoneAuthoringHead, session::ZoneEditSession},
 };
 use std::{
     collections::BTreeMap,
@@ -13,6 +13,91 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+
+/// Validate the current co-op entry and derive the same two-player session
+/// for author export checks and native authority startup.
+pub fn prepare_local_cooperative_session(
+    head: &ZoneAuthoringHead,
+    head_hash: ContentHash,
+) -> Result<(forge_gameplay::GameSession, [EntityId; 2])> {
+    let (session, roster) = prepare_cooperative_party(head, head_hash, 2)?;
+    Ok((session, roster.try_into().expect("two admitted players")))
+}
+
+/// Derive the same ordered roster every time this party size opens the zone.
+pub fn prepare_cooperative_party(
+    head: &ZoneAuthoringHead,
+    head_hash: ContentHash,
+    player_count: usize,
+) -> Result<(forge_gameplay::GameSession, Vec<EntityId>)> {
+    use forge_gameplay::{MAX_COOPERATIVE_PLAYERS, MIN_COOPERATIVE_PLAYERS};
+    const GUEST_OFFSETS: [(f32, f32); MAX_COOPERATIVE_PLAYERS - 1] = [
+        (1.5, 0.0),
+        (-1.5, 0.0),
+        (0.0, 1.5),
+        (0.0, -1.5),
+        (1.5, 1.5),
+        (-1.5, 1.5),
+        (1.5, -1.5),
+    ];
+    if !(MIN_COOPERATIVE_PLAYERS..=MAX_COOPERATIVE_PLAYERS).contains(&player_count) {
+        return Err("Une partie coopérative accepte de deux à huit joueurs.".into());
+    }
+    let (terrain, _) = head.effective()?;
+    let samples = terrain
+        .sampled_source
+        .ok_or("La coopération locale exige un terrain importé dans la zone de départ.")?;
+    let document = head
+        .corrections
+        .gameplay
+        .as_deref()
+        .ok_or("Ajoutez des règles de jeu à la zone de départ pour jouer en coopération.")?;
+    if document.objects.len() > 128 {
+        return Err("La zone de départ accepte au plus 128 objets en coopération locale.".into());
+    }
+    let start = document
+        .actor(document.player)
+        .ok_or("Personnage principal absent dans la zone de départ.")?
+        .position;
+    let inside = |position: forge_core::Vec3| {
+        [position.x, position.z]
+            .into_iter()
+            .zip(samples.origin_xz_m)
+            .zip([samples.width, samples.height])
+            .all(|((coordinate, origin), samples_count)| {
+                let offset = f64::from(coordinate) - origin;
+                (0.0..samples.sample_spacing_m * f64::from(samples_count - 1)).contains(&offset)
+            })
+    };
+    let guests = GUEST_OFFSETS[..player_count - 1]
+        .iter()
+        .enumerate()
+        .map(|(index, &(dx, dz))| {
+            let source = format!("forge-cooperative-guest:{}", document.module_id);
+            let source = if index == 0 {
+                source
+            } else {
+                format!("{source}:{}", index + 1)
+            };
+            (
+                EntityId::deterministic(source),
+                forge_core::Vec3::new(start.x + dx, start.y, start.z + dz),
+            )
+        })
+        .collect::<Vec<_>>();
+    if !inside(start) || guests.iter().any(|&(_, position)| !inside(position)) {
+        return Err(
+            "Placez le départ de tous les joueurs sur le terrain de la zone de départ.".into(),
+        );
+    }
+    let session =
+        forge_gameplay::GameSession::new_cooperative_party(document.clone(), head_hash, &guests)
+            .map_err(|error| error.to_string())?;
+    let roster = std::iter::once(document.player)
+        .chain(guests.into_iter().map(|(id, _)| id))
+        .collect();
+    Ok((session, roster))
+}
 
 /// Canonical input and verified source blobs; renderer state is never persisted here.
 pub struct LoadedModuleZone {

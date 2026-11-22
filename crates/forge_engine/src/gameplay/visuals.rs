@@ -109,6 +109,12 @@ pub fn install(
     Ok(())
 }
 
+/// Attach admitted visuals to replica bodies without starting a local simulation.
+pub fn project_replicas(app: &mut App) {
+    app.add_systems(PostStartup, attach)
+        .add_systems(PostUpdate, observe);
+}
+
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Bevy borrows system parameters"

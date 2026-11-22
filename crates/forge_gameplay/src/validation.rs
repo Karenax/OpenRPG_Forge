@@ -67,6 +67,10 @@ impl GameplayDocument {
     }
 
     pub fn validate(&self) -> Result<(), GameplayError> {
+        self.validate_players(1)
+    }
+
+    pub(crate) fn validate_players(&self, player_count: usize) -> Result<(), GameplayError> {
         let supported_version = (self.version == GAMEPLAY_VERSION && self.creator.is_none())
             || (self.version == crate::GAMEPLAY_CREATOR_VERSION && self.creator.is_some());
         if self.schema != GAMEPLAY_SCHEMA || !supported_version {
@@ -155,9 +159,9 @@ impl GameplayDocument {
             .iter()
             .filter(|a| a.role == ActorRole::Player)
             .count()
-            != 1
+            != player_count
         {
-            return Err(invalid("exactly one player required in this profile"));
+            return Err(invalid(format!("expected {player_count} playable actors")));
         }
         self.validate_actors()?;
         self.validate_items()?;

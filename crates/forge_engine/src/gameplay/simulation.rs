@@ -626,6 +626,61 @@ fn current_target_collider<'a>(
     Some(target)
 }
 
+/// Observe a character's contact and line of sight using current Rapier colliders.
+#[must_use]
+pub fn observe_character_target(
+    context: &RapierContext<'_>,
+    attacker: Entity,
+    target: Entity,
+    target_position: Vec3,
+    controller: &KinematicCharacterController,
+    output: Option<&KinematicCharacterControllerOutput>,
+) -> ActionObservation {
+    let Some(body) = context
+        .colliders
+        .entity2collider()
+        .get(&attacker)
+        .and_then(|handle| context.colliders.colliders.get(*handle))
+    else {
+        return ActionObservation::default();
+    };
+    observe_target_from_body(
+        context,
+        (attacker, body),
+        (target, target_position),
+        controller,
+        output,
+    )
+}
+
+fn observe_target_from_body(
+    context: &RapierContext<'_>,
+    (attacker, body): (Entity, &bevy_rapier3d::rapier::prelude::Collider),
+    (target, target_position): (Entity, Vec3),
+    controller: &KinematicCharacterController,
+    output: Option<&KinematicCharacterControllerOutput>,
+) -> ActionObservation {
+    let touching = current_target_collider(context, body, target).is_some_and(|target_collider| {
+        context
+            .contact_pair(attacker, target)
+            .is_some_and(|pair| pair.has_any_active_contact())
+            || output.is_some_and(|output| output.collisions.iter().any(|hit| hit.entity == target))
+            || current_contact_offset(body, controller)
+                .is_some_and(|offset| backend_contact_band(body, target_collider, 0.05 + offset))
+    });
+    ActionObservation {
+        line_of_sight: visible(
+            context,
+            body.position().translation,
+            target_position,
+            attacker,
+            Some(target),
+        ),
+        confirmed_contact: touching,
+        ..default()
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the contact proof binds one request to its canonical player collider, target and water observation"
@@ -692,28 +747,15 @@ fn action_observation(
     let Some(position) = position else {
         return ActionObservation::default();
     };
-    let target_position = engine(position);
-    let pose = player_collider.position();
-    let touching =
-        current_target_collider(context, player_collider, entity).is_some_and(|target_collider| {
-            context
-                .contact_pair(player_entity, entity)
-                .is_some_and(|p| p.has_any_active_contact())
-                || output.is_some_and(|o| o.collisions.iter().any(|c| c.entity == entity))
-                || current_contact_offset(player_collider, controller).is_some_and(|offset| {
-                    backend_contact_band(player_collider, target_collider, 0.05 + offset)
-                })
-        });
     ActionObservation {
-        line_of_sight: visible(
-            context,
-            pose.translation,
-            target_position,
-            player_entity,
-            Some(entity),
-        ),
-        confirmed_contact: touching,
         water_contact: wet,
+        ..observe_target_from_body(
+            context,
+            (player_entity, player_collider),
+            (entity, engine(position)),
+            controller,
+            output,
+        )
     }
 }
 

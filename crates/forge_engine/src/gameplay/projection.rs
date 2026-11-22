@@ -56,10 +56,7 @@ pub(super) fn spawn(
                     ..default()
                 })),
                 Transform::from_translation(engine(actor_state.position)),
-                Collider::capsule_y(
-                    danger_motion::NPC_CAPSULE_HALF_SEGMENT_M,
-                    danger_motion::NPC_CAPSULE_RADIUS_M,
-                ),
+                super::npc_collider(),
                 danger_motion::npc_controller(),
                 RigidBody::KinematicPositionBased,
                 ActiveEvents::COLLISION_EVENTS,
