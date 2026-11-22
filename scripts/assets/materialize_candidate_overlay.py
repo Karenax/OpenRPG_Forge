@@ -13,11 +13,12 @@ from pathlib import Path
 
 import vault_storage as storage
 import candidate_legacy_models
+from candidate_shared_reader import CandidateSharedReader
 from unity_shared_overlay import UnitySourceResolver, configured_resolver, inventory_tree, materialize
 from exclusive_source_delete import ExclusiveSource
 
 
-CATALOG_NAMES = ('catalog.promote.v1.json', 'catalog.index.v1.json', 'catalog.v1.json')
+CATALOG_NAMES = ('catalog.promote.v1.json', 'catalog.index.v1.json', 'catalog.v1.json', 'MANIFEST.json')
 
 
 def catalog_models(catalog):
@@ -26,8 +27,33 @@ def catalog_models(catalog):
         raise ValueError('invalid candidate catalog')
     if isinstance(catalog.get('assets'), list):
         entries = [(item.get('model', item.get('file')), item.get('sha256')) for item in catalog['assets']]
+    elif catalog.get('status') in ('21_NATIVE_FOLIAGE_SOURCE_FRAGMENTS_WITH_CONTROLLED_PREVIEWS_NOT_COMPLETE_PREFABS',
+                                    'ONE_SOURCE_GEOMETRY_CANDIDATE_WITH_LIT_DIAGNOSTIC_PREVIEWS_NOT_FULL_IMPORT') and isinstance(catalog.get('models'), list):
+        entries = [(item.get('model', {}).get('file'), item.get('model', {}).get('sha256'))
+                   for item in catalog['models']]
     elif isinstance(catalog.get('files'), list):
         entries = [(item.get('path'), item.get('sha256')) for item in catalog['files']]
+    elif catalog.get('status') == 'PRIVATE_B29_FOLIAGE_MODELS_RENDERED_RESERVED_V2' and isinstance(catalog.get('models'), list):
+        entries = [(item.get('model', {}).get('path'), item.get('model', {}).get('sha256'))
+                   for item in catalog['models']]
+    elif (catalog.get('schema') == 'openrpg-private-model-candidate' or
+          catalog.get('status') in ('NATIVE_GEOMETRY_CANDIDATES_WITH_EXPLICIT_RENDER_ADMISSION_RESERVES',
+                                    'CANDIDATES_WITH_FORGE_DRAW_VERIFIED_PREVIEWS_VISUAL_REVIEW_PENDING')) and isinstance(catalog.get('models'), list):
+        entries = [(item.get('file'), item.get('sha256')) for item in catalog['models']]
+    elif isinstance(catalog.get('textures'), list) and isinstance(catalog.get('bindings'), list) and catalog.get('private_only') is True:
+        entries = []
+    elif catalog.get('status') == 'PRIVATE_SHARED_METAL_MATERIAL_CANDIDATE':
+        seen = set()
+        for field in ('resources', 'source_files'):
+            items = catalog.get(field)
+            if not isinstance(items, list) or not items:
+                raise ValueError('invalid material candidate entries')
+            for item in items:
+                path = UnitySourceResolver._relative(item.get('path')).as_posix().casefold()
+                if path in seen or not storage.valid_hex(item.get('sha256'), 64) or type(item.get('bytes')) is not int or item['bytes'] < 0:
+                    raise ValueError('invalid material candidate file')
+                seen.add(path)
+        entries = []
     elif isinstance(catalog.get('materials'), list) and isinstance(catalog.get('programs'), list):
         entries = []
     else:
@@ -46,8 +72,11 @@ def catalog_models(catalog):
     return models
 
 
-def export(vault, manifest_path, destination, work_root):
+def export(vault, manifest_path, destination, work_root, candidate_recipe_view=None, candidate_view_sha=None,
+           published_candidate_view=False):
     vault = vault.resolve(strict=True)
+    if published_candidate_view and candidate_recipe_view is not None:
+        raise ValueError('select either an explicit view or the published candidate registry')
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     if manifest.get('schema') != 'openrpg.unity-shared-overlay.v1':
@@ -69,10 +98,14 @@ def export(vault, manifest_path, destination, work_root):
     legacy = {}
     historical_paths = {}
     legacy_registry_sha = None
+    candidate_registry_sha = None
+    published_view_sha = None
     if missing:
         identities = {}
-        for item in catalog.get('assets', []):
+        for item in catalog.get('assets', catalog.get('models', [])):
             value = item.get('model', item.get('file'))
+            if isinstance(value, dict):
+                value = value.get('path', value.get('file'))
             if not isinstance(value, str) or not value.casefold().endswith('.glb'):
                 continue
             key = UnitySourceResolver._relative(value).as_posix().casefold()
@@ -82,10 +115,35 @@ def export(vault, manifest_path, destination, work_root):
                     raise ValueError('ambiguous historical candidate model')
                 identities[key] = ident
                 historical_paths[key] = UnitySourceResolver._relative(value)
+        if catalog_name == 'catalog.v1.json' and isinstance(catalog.get('files'), list):
+            for card_key, card_row in rows.items():
+                if not card_key.startswith('cards/') or not card_key.endswith('.json'):
+                    continue
+                with resolver.open_verified(card_row['logical']) as stream:
+                    card = json.load(stream)
+                value, ident = card.get('model'), card.get('id')
+                if not isinstance(value, str) or not value.casefold().endswith('.glb'):
+                    continue
+                key = UnitySourceResolver._relative(value).as_posix().casefold()
+                if key in missing:
+                    if not isinstance(ident, str) or not ident or key in identities or card.get('model_sha256') != models[key]:
+                        raise ValueError('ambiguous historical candidate card')
+                    identities[key] = ident
+                    historical_paths[key] = UnitySourceResolver._relative(value)
         if set(identities) != missing or len(set(identities.values())) != len(identities):
             raise ValueError('candidate catalog references missing historical models: ' + str(len(missing)))
         wanted = {ident: models[key] for key, ident in identities.items()}
-        by_id, legacy_registry_sha = candidate_legacy_models.load_recipes(vault, wanted)
+        if published_candidate_view:
+            by_id, candidate_registry_sha, published_view_sha = candidate_legacy_models.load_published_view_recipes(vault, wanted)
+        elif candidate_recipe_view is None:
+            pointer = vault/'metadata/candidate-variant-views.v1.json'
+            published = candidate_legacy_models.load_published_view_recipes(vault, wanted, allow_missing=True) if pointer.exists() else None
+            if published is None:
+                by_id, legacy_registry_sha = candidate_legacy_models.load_recipes(vault, wanted)
+            else:
+                by_id, candidate_registry_sha, published_view_sha = published
+        else:
+            by_id = candidate_legacy_models.load_view_recipes(candidate_recipe_view, candidate_view_sha, wanted)
         legacy = {key: by_id[ident] for key, ident in identities.items()}
     if {key for key in rows if key.endswith('.glb')} != set(models) - missing:
         raise ValueError('candidate contains GLBs absent from its catalog')
@@ -96,14 +154,31 @@ def export(vault, manifest_path, destination, work_root):
         relative = UnitySourceResolver._relative(row['logical']) if row else historical_paths[key]
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        source = storage.confined(vault, vault / UnitySourceResolver._relative(row['vault_path'])) if row else None
+        physical = vault / UnitySourceResolver._relative(row['vault_path']) if row else None
+        source = storage.confined(vault, physical) if physical is not None and physical.exists() else None
+        model_alias = row is not None and source is None and key in resolver.model_aliases
+        if row is not None and source is None and not model_alias:
+            recipe, logical_pin, registry_pin = candidate_legacy_models.load_published_recipe_by_path(vault, row['vault_path'])
+            if logical_pin != expected:
+                raise ValueError('historical candidate model SHA differs')
+            candidate_legacy_models.descriptor_envelope(vault, recipe, row['sha256'], row['bytes'])
+            if candidate_registry_sha is not None and candidate_registry_sha != registry_pin:
+                raise ValueError('candidate registry changed between models')
+            candidate_registry_sha = registry_pin
+        else:
+            recipe = legacy.get(key)
         temporary = target.with_name(target.name + '.materializing')
         if temporary.exists():
             raise ValueError('temporary model already exists')
         digest = hashlib.sha256()
         total = 0
         with temporary.open('xb') as stream:
-            blocks = storage.chunks(vault, source) if row else candidate_legacy_models.chunks(vault, legacy[key], expected)
+            if source is not None:
+                blocks = storage.chunks(vault, source)
+            elif model_alias:
+                blocks = CandidateSharedReader(vault, manifest_path, storage.sha(raw)).iter_logical_model(relative.as_posix(), expected)
+            else:
+                blocks = candidate_legacy_models.chunks(vault, recipe, expected)
             for block in blocks:
                 stream.write(block)
                 digest.update(block)
@@ -114,15 +189,21 @@ def export(vault, manifest_path, destination, work_root):
             raise ValueError('logical candidate model SHA differs')
         os.replace(temporary, target)
         converted.append({'logical': relative.as_posix(), 'sha256': expected, 'bytes': total,
-                          'source': 'vault_file' if row else 'historical_recipe'})
+                          'source': 'vault_file' if source is not None else ('logical_model_alias' if model_alias else 'historical_recipe')})
     if manifest_path.read_bytes() != raw:
         raise ValueError('manifest changed during export')
     if legacy_registry_sha is not None and storage.sha((vault / 'metadata/asset-import-registry.v1.json').read_bytes()) != legacy_registry_sha:
         raise ValueError('historical model registry changed during export')
+    if candidate_recipe_view is not None and storage.sha(candidate_recipe_view.read_bytes()) != candidate_view_sha:
+        raise ValueError('candidate recipe view changed during export')
+    if candidate_registry_sha is not None and storage.sha((vault/'metadata/candidate-variant-views.v1.json').read_bytes()) != candidate_registry_sha:
+        raise ValueError('candidate view registry changed during export')
     return {'state': 'candidate_materialized', 'manifest_sha256': storage.sha(raw),
             'files': result['files'], 'logical_bytes_before_model_expansion': result['logical_bytes'],
             'shared_files': result['shared_files'], 'catalog': catalog_name, 'models': converted,
             'historical_registry_sha256': legacy_registry_sha,
+            'candidate_recipe_view_sha256': candidate_view_sha if candidate_recipe_view is not None else published_view_sha,
+            'candidate_recipe_registry_sha256': candidate_registry_sha,
             'destination': str(destination),
             'limitations': 'Export only; candidate consumers and production overlay are not integrated.'}
 
@@ -187,6 +268,9 @@ if __name__ == '__main__':
     p.add_argument('--work-root', required=True, type=Path)
     p.add_argument('--receipt', required=True, type=Path)
     p.add_argument('--cleanup', action='store_true', help='remove an unchanged export using its receipt')
+    p.add_argument('--candidate-recipe-view', type=Path)
+    p.add_argument('--candidate-view-sha')
+    p.add_argument('--published-candidate-view', action='store_true')
     a = p.parse_args()
     if a.receipt.parent.resolve(strict=True) != a.work_root.resolve(strict=True):
         p.error('receipt must be directly in the work root')
@@ -205,7 +289,10 @@ if __name__ == '__main__':
     if a.cleanup:
         print(json.dumps(cleanup_export(manifest, a.receipt, a.destination, a.work_root)))
         raise SystemExit(0)
-    outcome = export(a.vault, manifest, a.destination, a.work_root)
+    if (a.candidate_recipe_view is None) != (a.candidate_view_sha is None):
+        p.error('candidate recipe view and SHA must be provided together')
+    outcome = export(a.vault, manifest, a.destination, a.work_root, a.candidate_recipe_view, a.candidate_view_sha,
+                     a.published_candidate_view)
     with a.receipt.open('x', encoding='utf8') as stream:
         json.dump(outcome, stream, ensure_ascii=False, indent=2)
         stream.write('\n')

@@ -38,7 +38,8 @@ def run(vault, inventory, importer, journal, apply, rejected=False, pirate_previ
         allowed = 'normalized/hivemind/' if normalized_partial or normalized_evidence or normalized_replaced or hospital_extension else PREFIX
         if (not rel.startswith(allowed) or (normalized_partial and '.partial' not in rel.split('/')[2].casefold()) or
                 (normalized_evidence and (not rel.split('/')[2].casefold().endswith('-v1') or '/evidence/' not in (rel + '/').casefold())) or
-                (normalized_replaced and (not rel.split('/')[2].casefold().endswith('-v2') or '/models/' not in (rel + '/').casefold())) or
+                (normalized_replaced and (not rel.split('/')[2].casefold().endswith(('-v1', '-v2')) or
+                 rel.split('/')[3:] not in (['models'], ['collisions'], ['previews']))) or
                 (hospital_extension and rel.casefold() != 'normalized/hivemind/modular-abandoned-hospital-v1/hdrp-extension-library-v1/models') or
                 (unreferenced_previews and '/previews/' not in (rel + '/').casefold()) or
                 (not pirate_previews and not unreferenced_previews and not normalized_partial and not normalized_evidence and not normalized_replaced and not hospital_extension and '/' in rel[len(PREFIX):]) or item['unmatched'] or
@@ -57,10 +58,12 @@ def run(vault, inventory, importer, journal, apply, rejected=False, pirate_previ
                     (normalized_evidence and (not keep.split('/')[2].casefold().endswith('-v2') or
                      '/evidence/' not in keep.casefold() or not old.casefold().endswith('.glb') or
                      not keep.casefold().endswith('.glb'))) or
-                    (normalized_replaced and (not keep.split('/')[2].casefold().endswith('-v3') or
+                    (normalized_replaced and ((not keep.split('/')[2].casefold().endswith('-v3') and
+                     not (old.split('/')[2].casefold().endswith('-v1') and keep.split('/')[2].casefold().endswith('-v2'))) or
                      old.split('/')[2][:-3].casefold() != keep.split('/')[2][:-3].casefold() or
                      [p.casefold() for p in old.split('/')[3:]] != [p.casefold() for p in keep.split('/')[3:]] or
-                     not old.casefold().endswith('.glb'))) or
+                     not ((old.casefold().endswith('.glb') and old.split('/')[3].casefold() in ('models', 'collisions')) or
+                          (old.casefold().endswith('.png') and old.split('/')[3].casefold() == 'previews')))) or
                     (hospital_extension and (not keep.casefold().startswith('normalized/hivemind/modular-abandoned-hospital-v1/models/') or
                      Path(old).name.casefold() != Path(keep).name.casefold() or not old.casefold().endswith('.glb'))) or
                     (pirate_previews and (not keep.casefold().startswith((PIRATE + 'base/').casefold()) or

@@ -1,8 +1,19 @@
 import unittest
-from stage_source_support_relinks import replace
+from stage_source_support_relinks import replace, CYBER_OLD, CYBER_KEEP, CYBER_EVIDENCE
 
 
 class RelinkTests(unittest.TestCase):
+    def test_cyber_evidence_relinks_only_exact_supported_paths(self):
+        suffix = CYBER_EVIDENCE['source_geometry']
+        old, keep = CYBER_OLD + suffix, CYBER_KEEP + suffix
+        doc = {'assets': [{'id': 'a', 'evidence': {'source_geometry': old, 'other': old}}]}
+        mapping = {old: {'retained': keep, 'sha256': 'a' * 64}}
+        out, counts, ids = replace(doc, mapping)
+        self.assertEqual(out['assets'][0]['evidence'], {'source_geometry': keep, 'other': old})
+        self.assertEqual((counts[old], ids), (1, ['a']))
+        with self.assertRaisesRegex(ValueError, 'unsupported'):
+            replace(doc, {old: {'retained': 'other/file', 'sha256': 'a' * 64}})
+
     def test_relinks_alias_without_changing_its_identity_or_unrelated_metadata(self):
         alias={'id':'old','source_prefab_file':'hdr/p.prefab','source_prefab_sha256':'pin','license':'private'}
         doc={'assets':[{'id':'keep','source_prefab_file':'urp/p.prefab','source_prefab_sha256':'pin',

@@ -52,13 +52,14 @@ def main():
     p.add_argument('--batches', type=int, default=1)
     p.add_argument('--start-batch', type=int, default=1)
     p.add_argument('--packages-per-batch', type=int, default=6)
+    p.add_argument('--exclude-package', action='append', default=[])
     p.add_argument('--apply', action='store_true')
     a = p.parse_args()
     if not 1 <= a.batches <= 30 or not 1 <= a.packages_per_batch <= 6:
         raise ValueError('invalid batch size')
     vault = a.vault.resolve(strict=True)
     importer = importer_module(a.importer_sha256)
-    excluded = set()
+    excluded = {x.casefold() for x in a.exclude_package}
     for batch in range(a.start_batch, a.start_batch+a.batches):
         rows = plan(vault, a.inventory, excluded, a.packages_per_batch)
         if not rows:

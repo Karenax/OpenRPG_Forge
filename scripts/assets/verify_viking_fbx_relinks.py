@@ -28,7 +28,7 @@ def verify(vault,candidates,audit,stage,rebuilt):
     if rebuilt.parent.resolve(strict=True)!=work or rebuilt.exists() or rebuilt==stage:
         raise ValueError('rebuild destination must be a new work-root child')
     raw=(stage/'plan.json').read_bytes();plan=json.loads(raw)
-    if plan.get('schema')!='openrpg.viking-fbx-relink-stage.v1' or plan.get('state')!='prepared_only':
+    if plan.get('schema') not in ('openrpg.viking-fbx-relink-stage.v1','openrpg.viking-image-relink-stage.v1') or plan.get('state')!='prepared_only':
         raise ValueError('invalid stage')
     prepare(vault,candidates,audit,rebuilt)
     originals,_=files_under(stage);copies,dirs=files_under(rebuilt)

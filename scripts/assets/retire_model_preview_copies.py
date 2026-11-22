@@ -11,6 +11,7 @@ import vault_storage as storage
 from exclusive_source_delete import ExclusiveSource
 from publish_model_preview_relinks import load_importer
 from publish_variant_transition import exclusive_storage_lock
+from unity_shared_overlay import assert_no_shared_payload_references
 from stage_model_preview_relinks import asset_root
 
 
@@ -105,6 +106,7 @@ def run(vault,plan_path,redirect_stage,proof_path,binary,importer,importer_sha,j
         for pack,pin in redirect['packs'].items():
             if current['packs'][pack]['revision']!=pin['revision']:raise ValueError('catalog redirect no longer active')
         cards,catalogs=active_audit(vault,plan,rb,sb)
+        assert_no_shared_payload_references(vault, (Path(r['old']).relative_to(vault).as_posix() for r in plan['candidate_paths']))
         for catalog in plan['catalogs']:
             old=storage.confined(vault,Path(catalog['old']));new=storage.confined(vault,Path(catalog['new']))
             stack.enter_context(storage.locked_source(old,share_delete=False))

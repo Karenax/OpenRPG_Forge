@@ -10,11 +10,15 @@ from publish_source_support_relinks import importer_module
 from publish_variant_transition import ensure_vault_directory
 from stage_source_support_pair_consolidation import prepare
 from stage_archived_effect_variants import prepare as prepare_archived_effects
+from stage_explicit_identical_source_cards import prepare as prepare_explicit
+from stage_crosspack_effect_aliases import prepare as prepare_crosspack_effects
+from stage_distinct_guid_effect import prepare as prepare_distinct_guid_effect
+from stage_prefab_name_effect import prepare as prepare_prefab_name_effect
 
 MODEL_IMPORTER = Path(r'E:\CodexData\skills\openrpg-import-assets\scripts\asset_import.py')
 
 
-def verify_alias_transition(importer, previous, document, model_ids, pairs):
+def verify_alias_transition(importer, previous, document, model_ids, pairs, allow_reparent_preview=False, allow_guid_reparent=False, allow_name_reparent=False):
     prior = importer.source_alias_ids(previous, model_ids)
     actual = importer.source_alias_ids(document, model_ids)
     new = {p['hdrp_id'] for p in pairs}
@@ -24,7 +28,27 @@ def verify_alias_transition(importer, previous, document, model_ids, pairs):
         return {alias['retired_id']:alias for card in catalog['assets']
                 for alias in card.get('consolidated_sources', [])}
     old_records, next_records = records(previous), records(document)
-    if any(next_records.get(ident) != old_records[ident] for ident in prior):
+    def preserved(ident):
+        old, new = old_records[ident], next_records.get(ident)
+        if new == old:
+            return True
+        if not isinstance(new, dict):
+            return False
+        options = []
+        if allow_reparent_preview and 'preserve_distinct_preview' not in old:
+            options.append(dict(old, preserve_distinct_preview=True))
+        if allow_guid_reparent and 'source_variation' not in old:
+            updated = dict(old, source_variation={'kind':'shared_source_distinct_guid'})
+            options.append(updated)
+            if allow_reparent_preview and 'preserve_distinct_preview' not in old:
+                options.append(dict(updated, preserve_distinct_preview=True))
+        if allow_name_reparent and 'source_variation' not in old:
+            updated = dict(old, source_variation={'kind':'prefab_root_name_only'})
+            options.append(updated)
+            if allow_reparent_preview and 'preserve_distinct_preview' not in old:
+                options.append(dict(updated, preserve_distinct_preview=True))
+        return new in options
+    if any(not preserved(ident) for ident in prior):
         raise ValueError('existing source alias changed')
     return len(new)
 
@@ -45,8 +69,76 @@ def verify_existing_alias_transition(importer, previous, document, model_ids, pa
     return len(selected)
 
 
+def validate_changed_source_entries(importer, previous, document, vault, model_ids, pairs):
+    """Revalidate new or reparented aliases, without rereading unchanged archives.
+
+    The caller must first regenerate the pinned stage and verify the complete
+    alias transition. This function also checks every unaffected card and every
+    retained owner's non-alias fields against the pinned previous catalog.
+    """
+    assets = document.get('assets')
+    if document.get('schema_version') != 1 or not isinstance(assets, list) or len(assets) > importer.MAX_ASSETS:
+        raise ValueError('invalid source-support catalog')
+    if ({k:v for k,v in document.items() if k != 'assets'} !=
+            {k:v for k,v in previous.items() if k != 'assets'}):
+        raise ValueError('source catalog header changed')
+    old_cards = {c['id']:c for c in previous['assets']}
+    new_cards = {c['id']:c for c in assets}
+    if len(old_cards) != len(previous['assets']) or len(new_cards) != len(assets):
+        raise ValueError('duplicate source-support IDs')
+    retired = {p['hdrp_id'] for p in pairs}
+    owners = {p['urp_id'] for p in pairs}
+    if not retired or retired & owners or set(new_cards) != set(old_cards)-retired or not owners <= set(new_cards):
+        raise ValueError('unexpected active source cards')
+    for ident, card in new_cards.items():
+        previous_card = old_cards[ident]
+        if ident in owners:
+            if ({k:v for k,v in card.items() if k != 'consolidated_sources'} !=
+                    {k:v for k,v in previous_card.items() if k != 'consolidated_sources'}):
+                raise ValueError('retained source card changed')
+        elif card != previous_card:
+            raise ValueError('unrelated source card changed')
+    prior_aliases = {alias['retired_id']:(card['id'],alias)
+                     for card in previous['assets'] for alias in card.get('consolidated_sources', [])}
+    old_alias_ids = importer.source_alias_ids(previous, model_ids)
+    new_alias_ids = importer.source_alias_ids(document, model_ids)
+    if retired & old_alias_ids or new_alias_ids != old_alias_ids | retired:
+        raise ValueError('source alias set differs')
+    caches = {}
+    selected_aliases = 0
+    checks = {'lod_thresholds_only':'validate_lod_source_variant',
+              'lod_collider_only':'validate_lod_collider_source_variant',
+              'pipeline_light_only':'validate_pipeline_light_source_variant',
+              'shared_source_distinct_guid':'validate_distinct_guid_variant',
+              'prefab_root_name_only':'validate_prefab_root_name_variant'}
+    for ident in sorted(owners):
+        owner = new_cards[ident]
+        importer.validate_entry(owner, vault, set(), model_ids, caches)
+        for alias in owner.get('consolidated_sources', []):
+            alias_id = alias['retired_id']
+            previous_alias = prior_aliases.get(alias_id)
+            if previous_alias == (ident, alias):
+                continue
+            if alias_id in retired:
+                expected = {k:v for k,v in old_cards[alias_id].items() if k != 'consolidated_sources'}
+                if alias['original_detail'] != expected:
+                    raise ValueError('retired source detail changed')
+            elif previous_alias is None:
+                raise ValueError('unexpected source alias')
+            importer.validate_entry(alias['original_detail'], vault, set(), model_ids, caches)
+            variation = alias.get('source_variation')
+            if variation is not None:
+                kind = variation.get('kind') if isinstance(variation, dict) else None
+                if kind not in checks or variation != {'kind':kind}:
+                    raise ValueError('unknown source variation')
+                getattr(importer, checks[kind])(alias['original_detail'], owner, vault)
+            selected_aliases += 1
+    return {'owners_validated':len(owners), 'aliases_validated':selected_aliases,
+            'unique_files_hashed':len(caches)}
+
+
 def publish(vault, stage, proof_path, studio, native_test, source_importer, source_importer_sha, model_importer_sha,
-            archived_inventory=None, archived_proofs=()):
+            archived_inventory=None, archived_proofs=(), explicit_inventory=None, crosspack_leads=None, crosspack_provenance=None):
     vault, stage = vault.resolve(strict=True), stage.resolve(strict=True)
     proof_raw = proof_path.read_bytes()
     proof = json.loads(proof_raw)
@@ -62,13 +154,34 @@ def publish(vault, stage, proof_path, studio, native_test, source_importer, sour
     if storage.sha(Path(source_importer.__file__).read_bytes()) != source_importer_sha:
         raise ValueError('source importer changed')
     with source_importer.shared_import_lock(vault):
-        if plan.get('schema') == 'openrpg.archived-effect-variant-stage.v1':
+        crosspack = plan.get('schema') == 'openrpg.crosspack-effect-alias-stage.v1'
+        distinct_guid = plan.get('schema') == 'openrpg.distinct-guid-effect-stage.v1'
+        prefab_name = plan.get('schema') == 'openrpg.prefab-name-effect-stage.v1'
+        if prefab_name:
+            if crosspack_leads is not None or crosspack_provenance is not None or archived_inventory is not None or archived_proofs or explicit_inventory is not None:
+                raise ValueError('unexpected inventory for prefab name effect')
+            expected_raw, expected_plan = prepare_prefab_name_effect(vault, source_importer)
+        elif distinct_guid:
+            if crosspack_leads is not None or crosspack_provenance is not None or archived_inventory is not None or archived_proofs or explicit_inventory is not None:
+                raise ValueError('unexpected inventory for distinct GUID effect')
+            expected_raw, expected_plan = prepare_distinct_guid_effect(vault, source_importer)
+        elif crosspack:
+            if crosspack_leads is None or crosspack_provenance is None or archived_inventory is not None or archived_proofs or explicit_inventory is not None:
+                raise ValueError('cross-pack leads and provenance required')
+            expected_raw, expected_plan = prepare_crosspack_effects(vault, crosspack_leads, crosspack_provenance)
+        elif crosspack_leads is not None or crosspack_provenance is not None:
+            raise ValueError('unexpected cross-pack proof')
+        elif plan.get('schema') == 'openrpg.explicit-identical-source-card-stage.v1':
+            if explicit_inventory is None or archived_inventory is not None or archived_proofs:
+                raise ValueError('explicit source inventory required')
+            expected_raw, expected_plan = prepare_explicit(vault, explicit_inventory)
+        elif plan.get('schema') == 'openrpg.archived-effect-variant-stage.v1':
             if archived_inventory is None or not archived_proofs:
                 raise ValueError('archived effect inventory and proofs required')
             expected_raw, expected_plan = prepare_archived_effects(vault, archived_inventory, archived_proofs,
                                                                   plan.get('existing_alias_migration') is True)
         else:
-            if archived_inventory is not None or archived_proofs:
+            if archived_inventory is not None or archived_proofs or explicit_inventory is not None:
                 raise ValueError('unexpected archived effect proof')
             expected_raw, expected_plan = prepare(vault, distinct_previews=plan.get('distinct_previews') is True,
                                               preserve_distinct_text=plan.get('preserve_distinct_text') is True,
@@ -93,12 +206,21 @@ def publish(vault, stage, proof_path, studio, native_test, source_importer, sour
             raise ValueError('registry changed')
         document = json.loads(staged_raw)
         checker = verify_existing_alias_transition if plan.get('existing_alias_migration') is True else verify_alias_transition
-        new_count = checker(source_importer,state['catalog'],document,state['model_ids'],plan['pairs'])
-        if plan.get('schema') == 'openrpg.archived-effect-variant-stage.v1':
-            # Rehash the selected source payloads and their parent archives
-            # inside the publication lock. The archive proof was pinned above.
-            source_importer.validate_catalog(document, vault, set(), state['model_ids'],
-                                             {p['urp_id'] for p in plan['pairs']})
+        if prefab_name:
+            new_count = verify_alias_transition(source_importer,state['catalog'],document,state['model_ids'],plan['pairs'],allow_reparent_preview=True,allow_name_reparent=True)
+        elif distinct_guid:
+            new_count = verify_alias_transition(source_importer,state['catalog'],document,state['model_ids'],plan['pairs'],allow_reparent_preview=True,allow_guid_reparent=True)
+        elif crosspack:
+            new_count = verify_alias_transition(source_importer,state['catalog'],document,state['model_ids'],plan['pairs'],allow_reparent_preview=True)
+        else:
+            new_count = checker(source_importer,state['catalog'],document,state['model_ids'],plan['pairs'])
+        validation_summary = None
+        if crosspack or distinct_guid or prefab_name:
+            validation_summary = validate_changed_source_entries(source_importer,state['catalog'],document,vault,state['model_ids'],plan['pairs'])
+        elif plan.get('schema') in ('openrpg.archived-effect-variant-stage.v1', 'openrpg.explicit-identical-source-card-stage.v1'):
+            # Rehash the selected source payloads and their parent archives.
+            validation_summary = source_importer.validate_catalog(document, vault, set(), state['model_ids'],
+                                                                  {p['urp_id'] for p in plan['pairs']})
         if len(staged_raw) > source_importer.MAX_JSON:
             raise ValueError('source catalog exceeds reader budget')
         revision = plan['new_catalog_sha256']
@@ -135,6 +257,8 @@ def publish(vault, stage, proof_path, studio, native_test, source_importer, sour
                    'stage_plan_sha256':storage.sha(plan_raw), 'proof_sha256':storage.sha(proof_raw),
                    'studio_sha256':proof['studio_binary_sha256'], 'source_importer_sha256':source_importer_sha,
                    'model_importer_sha256':model_importer_sha, 'consolidated_pairs':new_count, 'files_removed':0}
+        if validation_summary is not None:
+            receipt['validation'] = validation_summary
         source_importer.atomic_write(receipt_path, source_importer.canonical_json(receipt))
         source_importer.atomic_write(state['support_registry_path'], pointer_raw)
         if state['support_registry_path'].read_bytes() != pointer_raw:
@@ -152,9 +276,12 @@ if __name__ == '__main__':
     p.add_argument('--model-importer-sha256', required=True)
     p.add_argument('--archived-inventory', type=Path)
     p.add_argument('--archive-proof', type=Path, action='append', default=[])
+    p.add_argument('--explicit-inventory', type=Path)
+    p.add_argument('--crosspack-leads', type=Path)
+    p.add_argument('--crosspack-provenance', type=Path)
     a = p.parse_args()
     importer = importer_module(a.source_importer_sha256)
     result = publish(a.vault, a.stage, a.proof, a.studio, a.native_test, importer,
-                     a.source_importer_sha256, a.model_importer_sha256, a.archived_inventory, a.archive_proof)
+                     a.source_importer_sha256, a.model_importer_sha256, a.archived_inventory, a.archive_proof, a.explicit_inventory, a.crosspack_leads, a.crosspack_provenance)
     print(json.dumps({'state':result['state'], 'transaction':result['transaction'],
                       'pairs':result['consolidated_pairs'], 'files_removed':0}))

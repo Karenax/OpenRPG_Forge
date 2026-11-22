@@ -9,6 +9,42 @@ import publish_model_preview_relinks as module
 
 
 class PublishPreviewTests(unittest.TestCase):
+    def test_nested_preview_requires_pinned_proof_and_keeps_images(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve(); vault=root/'vault'; stage=root/'stage'
+            revision=vault/'metadata/asset-import-revisions/p'/('a'*64)
+            revision.mkdir(parents=True); (vault/'.forge-storage').mkdir(); (vault/'data').mkdir(); (stage/'p').mkdir(parents=True)
+            details=b'{"assets":[]}'; profiles=b'{"profiles":[]}'
+            for name, raw in (('details.v1.json',details),('profiles.v1.json',profiles)):
+                (revision/name).write_bytes(raw); (stage/'p'/name).write_bytes(raw)
+            previous={'revision':'a'*64,'path':revision.relative_to(vault).as_posix(),
+                      'files':{'details.v1.json':storage.sha(details),'profiles.v1.json':storage.sha(profiles)}}
+            registry=json.dumps({'schema_version':1,'packs':{'p':previous}}).encode()
+            (vault/'metadata/asset-import-registry.v1.json').write_bytes(registry)
+            (vault/'metadata/asset-source-support-registry.v1.json').write_bytes(b'{}')
+            for name in ('old.png','keep.png'): (vault/'data'/name).write_bytes(b'image')
+            catalog=vault/'data/new.json'; catalog.write_bytes(b'catalog')
+            plan={'schema':'openrpg.nested-preview-stage.v1','registry_sha256':storage.sha(registry),
+                  'source_registry_sha256':storage.sha(b'{}'),'changed_ids':['p.old'],'preview_ids':['p.old'],
+                  'catalogs':[{'new':str(catalog),'new_sha256':storage.sha(b'catalog')}],
+                  'candidate_paths':[{'old':'data/old.png','retained':'data/keep.png','sha256':storage.sha(b'image')}],
+                  'packs':{'p':{'revision':'b'*64,'details.v1.json':storage.sha(details),'profiles.v1.json':storage.sha(profiles)}}}
+            (stage/'plan.json').write_text(json.dumps(plan),encoding='utf8')
+            binary=root/'test.exe'; binary.write_bytes(b'test'); studio=root/'studio.exe'; studio.write_bytes(b'studio')
+            sha=storage.sha(module.IMPORTER.read_bytes()); importer=module.load_importer(sha)
+            proof={'state':'passed','published':False,'stage_plan_sha256':storage.sha((stage/'plan.json').read_bytes()),
+                   'native_test_sha256':storage.sha(b'test'),'studio_binary_sha256':storage.sha(b'studio'),
+                   'registry_sha256':plan['registry_sha256'],'source_registry_sha256':plan['source_registry_sha256'],
+                   'old_paths_locked':1,'aliases':1,'importer_sha256':sha}
+            proof_path=root/'proof.json'; proof_path.write_text(json.dumps(proof),encoding='utf8')
+            with self.assertRaisesRegex(ValueError,'qualified nested'):
+                module.publish(vault,stage,proof_path,binary,importer,sha)
+            self.assertEqual((vault/'metadata/asset-import-registry.v1.json').read_bytes(),registry)
+            with patch.object(module,'verify_nested_preview',return_value={'state':'stage_verified'}):
+                result=module.publish(vault,stage,proof_path,binary,importer,sha,studio=studio)
+            self.assertEqual(result['state'],'committed')
+            self.assertTrue((vault/'data/old.png').exists()); self.assertTrue((vault/'data/keep.png').exists())
+
     def test_prefab_relink_requires_studio_pin_and_preserves_sources(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve(); vault=root/'vault'; stage=root/'stage'

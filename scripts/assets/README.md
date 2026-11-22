@@ -42,6 +42,17 @@ doit être absent. La limite de stockage suit l'enveloppe GLB u32 ; les budgets
 du produit (512 Mio, ou Desktop explicite de 1 Gio) restent inchangés.
 La compaction ne qualifie jamais un asset.
 
+Les overlays Unity peuvent aussi porter un `logical_model_alias` pour un ancien
+GLB brut dont les octets sont reconstruits depuis un descripteur déjà mutualisé.
+`CandidateSharedReader.open` et `iter_logical_model`, ainsi que les exports
+`unity_shared_overlay.materialize` et `materialize_candidate_overlay`, vérifient
+le descripteur et restituent le GLB logique avec son SHA d'origine. La lecture
+directe de l'ancien chemin physique ne fonctionne plus après retrait : utiliser
+ces lecteurs ou matérialiser le GLB avant un outil externe. Les anciens lecteurs
+qui ne connaissent pas cet alias ne sont pas qualifiés ; l'alias ne modifie ni
+les sources achetées ni les droits. Le contrôle de compatibilité précède tout
+retrait et ne remplace pas la qualification Studio/runtime.
+
 ## Publication des nouveaux lots
 
 Préparer et vérifier avec l'importeur canonique, puis appliquer avec le pilote
@@ -158,6 +169,14 @@ logique depuis le manifeste épinglé et vérifie le SHA avant lecture. Il peut
 également vérifier un catalogue `files`, un catalogue Viking et une portion
 bornée de ressource binaire. Exemple de contrôle d'un catalogue enregistré :
 
+Pour le catalogue séparé d'aperçus LOD Viking, `viking_lod_preview_reader.open_preview`
+lit une entrée en vérifiant l'empreinte du catalogue et de l'image via l'overlay
+du dossier `images`. Il faut que le consommateur l'appelle explicitement ; le
+lecteur ne modifie ni le catalogue ni les fichiers physiques.
+Pour les catalogues de révision Viking qui rangent les vues sous
+`models[].forge_previews`, `open_revision_preview` applique les mêmes contrôles
+en utilisant l'overlay du dossier `previews`.
+
 ```powershell
 python -X utf8 -B scripts/assets/candidate_shared_reader.py `
   --vault F:/OpenRPG_AssetVault `
@@ -178,3 +197,72 @@ Ces points d'entrée sont explicites : un ancien outil qui ouvre directement un
 chemin dans un lot n'utilise pas automatiquement l'overlay. L'enregistrement
 d'un manifeste ne prouve pas la migration de ces consommateurs et n'autorise
 pas, à lui seul, le retrait de leurs fichiers physiques.
+
+## Extraction Unity historique sur F:
+
+Plusieurs lots concernent des préfabs, des textures, des FBX et leurs `.meta` dans l'ancien arbre
+`F:/OpenRPG_ImportWork/hivemind-run` ; leurs copies conservées dans cet arbre
+restent nécessaires et ne doivent pas être purgées. Les anciens chemins directs
+doivent être restaurés avant de reprendre un outil ou un projet Unity qui les
+utilise. La restauration vérifie les empreintes et refuse tout écrasement :
+
+Pour restaurer tous les lots enregistrés en une commande :
+
+```powershell
+python -X utf8 -B scripts/assets/unity_work_shared_registry.py restore-all `
+  --vault F:/OpenRPG_AssetVault --work-root F:/OpenRPG_ImportWork/hivemind-run
+```
+
+Le registre `metadata/unity-work-shared-paths-registry.v1.json` épingle chaque
+manifeste. Avant tout retrait dans cet arbre, les outils de nettoyage doivent
+appeler `unity_work_shared_registry.assert_not_retained` pour protéger les
+copies encore nécessaires aux restaurations. Les anciens outils et Unity ne
+consultent pas automatiquement ce registre : exécuter la restauration avant
+une reprise directe. Les lignes suivantes permettent une restauration par lot.
+
+Lorsque deux fichiers sources sont identiques mais que leurs `.meta` diffèrent,
+les deux `.meta` restent sur place : leurs empreintes sont enregistrées dans
+`protected_metadata`. La restauration contrôle la métadonnée du chemin d'origine
+avant d'écrire le fichier ; les outils qui retirent des données doivent aussi
+protéger ces métadonnées à l'aide de `assert_not_retained`.
+
+Pour certaines variantes non identiques, le fichier de travail retiré est
+reconstruit depuis l'archive Unity achetée, épinglée dans
+`metadata/unity-work-archive-paths-registry.v1.json`. La commande `restore-all`
+ci-dessus restaure aussi ces fichiers, en vérifiant leurs empreintes et leurs
+`.meta` conservés. Elle utilise `E:/OpenRPG_Forge/.build/asset-conversion` pour
+l'extraction temporaire ; `--archive-scratch` permet de choisir un autre dossier
+de travail existant. Les archives référencées sont fonctionnelles et ne sont pas
+des caches à supprimer. Les scripts de nettoyage doivent protéger à la fois ces
+archives et les chemins et `.meta` référencés par ce registre.
+Les variantes conservées sont également épinglées dans
+`metadata/unity-work-retained-paths-registry.v1.json` ;
+`unity_work_shared_registry.assert_not_retained` protège leurs chemins et leurs
+`.meta` ainsi que les données nécessaires aux restaurations.
+Pour restaurer uniquement les fichiers archivés d'un pack, sans reconstruire
+tous les autres packs, utiliser par exemple :
+
+```powershell
+python -X utf8 -B scripts/assets/unity_work_archive_registry.py restore-all `
+  --vault F:/OpenRPG_AssetVault --work-root F:/OpenRPG_ImportWork/hivemind-run `
+  --scratch E:/OpenRPG_Forge/.build/asset-conversion --family cyberpunk-city
+```
+
+```powershell
+python -X utf8 -B scripts/assets/unity_work_shared_paths.py restore-all `
+  --work-root F:/OpenRPG_ImportWork/hivemind-run `
+  --manifest F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-5f04682908d56b3aa42980cf058d37753d85a8dbedb2b7d73f847365be8d61dc.json `
+  --manifest-sha256 5f04682908d56b3aa42980cf058d37753d85a8dbedb2b7d73f847365be8d61dc
+```
+
+Ce pilote n'est pas branché automatiquement aux anciens outils. Il ne justifie
+pas le retrait d'autres fichiers ou la suppression d'un arbre Unity complet.
+Pour restaurer aussi les dix textures, employer la même commande avec
+`--manifest F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-5d4b75ef0526f728d710c0efe8f97cbb91a9f6468c2ba86cbc2d430fcc5dbc89.json`
+et `--manifest-sha256 5d4b75ef0526f728d710c0efe8f97cbb91a9f6468c2ba86cbc2d430fcc5dbc89`.
+Pour restaurer les 50 textures du troisième lot, utiliser le manifeste
+`F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-dbd1771c0282881c48a5c8f86e3bd890e52d2c821c201d3d6c9322b16382a312.json`
+avec `--manifest-sha256 dbd1771c0282881c48a5c8f86e3bd890e52d2c821c201d3d6c9322b16382a312`.
+Pour les 50 textures du quatrième lot, employer le manifeste
+`F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-13ba56470b0db9e83b969debec6d4103e267d9808f749b8ae615d61aa0c5e2a3.json`
+avec `--manifest-sha256 13ba56470b0db9e83b969debec6d4103e267d9808f749b8ae615d61aa0c5e2a3`.

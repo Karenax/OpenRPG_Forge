@@ -13,11 +13,16 @@ def replace_archive_paths(value, replacements, hits):
         for item in value:replace_archive_paths(item,replacements,hits)
     elif isinstance(value,dict):
         for key,item in list(value.items()):
-            if key in ('source_archive','archive_path_canonical_f') and isinstance(item,str):
+            if key in ('source_archive','archive_path_canonical_f','archive_path_nested_source_f','archive_path_original_e','archive_path_extracted_f','archive_path_historical_unresolved','variant_subpackage_path','variant_subpackage_path_f') and isinstance(item,str):
                 normalized=item.replace('\\','/').casefold()
                 if normalized in replacements:
                     mapping=replacements[normalized]
-                    declared=value.get('source_archive_sha256',value.get('archive_sha256'))
+                    if key not in ('source_archive','archive_path_canonical_f') and not mapping.get('work_archive'):
+                        continue
+                    if key in ('variant_subpackage_path','variant_subpackage_path_f','archive_path_historical_unresolved'):
+                        declared=value.get('variant_subpackage_sha256_pinned',value.get('variant_subpackage_sha256',value.get('archive_sha256_pinned')))
+                    else:
+                        declared=value.get('source_archive_sha256',value.get('archive_sha256'))
                     if declared!=mapping['sha256']:raise ValueError('archive metadata SHA differs')
                     size=value.get('source_archive_bytes')
                     if size is not None and size!=mapping['bytes']:raise ValueError('archive metadata size differs')
@@ -32,9 +37,9 @@ def replace_catalog_paths(value, catalogs, changed):
     elif isinstance(value,dict):
         for key,item in list(value.items()):
             if key=='source_catalog' and isinstance(item,str) and item.casefold() in catalogs:
-                if 'source_catalog_archive_origin' in value:raise ValueError('archive catalog origin already present')
                 target=catalogs[item.casefold()]
-                value['source_catalog_archive_origin']={'path':target['old'],'sha256':target['old_sha256']}
+                if 'source_catalog_archive_origin' not in value:
+                    value['source_catalog_archive_origin']={'path':target['old'],'sha256':target['old_sha256']}
                 value[key]=target['new'];changed.append(item)
             elif isinstance(item,(dict,list)):replace_catalog_paths(item,catalogs,changed)
 
@@ -48,14 +53,21 @@ def build(vault,audit_path,recovery_path):
     if storage.sha(reg_raw)!=audit['registry_sha256']:raise ValueError('model registry changed')
     replacement={};catalog_paths=set();archive_rows=[]
     for row in recovery['rows']:
-        old=storage.confined(vault,vault/row['old']);new=storage.confined(vault,vault/row['retained'])
+        work_archive = recovery.get('work_archive') is True
+        if work_archive:
+            work_root = Path(r'F:\OpenRPG_ImportWork\hivemind-run').resolve(strict=True)
+            old=storage.confined(work_root,Path(row['old']))
+        else:
+            old=storage.confined(vault,vault/row['old'])
+        new=storage.confined(vault,vault/row['retained'])
         if digest_file(old)!=row['sha256'] or digest_file(new)!=row['sha256'] or old.stat().st_size!=new.stat().st_size:
             raise ValueError('archive pair changed')
         found=[x for x in audit['archives'] if Path(x['path'])==old]
         if len(found)!=1 or not found[0]['references']:raise ValueError('missing nested archive references')
         mapping={'sha256':row['sha256'],'bytes':new.stat().st_size,'new_absolute':str(new),'new_relative':new.relative_to(vault).as_posix()}
+        if work_archive:mapping['work_archive']=True
         replacement[str(old).replace('\\','/').casefold()]=mapping
-        replacement[old.relative_to(vault).as_posix().casefold()]=mapping
+        if not work_archive:replacement[old.relative_to(vault).as_posix().casefold()]=mapping
         catalog_paths.update(found[0]['documents']);archive_rows.append({'old':str(old),'retained':str(new),**mapping})
     catalogs={};hits={}
     for name in sorted(catalog_paths,key=str.casefold):
@@ -83,9 +95,11 @@ def build(vault,audit_path,recovery_path):
         raise ValueError('inputs changed')
     for record in catalogs.values():
         if storage.sha(Path(record['old']).read_bytes())!=record['old_sha256']:raise ValueError('catalog changed')
-    return {'registry_sha256':storage.sha(reg_raw),'source_registry_sha256':storage.sha(support_raw),
+    result={'registry_sha256':storage.sha(reg_raw),'source_registry_sha256':storage.sha(support_raw),
             'audit_sha256':storage.sha(ar),'recovery_sha256':storage.sha(rr),'archive_rows':archive_rows,
             'catalogs':catalogs,'packs':packs,'changed':changed,'changed_ids':sorted(changed_ids),'archive_references':hits}
+    if recovery.get('work_archive') is True:result['work_archive']=True
+    return result
 
 
 def prepare(vault,audit_path,recovery_path,stage):

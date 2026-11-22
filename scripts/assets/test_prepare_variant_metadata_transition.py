@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from prepare_variant_metadata_transition import encoded, prepare_transition, verify_stage
+from prepare_variant_metadata_transition import encoded, prepare_transition, verify_stage, verify_inherited_glb_recipes
+from test_variant_legacy_recipe import glb
+from variant_legacy_recipe import build_recipe
 
 
 def fixture():
@@ -126,6 +128,34 @@ class MetadataTransitionTests(unittest.TestCase):
             (stage / 'main/details.v1.json').write_text('{}', encoding='utf8')
             with self.assertRaisesRegex(ValueError, 'SHA changed'):
                 verify_stage(stage, packs, plan)
+
+    def test_inherited_prefix_recipe_requires_verified_new_retained_tail(self):
+        packs, candidate = fixture()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            kept = glb(b'{"id":"kept"}', b'aaaa')
+            legacy = glb(b'{"id":"legacy"}', b'aaaa')
+            path = root / 'kept.glb'
+            path.write_bytes(kept)
+            keep_sha = hashlib.sha256(kept).hexdigest()
+            legacy_sha = hashlib.sha256(legacy).hexdigest()
+            packs['main']['details']['assets'][0].update(model_path=str(path), model_sha256=keep_sha)
+            packs['main']['profiles']['profiles'][0]['model_content_sha256'] = keep_sha
+            candidate.update(retained_path=str(path), retained_sha256=keep_sha)
+            alias = {'retired_id': 'older.asset', 'retired_model_sha256': legacy_sha,
+                     'legacy_recipe': build_recipe(kept, legacy, keep_sha, legacy_sha)}
+            packs['variant']['details']['assets'][0]['consolidated_variants'] = [alias]
+            candidate['independent_aliases_to_migrate'] = [
+                {'retired_id': 'older.asset', 'metadata_sha256': hashlib.sha256(encoded(alias)).hexdigest()}]
+            with self.assertRaisesRegex(ValueError, 'independent alias migration'):
+                prepare_transition(packs, [candidate])
+            verified = verify_inherited_glb_recipes(root, packs, [candidate])
+            self.assertEqual(verified, {'older.asset'})
+            result = prepare_transition(packs, [candidate], validated_inherited_glb=verified)
+            self.assertEqual(result['packs']['main']['details']['assets'][0]['consolidated_variants'][0], alias)
+            path.write_bytes(glb(b'{"id":"kept"}', b'bbbb'))
+            with self.assertRaises(ValueError):
+                verify_inherited_glb_recipes(root, packs, [candidate])
 
 
 if __name__ == '__main__':

@@ -1,12 +1,86 @@
 import json
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 import vault_storage as storage
 from unity_shared_overlay import prepare,materialize,cleanup,expand_source_root,UnitySourceResolver,configured_resolver,changed_overlay_rows
 
 
 class UnityOverlayTests(unittest.TestCase):
+    def test_opted_in_shared_model_exports_original_bytes_and_rejects_corruption(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve(); vault = base/'vault'; work = base/'work'
+            (vault/'pack').mkdir(parents=True); work.mkdir()
+            path = vault/'pack/model.glb'; data = b'glTF-test-data' * 20000
+            path.write_bytes(data)
+            row = {'logical':'model.glb', 'vault_path':'pack/model.glb',
+                   'sha256':storage.sha(data), 'bytes':len(data), 'logical_shared_model':True}
+            doc = {'schema':'openrpg.unity-shared-overlay.v1', 'source_root':'pack',
+                   'files':[row], 'directories':[], 'shared_files':0, 'logical_bytes':len(data)}
+            manifest=work/'overlay.json';manifest.write_text(json.dumps(doc),encoding='utf8')
+            reader=UnitySourceResolver(vault,manifest,storage.sha(manifest.read_bytes()))
+            with reader.open_verified('model.glb') as f:self.assertEqual(f.read(),data)
+            writer=storage.Packer(vault)
+            try:
+                item=writer.prepare(path);writer.close_pack();writer.publish(item)
+            finally:writer.close()
+            with reader.open_verified('model.glb') as f:self.assertEqual(f.read(),data)
+            from candidate_shared_reader import CandidateSharedReader
+            candidate=CandidateSharedReader(vault,manifest,storage.sha(manifest.read_bytes()))
+            self.assertEqual(b''.join(candidate.iter_logical_model('model.glb',storage.sha(data))),data)
+            materialize(vault,manifest,work/'export',work)
+            self.assertEqual((work/'export/model.glb').read_bytes(),data)
+            descriptor=storage.read_descriptor(vault,path)
+            segment=descriptor['segments'][0];pack=vault/'.forge-storage/packs'/(segment['pack']+'.pack')
+            with pack.open('r+b') as f:
+                f.seek(segment['offset']);first=f.read(1);f.seek(segment['offset']);f.write(bytes([first[0]^1]))
+            with self.assertRaises((ValueError,zlib.error)):
+                with reader.open_verified('model.glb'):pass
+            row['sha256']=storage.sha(b'wrong');manifest.write_text(json.dumps(doc),encoding='utf8')
+            reader=UnitySourceResolver(vault,manifest,storage.sha(manifest.read_bytes()))
+            with self.assertRaisesRegex(ValueError,'descriptor differs'):
+                with reader.open_verified('model.glb'):pass
+
+    def test_expands_parent_with_shared_model_without_copying_envelope(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp).resolve();vault=base/'vault';work=base/'work'
+            child=vault/'pack/models';child.mkdir(parents=True);work.mkdir()
+            path=child/'model.glb';data=b'glTF-model' * 10000;path.write_bytes(data)
+            row={'logical':'model.glb','vault_path':'pack/models/model.glb',
+                 'sha256':storage.sha(data),'bytes':len(data),'logical_shared_model':True}
+            doc={'schema':'openrpg.unity-shared-overlay.v1','source_root':'pack/models',
+                 'files':[row],'directories':[],'shared_files':0,'logical_bytes':len(data)}
+            manifest=work/'overlay.json';manifest.write_text(json.dumps(doc),encoding='utf8')
+            writer=storage.Packer(vault)
+            try:
+                item=writer.prepare(path);writer.close_pack();writer.publish(item)
+            finally:writer.close()
+            expanded=expand_source_root(vault,manifest,'pack')
+            self.assertTrue(expanded['files'][0]['logical_shared_model'])
+            target=work/'expanded.json';target.write_text(json.dumps(expanded),encoding='utf8')
+            materialize(vault,target,work/'export',work)
+            self.assertEqual((work/'export/models/model.glb').read_bytes(),data)
+
+    def test_parent_overlay_can_resolve_a_scoped_child_without_leaking_siblings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            vault=Path(temp).resolve()/'vault';child=vault/'pack/Art/Prefabs';child.mkdir(parents=True)
+            (vault/'pack/Art/Textures').mkdir();(vault/'shared').mkdir();(vault/'metadata/overlays').mkdir(parents=True)
+            (vault/'shared/a.prefab').write_bytes(b'prefab');(vault/'shared/b.png').write_bytes(b'pixels')
+            doc={'schema':'openrpg.unity-shared-overlay.v1','source_root':'pack/Art','files':[
+                {'logical':'Prefabs/a.prefab','vault_path':'shared/a.prefab','sha256':storage.sha(b'prefab'),'bytes':6},
+                {'logical':'Textures/b.png','vault_path':'shared/b.png','sha256':storage.sha(b'pixels'),'bytes':6}]}
+            manifest=vault/'metadata/overlays/one.json';manifest.write_text(json.dumps(doc),encoding='utf8')
+            item={'source_root':'pack/Art','manifest':'metadata/overlays/one.json','sha256':storage.sha(manifest.read_bytes())}
+            (vault/'metadata/unity-shared-overlay-registry.v1.json').write_text(json.dumps({'schema':'openrpg.unity-shared-overlay-registry.v1','overlays':[item]}))
+            resolver=configured_resolver(vault,child)
+            self.assertEqual(resolver.source_root,child)
+            self.assertEqual(resolver.resolve('a.prefab'),vault/'shared/a.prefab')
+            self.assertEqual(resolver.resolve_absolute(child/'a.prefab'),vault/'shared/a.prefab')
+            with resolver.open_verified('a.prefab') as stream:self.assertEqual(stream.read(),b'prefab')
+            with self.assertRaises(ValueError):resolver.resolve('../Textures/b.png')
+            with self.assertRaises(ValueError):resolver.resolve('b.png')
+
     def test_changed_overlay_rows_requires_original_and_preserves_pins(self):
         a={'logical':'a.png','vault_path':'root/a.png','sha256':'x','bytes':1}
         b=dict(a,vault_path='shared/a.png')

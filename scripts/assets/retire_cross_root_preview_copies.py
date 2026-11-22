@@ -12,6 +12,7 @@ from exclusive_source_delete import ExclusiveSource
 from publish_model_preview_relinks import load_importer
 from publish_variant_transition import exclusive_storage_lock
 from stage_model_preview_relinks import asset_root
+from unity_shared_overlay import assert_no_shared_payload_references
 
 
 def normalize(value):
@@ -105,6 +106,7 @@ def run(vault,plan_path,redirect_stage,proof_path,binary,importer,importer_sha,j
         for pack,pin in redirect['packs'].items():
             if current['packs'][pack]['revision']!=pin['revision']:raise ValueError('catalog redirect no longer active')
         cards,catalogs=active_audit(vault,plan,rb,sb)
+        assert_no_shared_payload_references(vault, (Path(r['old']).relative_to(vault).as_posix() for r in plan['candidate_paths']))
         for catalog in plan['catalogs']:
             old=storage.confined(vault,Path(catalog['old']));new=storage.confined(vault,Path(catalog['new']))
             stack.enter_context(storage.locked_source(old,share_delete=False))
@@ -174,7 +176,10 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for n in ('vault','plan','redirect-stage','proof','binary','journal','output'):
         p.add_argument('--'+n,type=Path,required=True)
-    p.add_argument('--importer-sha256',required=True);p.add_argument('--remove',action='store_true')
+    p.add_argument('--importer-sha256',required=True)
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--remove',action='store_true')
+    mode.add_argument('--dry-run',action='store_true',help='Validate only; do not remove files')
     a=p.parse_args()
     if a.output.exists():p.error('output exists')
     result=run(a.vault,a.plan,a.redirect_stage,a.proof,a.binary,load_importer(a.importer_sha256),a.importer_sha256,a.journal,a.remove)

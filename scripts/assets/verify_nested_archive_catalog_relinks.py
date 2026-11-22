@@ -12,6 +12,8 @@ def verify(vault,audit,recovery,stage):
     if plan.get('schema')!='openrpg.nested-archive-relink-stage.v1' or plan.get('state')!='prepared_only':
         raise ValueError('invalid stage')
     expected=build(vault,audit,recovery)
+    if plan.get('work_archive') != expected.get('work_archive'):
+        raise ValueError('work archive scope differs')
     for field in ('registry_sha256','source_registry_sha256','audit_sha256','recovery_sha256','archive_rows','changed','changed_ids','archive_references'):
         if plan[field]!=expected[field]:raise ValueError('plan differs: '+field)
     staged={x['old'].casefold():x for x in plan['catalogs']}

@@ -31,15 +31,34 @@ def publish(vault, stage, plan_path, importer, apply=False):
                 index.get('source_registry_sha256') != storage.sha(source_raw) or
                 index.get('model_registry_sha256') != storage.sha(model_raw)):
             raise ValueError('candidate overlay inputs are stale or incomplete')
-        if plan.get('schema') != 'openrpg.candidate-dependency-sharing-plan.v1':
+        if plan.get('schema') not in ('openrpg.candidate-dependency-sharing-plan.v1',
+                                      'openrpg.delivery-dependency-sharing-plan.v1',
+                                      'openrpg.source-graph-preview-sharing-plan.v1'):
             raise ValueError('invalid candidate plan')
+        delivery = plan['schema'] == 'openrpg.delivery-dependency-sharing-plan.v1'
+        source_graph = plan['schema'] == 'openrpg.source-graph-preview-sharing-plan.v1'
         expected = {r['old'].casefold(): r for r in plan['rows']}
         if len(expected) != len(plan['rows']) or any(r['retained'].casefold() in expected for r in plan['rows']):
             raise ValueError('duplicate or cyclic candidate mappings')
+        if source_graph:
+            for row in plan['rows']:
+                old, keep = Path(row['old']), Path(row['retained'])
+                if (old.is_absolute() or keep.is_absolute() or '..' in old.parts or '..' in keep.parts
+                        or len(old.parts) != 5 or old.parts[:2] != ('normalized', 'hivemind')
+                        or 'source-graph' not in old.parts[2] or old.parts[3] != 'images'
+                        or len(keep.parts) != 5 or keep.parts[:2] != ('normalized', 'hivemind')
+                        or 'source-graph' not in keep.parts[2] or keep.parts[3] != 'images'
+                        or old.suffix.casefold() != '.png' or keep.suffix.casefold() != '.png'):
+                    raise ValueError('source graph preview outside scope')
         records, manifests, found, roots, cache = [], [], set(), set(), {}
         for entry in index['packages']:
             package = entry['package']
-            if not package.startswith('candidates/hivemind/') or len(Path(package).parts) != 3:
+            allowed_delivery = 'normalized/hivemind/authored-frame-batch56-v2'
+            valid_source = (source_graph and len(Path(package).parts) == 3
+                            and Path(package).parts[:2] == ('normalized', 'hivemind')
+                            and 'source-graph' in Path(package).parts[2])
+            if not valid_source and (package != allowed_delivery if delivery else
+                    not package.startswith('candidates/hivemind/') or len(Path(package).parts) != 3):
                 raise ValueError('candidate package outside scope')
             key = package.casefold().rstrip('/') + '/'
             if key in roots:

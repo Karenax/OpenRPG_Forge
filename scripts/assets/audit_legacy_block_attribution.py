@@ -38,6 +38,42 @@ def index_mask(key, active, historical, snapshots):
     return mask
 
 
+def attribute_candidate_views(vault, blocks, counts):
+    pointer = vault/'metadata/candidate-variant-views.v1.json'
+    if not pointer.exists():
+        return None
+    raw = storage.confined(vault, pointer).read_bytes()
+    doc = json.loads(raw)
+    if doc.get('schema') != 'openrpg.candidate-variant-views.v1' or not isinstance(doc.get('views'), list):
+        raise ValueError('invalid candidate view registry')
+    seen = set()
+    for entry in doc['views']:
+        pin = entry.get('sha256')
+        relative = entry.get('path')
+        if not storage.valid_hex(pin, 64) or relative != 'metadata/candidate-variant-views/'+pin+'.json' or pin in seen:
+            raise ValueError('invalid candidate view pointer')
+        seen.add(pin)
+        payload = storage.confined(vault, vault/relative).read_bytes()
+        if storage.sha(payload) != pin:
+            raise ValueError('candidate view SHA changed')
+        view = json.loads(payload)
+        if view.get('schema') != 'openrpg.candidate-single-version-view.v1' or view.get('recipe_validation', {}).get('state') != 'passed':
+            raise ValueError('invalid candidate view')
+        for item in view['entries']:
+            for alias in item['historical_aliases']:
+                recipe = alias.get('legacy_recipe', {})
+                descriptor = recipe.get('descriptor')
+                if recipe.get('schema') != 'openrpg.legacy-vault-descriptor.v1' or recipe.get('logical_sha256') != alias['metadata']['model_sha256']:
+                    raise ValueError('invalid candidate recipe')
+                if descriptor.get('sha256') != recipe['logical_sha256'] or descriptor.get('bytes') != recipe.get('logical_bytes'):
+                    raise ValueError('candidate descriptor differs')
+                add_descriptor(blocks, descriptor, HISTORICAL)
+                counts['candidate_historical_recipes'] += 1
+    if pointer.read_bytes() != raw:
+        raise ValueError('candidate view registry changed')
+    return raw
+
+
 def audit(vault, include_snapshots=False):
     vault=vault.resolve(strict=True)
     index=storage.confined(vault,vault/'metadata/asset-import-registry.v1.json')
@@ -65,6 +101,7 @@ def audit(vault, include_snapshots=False):
                     original=alias.get('original_detail') or {}
                     if original.get('model_path') and original.get('model_sha256')==d['sha256']:
                         historic.add(key(original['model_path'],d['sha256']))
+    candidate_before = attribute_candidate_views(vault, blocks, counts)
     if include_snapshots:
         snapshots=[p for entry in reg['packs'].values() for p in entry.get('history',[])]
         seen=set()
@@ -117,7 +154,9 @@ def audit(vault, include_snapshots=False):
                 counts['active_unindexed_descriptor_paths']+=1
         except FileNotFoundError:
             missing_active.append(str(path))
-    if index.read_bytes()!=before or (vault/'.forge-storage/WRITER.lock').exists():
+    candidate_pointer = vault/'metadata/candidate-variant-views.v1.json'
+    if (index.read_bytes()!=before or (vault/'.forge-storage/WRITER.lock').exists() or
+            (candidate_pointer.read_bytes() if candidate_pointer.exists() else None) != candidate_before):
         raise ValueError('registry changed or storage writer active')
     counts['active_unindexed_paths']=len(set(active)-seen_active)
     counts['active_missing_paths']=len(missing_active)

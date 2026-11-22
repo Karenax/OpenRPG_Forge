@@ -10,16 +10,25 @@ from publish_variant_transition import ensure_vault_directory, exclusive_storage
 from verify_model_preview_stage import verify
 from verify_model_catalog_redirects import verify as verify_redirects
 from verify_cross_root_preview_stage import verify as verify_cross_root
+from verify_nested_preview_stage import verify as verify_nested_preview
+from verify_preserved_preview_stage import verify as verify_preserved_preview
+from verify_primary_preserved_preview_stage import verify as verify_primary_preserved_preview
 
 
 def verify_transition(vault, stage):
     schema = json.loads((stage/'plan.json').read_bytes()).get('schema')
+    if schema == 'openrpg.primary-preserved-preview-stage.v1':
+        return verify_primary_preserved_preview(vault,stage)
+    if schema == 'openrpg.preserved-preview-stage.v1':
+        return verify_preserved_preview(vault,stage)
     if schema == 'openrpg.model-preview-relink-stage.v1':
         return verify(vault,stage)
     if schema == 'openrpg.model-catalog-redirect-stage.v1':
         return verify_redirects(vault,stage)
     if schema == 'openrpg.cross-root-preview-stage.v1':
         return verify_cross_root(vault,stage)
+    if schema in ('openrpg.nested-preview-stage.v1', 'openrpg.nested-preview-batch-stage.v1'):
+        return verify_nested_preview(vault,stage)
     raise ValueError('unsupported transition schema')
 
 

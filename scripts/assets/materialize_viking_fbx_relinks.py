@@ -26,7 +26,8 @@ def materialize(vault,candidates,audit,stage,rebuilt,importer):
             created.append(str(path))
         for record in plan['catalogs']:
             old=storage.confined(vault,Path(record['old']));new=Path(record['new'])
-            if new.parent!=old.parent or new.name!='openrpg-prefab-'+record['new_sha256']+'.json':
+            kind=plan.get('catalog_target_kind','prefab')
+            if kind not in ('prefab','preview') or new.parent!=old.parent or new.name!='openrpg-'+kind+'-'+record['new_sha256']+'.json':
                 raise ValueError('invalid derived catalog destination')
             write(new,(stage/record['stage_file']).read_bytes(),record['new_sha256'])
         for pack,pins in plan['packs'].items():

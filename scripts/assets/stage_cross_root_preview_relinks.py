@@ -20,6 +20,9 @@ def select(inventory):
         if not storage.valid_hex(pin,64):raise ValueError('invalid preview hash')
         rows=sorted(group['paths'],key=lambda x:x['path'].casefold())
         if len(rows)<2:continue
+        preferred=[row for row in rows if row.get('preferred') is True]
+        if len(preferred)>1:raise ValueError('ambiguous preferred preview')
+        if preferred:rows.remove(preferred[0]);rows.insert(0,preferred[0])
         kept=rows[0]['path']
         for row in rows[1:]:
             key=row['path'].casefold()
@@ -35,7 +38,7 @@ def select(inventory):
     return paths,ids
 
 
-def prepare(vault,inventory_path,stage):
+def prepare(vault,inventory_path,stage,retarget_existing=False):
     vault=vault.resolve(strict=True);inventory_raw=inventory_path.read_bytes();inventory=json.loads(inventory_raw)
     reg=storage.confined(vault,vault/'metadata/asset-import-registry.v1.json')
     support=storage.confined(vault,vault/'metadata/asset-source-support-registry.v1.json')
@@ -66,10 +69,16 @@ def prepare(vault,inventory_path,stage):
             if len(matches)!=1 or matches[0].get('sha256')!=detail.get('model_sha256'):
                 raise ValueError('catalog/model mismatch: '+ident)
             item=matches[0];row=wanted[ident]
-            old=asset_root(cat,detail,item)/Path(item['preview'])
+            if retarget_existing:
+                existing=item.get('preview_vault')
+                if not isinstance(existing,str) or Path(existing).is_absolute() or '..' in Path(existing).parts:
+                    raise ValueError('missing or unsafe shared preview')
+                old=storage.confined(vault,vault/Path(existing))
+            else:
+                old=asset_root(cat,detail,item)/Path(item['preview'])
             if str(old).casefold()!=row['old'].casefold() or item.get('preview_sha256')!=row['sha256']:
-                raise ValueError('preview identity changed')
-            if 'preview_vault' in item:raise ValueError('existing shared preview requires migration')
+                raise ValueError(f'preview identity changed: {ident}, actual={old}, expected={row["old"]}')
+            if not retarget_existing and 'preview_vault' in item:raise ValueError('existing shared preview requires migration')
             item['preview_vault']=Path(row['retained']).relative_to(vault).as_posix()
             found.add(ident)
     if found!=set(wanted):raise ValueError('preview identity missing')
@@ -118,15 +127,17 @@ def prepare(vault,inventory_path,stage):
           'inventory_sha256':storage.sha(inventory_raw),'candidate_paths':list(paths.values()),
           'preview_ids':sorted(wanted),'changed_ids':sorted(changed),'catalogs':catalog_rows,'packs':packs,
           'limitations':'Requires qualified shared preview reader; not published or removed.'}
+    if retarget_existing:plan['retarget_existing']=True
     (stage/'plan.json').write_bytes(encoded(plan));return plan
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for n in ('vault','inventory','stage'):p.add_argument('--'+n,type=Path,required=True)
+    p.add_argument('--retarget-existing',action='store_true',help='Retarget already shared preview paths')
     a=p.parse_args();root=Path(r'E:\OpenRPG_Forge\.build\asset-conversion').resolve(strict=True);stage=a.stage.resolve(strict=False)
     if not stage.is_relative_to(root) or stage.exists():p.error('stage must be new and inside asset conversion workspace')
-    result=prepare(a.vault,a.inventory,stage)
+    result=prepare(a.vault,a.inventory,stage,a.retarget_existing)
     print(json.dumps({'state':result['state'],'paths':len(result['candidate_paths']),
           'preview_models':len(result['preview_ids']),'redirected_models':len(result['changed_ids']),
           'catalogs':len(result['catalogs']),'packs':len(result['packs'])}))

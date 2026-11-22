@@ -16,6 +16,23 @@ class FakeImporter:
 
 
 class RetireTests(unittest.TestCase):
+    def test_provenance_only_exception_requires_exact_verified_copy(self):
+        vault=Path('F:/Vault');catalog=vault/'normalized/pack/catalog.json'
+        old='f:/work/hdrp/master.shadergraph';copy='f:/vault/normalized/pack/master.shadergraph';pin='a'*64
+        record={'original_source_path':old,'path':copy,'sha256':pin};exception={old:{'path':copy,'sha256':pin}}
+        self.assertTrue(contains_reference(record,catalog,vault,{old}))
+        self.assertFalse(contains_reference(record,catalog,vault,{old},exception))
+        self.assertTrue(contains_reference(dict(record,sha256='b'*64),catalog,vault,{old},exception))
+        self.assertTrue(contains_reference(dict(record,path='f:/vault/other.shadergraph'),catalog,vault,{old},exception))
+        self.assertTrue(contains_reference({'path':old},catalog,vault,{old},exception))
+        source={'original_path':old,'vault_path':'normalized/pack/master.shadergraph','sha256':pin}
+        self.assertFalse(contains_reference(source,catalog,vault,{old},exception))
+        self.assertTrue(contains_reference(dict(source,vault_path='normalized/pack/other.shadergraph'),catalog,vault,{old},exception))
+        self.assertTrue(contains_reference(dict(source,sha256='b'*64),catalog,vault,{old},exception))
+        diagnostic={'original_source_path':old,'source':copy,'source_sha256':pin}
+        self.assertFalse(contains_reference(diagnostic,catalog,vault,{old},exception))
+        self.assertTrue(contains_reference(dict(diagnostic,source_sha256='b'*64),catalog,vault,{old},exception))
+
     def test_refuses_meta_retirement_while_unity_companion_remains(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve(); vault=root/'vault'; meta=vault/'metadata'; meta.mkdir(parents=True)

@@ -43,6 +43,8 @@ def reconstruct(vault, recovery, destination, work_root):
         key = old.casefold()
         if key in seen:raise ValueError('duplicate destination')
         seen.add(key)
+        if os.name=='nt' and len(str(destination/old))>245:
+            raise ValueError('reconstruction path too long; choose a shorter work root')
         groups.setdefault((archive,row['archive_sha256']),[]).append(row)
     destination.mkdir()
     recovered = []
@@ -52,7 +54,7 @@ def reconstruct(vault, recovery, destination, work_root):
             key=(row['guid'],row['archive_member'])
             if key in wanted:raise ValueError('duplicate archive member request')
             wanted[key]=row
-        found={}; pathnames={}
+        found={}; pathnames={}; wanted_guids={key[0] for key in wanted}
         path = storage.confined(vault, vault/archive)
         with storage.locked_source(path,share_delete=False) as source:
             if hashlib.file_digest(source,'sha256').hexdigest()!=pin:
@@ -61,7 +63,7 @@ def reconstruct(vault, recovery, destination, work_root):
             with gzip.GzipFile(fileobj=source,mode='rb') as unc, tarfile.open(fileobj=unc,mode='r|') as tar:
                 for member in tar:
                     parts=member.name.replace('\\','/').split('/')
-                    if len(parts)!=2 or parts[0] not in {x[0] for x in wanted}:
+                    if len(parts)!=2 or parts[0] not in wanted_guids:
                         continue
                     key=(parts[0],parts[1])
                     if parts[1]=='pathname':

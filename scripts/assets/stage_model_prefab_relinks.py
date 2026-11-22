@@ -3,6 +3,7 @@ import argparse
 import copy
 import csv
 import json
+import os
 from pathlib import Path
 
 import vault_storage as storage
@@ -10,35 +11,87 @@ from prepare_variant_metadata_transition import encoded
 from stage_source_support_relinks import digest_file, norm
 
 
-def replace_prefabs(value, mappings, hits):
+def replace_prefabs(value, mappings, hits, document_path=None, vault=None):
     """Change only SHA-backed prefab path fields, leaving other metadata intact."""
     if isinstance(value, list):
         for item in value:
-            replace_prefabs(item, mappings, hits)
+            replace_prefabs(item, mappings, hits, document_path, vault)
     elif isinstance(value, dict):
         for key, item in list(value.items()):
             if not isinstance(item, str):
-                replace_prefabs(item, mappings, hits)
+                replace_prefabs(item, mappings, hits, document_path, vault)
                 continue
             if key == 'path' and 'guid' in value and 'sha256' in value:
                 hash_key = 'sha256'
             elif key in ('source_prefab_file', 'source_prefab_meta_file'):
                 hash_key = key.replace('_file', '_sha256')
+            elif key == 'source_prefab' and Path(item).is_absolute():
+                # Legacy Native American cards record an absolute prefab path
+                # without a per-field pin. Limit this transition to the two
+                # audited files; prepare() independently hashes both copies.
+                hash_key = None
+            elif (key == 'preview' and isinstance(value.get('preview_evidence'), dict)
+                  and value['preview_evidence'].get('kind') == 'schematic_source_status_not_asset_render'):
+                hash_key = 'preview_sha256'
             else:
                 continue
             relative = item.replace('\\', '/').casefold()
             if relative.startswith('f:/openrpg_assetvault/'):
                 relative = relative[len('f:/openrpg_assetvault/'):]
+            elif relative not in mappings and document_path is not None and vault is not None and not Path(item).is_absolute():
+                candidate = Path(os.path.abspath(document_path.parent / item))
+                try:
+                    relative = candidate.relative_to(vault).as_posix().casefold()
+                except ValueError:
+                    continue
             if ':' in relative or relative.startswith('/'):
                 continue
             relative = norm(relative)
             if relative not in mappings:
                 continue
             row = mappings[relative]
-            if value.get(hash_key) != row['sha256']:
+            if hash_key is None:
+                allowed = {
+                    'normalized/hivemind/native-american-village-urp-varnished3-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_plate_02.prefab',
+                    'normalized/hivemind/native-american-village-urp-woodplanks4-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_bowl_01.prefab',
+                    'normalized/hivemind/native-american-village-urp-fur10-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_animal_rug_a.prefab',
+                    'normalized/hivemind/native-american-village-urp-fur10-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_animal_rug_b.prefab',
+                    'normalized/hivemind/native-american-village-urp-two-material9-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_buchers_knife.prefab',
+                    'normalized/hivemind/native-american-village-urp-two-material9-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_knife_03.prefab',
+                    'normalized/hivemind/native-american-village-urp-lighter-knife3-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_knife.prefab',
+                    'normalized/hivemind/native-american-village-urp-rope13-log3-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_log_c.prefab',
+                    'normalized/hivemind/native-american-village-urp-two-material9-v1/sources/assets/hivemind/nativeamericanvillage/urp/art/prefabs/sm_bucket_01.prefab',
+                }
+                if relative not in allowed or not row['retained'].startswith('originals/unity-purchased/hivemind/source-support-remaining-v1/files/') or not storage.valid_hex(row['sha256'],64):
+                    raise ValueError('unsupported unpinned prefab path: '+item)
+            elif value.get(hash_key) != row['sha256']:
                 raise ValueError('prefab declared SHA mismatch: '+item)
-            value[key] = str(row['absolute']) if Path(item).is_absolute() else row['retained']
+            if key == 'preview' and not Path(item).is_absolute():
+                value[key] = row['retained']
+            else:
+                value[key] = str(row['absolute']) if Path(item).is_absolute() or document_path is not None else row['retained']
             hits[relative] = hits.get(relative, 0) + 1
+
+
+def replace_catalog_pointers(value, catalogs):
+    """Update matching catalog pointers, preserving any pinned original origin."""
+    if isinstance(value, list):
+        for child in value:
+            replace_catalog_pointers(child, catalogs)
+    elif isinstance(value, dict):
+        old_catalog = value.get('source_catalog')
+        if isinstance(old_catalog, str) and old_catalog.casefold() in catalogs:
+            record = catalogs[old_catalog.casefold()]
+            origin = value.get('source_catalog_prefab_origin')
+            if origin is None:
+                origin = {'path': record['old'], 'sha256': record['old_sha256']}
+                value['source_catalog_prefab_origin'] = origin
+            if (not isinstance(origin, dict) or set(origin) != {'path', 'sha256'}
+                    or not storage.valid_hex(origin['sha256'], 64)):
+                raise ValueError('invalid existing prefab origin')
+            value['source_catalog'] = record['new']
+        for child in value.values():
+            replace_catalog_pointers(child, catalogs)
 
 
 def prepare(vault, candidates, audit_file, stage):
@@ -82,7 +135,7 @@ def prepare(vault, candidates, audit_file, stage):
         before = old.read_bytes()
         data = json.loads(before)
         updated = copy.deepcopy(data)
-        replace_prefabs(updated, mappings, hits)
+        replace_prefabs(updated, mappings, hits, old, vault)
         after = encoded(updated)
         pin = storage.sha(after)
         catalogs[str(old).casefold()] = {'old':str(old), 'old_sha256':storage.sha(before),
@@ -99,13 +152,7 @@ def prepare(vault, candidates, audit_file, stage):
         for card in loaded['details']['assets']:
             old_card = copy.deepcopy(card)
             replace_prefabs(card, mappings, hits)
-            old_catalog = card.get('source_catalog', '')
-            if old_catalog.casefold() in catalogs:
-                record = catalogs[old_catalog.casefold()]
-                card['source_catalog'] = record['new']
-                if 'source_catalog_prefab_origin' in card:
-                    raise ValueError('existing prefab origin requires migration')
-                card['source_catalog_prefab_origin'] = {'path':record['old'], 'sha256':record['old_sha256']}
+            replace_catalog_pointers(card, catalogs)
             if card != old_card:
                 changed_ids.add(card['id'])
         if loaded['details'] != before_details:

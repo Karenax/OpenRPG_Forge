@@ -26,7 +26,7 @@ def strings(value):
             yield from strings(x)
 
 
-def contains_reference(document, document_path, vault, targets):
+def contains_reference(document, document_path, vault, targets, provenance_copies=None):
     """Match absolute, Vault-relative and document-relative filesystem paths."""
     qualified=targets | {(vault.as_posix()+'/'+x).casefold() for x in targets}
     suffixes={Path(x).suffix.casefold() for x in targets if Path(x).suffix}
@@ -36,7 +36,20 @@ def contains_reference(document, document_path, vault, targets):
             path=Path(catalog) if isinstance(catalog,str) else None
             if path is not None and path.is_absolute() and path.is_relative_to(vault):
                 context=path
-            for child in value.values():yield from contextual_strings(child,context)
+            for key, child in value.items():
+                if key in ('original_source_path','original_path') and isinstance(child,str) and provenance_copies:
+                    original=child.replace('\\','/').casefold().removeprefix('//?/')
+                    replacement=provenance_copies.get(original)
+                    physical=(value.get('path') or value.get('source')) if key=='original_source_path' else value.get('vault_path')
+                    pin=value.get('sha256') if value.get('path') is not None else value.get('source_sha256')
+                    if key=='original_path':pin=value.get('sha256')
+                    if key=='original_path' and isinstance(physical,str):
+                        physical=os.path.normpath(str(vault/physical))
+                    if (replacement and isinstance(physical,str)
+                            and physical.replace('\\','/').casefold().removeprefix('//?/')==replacement['path']
+                            and pin==replacement['sha256']):
+                        continue
+                yield from contextual_strings(child,context)
         elif isinstance(value,list):
             for child in value:yield from contextual_strings(child,context)
         elif isinstance(value,str):
@@ -70,8 +83,12 @@ def validate_scope(vault, plan, proof, binary):
         haunted = 'originals/hv427-v1/assets/hivemind/hauntedvillage/'
         dungeon_retained = 'normalized/hivemind/dungeon-variant-0a3b8a177b40ffbb-source-support-v1/source/assets/hivemind/mysticdungeon/urp/art/prefabs/'
         dungeon_quarantine = 'quarantine/hivemind-dungeon-builder-hdrp-crystal-exact12-blocked-v1/source/assets/hivemind/mysticdungeon/hdrp(default)/art/prefabs/'
+        hospital_preview = 'originals/unity-purchased/hivemind/source-support-v1/hospital-rem21-material-v1/previews/'
+        hospital_retained = 'normalized/hivemind/modular-abandoned-hospital-v1/previews/'
         permitted = ((a.startswith(hive) and (b.startswith(hive) or b.startswith(haunted)))
                      or ((a.startswith(hive) or a.startswith(dungeon_quarantine)) and b.startswith(dungeon_retained))
+                     or (a.startswith(hospital_preview) and b.startswith(hospital_retained)
+                         and a.endswith('.png') and b.endswith('.png') and Path(a).name == Path(b).name)
                      or (a.startswith('normalized/hivemind/') and b.startswith('normalized/hivemind/')
                          and a.endswith('.png') and b.endswith('.png')))
         if not permitted:
@@ -94,7 +111,7 @@ def validate_scope(vault, plan, proof, binary):
     return old
 
 
-def active_references(vault, targets):
+def active_references(vault, targets, provenance_copies=None):
     source = storage.confined(vault, vault/'metadata/asset-source-support-registry.v1.json')
     asset = storage.confined(vault, vault/'metadata/asset-import-registry.v1.json')
     sb, ab = source.read_bytes(), asset.read_bytes()
@@ -102,7 +119,7 @@ def active_references(vault, targets):
     raw = storage.confined(vault, vault/sp['path']).read_bytes()
     if storage.sha(raw) != sp['sha256']:
         raise ValueError('active source catalog changed')
-    if contains_reference(json.loads(raw),vault/sp['path'],vault,targets):
+    if contains_reference(json.loads(raw),vault/sp['path'],vault,targets,provenance_copies):
         raise ValueError('active source catalog references a candidate')
     catalogs = {}
     for pack, entry in sorted(ap['packs'].items()):
@@ -112,7 +129,7 @@ def active_references(vault, targets):
             if storage.sha(raw) != entry['files'][name]:
                 raise ValueError('active model catalog changed: '+pack)
             doc = json.loads(raw)
-            if contains_reference(doc,document_path,vault,targets):
+            if contains_reference(doc,document_path,vault,targets,provenance_copies):
                 raise ValueError('active model catalog references a candidate')
             if name == 'details.v1.json':
                 for reference in set(catalog_references(doc)):
@@ -120,7 +137,7 @@ def active_references(vault, targets):
                     if catalog not in catalogs:
                         content = catalog.read_bytes()
                         catalogs[catalog] = storage.sha(content)
-                        if contains_reference(json.loads(content),catalog,vault,targets):
+                        if contains_reference(json.loads(content),catalog,vault,targets,provenance_copies):
                             raise ValueError('active promotion catalog references a candidate')
     for catalog, pin in catalogs.items():
         if storage.sha(catalog.read_bytes()) != pin:
@@ -211,7 +228,9 @@ if __name__ == '__main__':
     for n in ('vault', 'plan', 'proof', 'binary', 'journal', 'output'):
         p.add_argument('--'+n, type=Path, required=True)
     p.add_argument('--importer-sha256', required=True)
-    p.add_argument('--remove', action='store_true')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--remove', action='store_true')
+    mode.add_argument('--dry-run', action='store_true', help='Validate only; do not remove files')
     a = p.parse_args()
     if a.output.exists(): p.error('output already exists')
     importer = importer_module(a.importer_sha256)

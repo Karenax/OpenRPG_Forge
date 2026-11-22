@@ -16,6 +16,11 @@ FIELDS = {'source_file': 'source_sha256', 'source_prefab_file': 'source_prefab_s
           'source_meta_file': 'source_meta_sha256', 'source_prefab_meta_file': 'source_prefab_meta_sha256',
           'preview': 'preview_sha256', 'source_archive': 'source_archive_sha256'}
 
+CYBER_OLD = 'originals/unity-purchased/hivemind/source-support-v1/cyberpunk-city-urp132-color-branch-unresolved-v1/evidence/quarantine/'
+CYBER_KEEP = 'quarantine/hivemind-cyberpunk-city-urp-3f4d9d82fe1271c7-exact132-color-branch-blocked-v1/'
+CYBER_EVIDENCE = {'source_geometry': 'source-geometry-measurements.v1.json',
+                  'strict_material_slot_gate': 'evidence/strict-material-slot-and-branch-gate.v2.json'}
+
 
 def norm(path):
     if not isinstance(path, str) or not path or '\\' in path:
@@ -66,6 +71,22 @@ def replace(catalog, mapping, include_aliases=False):
                     card['source_mesh_file'] = mapping[key]['retained']
                     counts[key] += 1
                     changed.add(ident)
+            evidence = card.get('evidence')
+            if isinstance(evidence, dict):
+                for field, suffix in CYBER_EVIDENCE.items():
+                    value = evidence.get(field)
+                    if value is None:
+                        continue
+                    key = norm(value)
+                    if key in mapping:
+                        item = mapping[key]
+                        if (key != norm(CYBER_OLD + suffix) or
+                                norm(item['retained']) != norm(CYBER_KEEP + suffix) or
+                                not storage.valid_hex(item['sha256'], 64)):
+                            raise ValueError('unsupported unpinned evidence relink: ' + ident)
+                        evidence[field] = item['retained']
+                        counts[key] += 1
+                        changed.add(ident)
             mesh_files = card.get('source_mesh_files')
             if mesh_files is not None:
                 if not isinstance(mesh_files, list):
@@ -76,7 +97,6 @@ def replace(catalog, mapping, include_aliases=False):
                         mesh_files[index] = mapping[key]['retained']
                         counts[key] += 1
                         changed.add(ident)
-            evidence = card.get('evidence')
             if isinstance(evidence, dict) and evidence.get('diagnostic_preview_reference') is not None:
                 key = norm(evidence['diagnostic_preview_reference'])
                 if key in mapping:

@@ -13,7 +13,7 @@ import vault_storage as storage
 from unity_shared_overlay import UnitySourceResolver, file_pin, inventory_tree
 
 
-def prepare(vault, plan_path, output, limit=None):
+def prepare(vault, plan_path, output, limit=None, normalized_textures=False, viking_source_images=False, native_source_assets=False, witch_review_images=False, viking_source_prefabs=False):
     vault = vault.resolve(strict=True)
     plan_raw = plan_path.read_bytes()
     plan = json.loads(plan_raw)
@@ -27,8 +27,32 @@ def prepare(vault, plan_path, output, limit=None):
     for row in plan['rows']:
         old = UnitySourceResolver._relative(row['old'])
         keep = UnitySourceResolver._relative(row['retained'])
-        if (len(old.parts) < 4 or old.parts[:2] != ('candidates', 'hivemind') or
-                len(keep.parts) < 4 or keep.parts[:2] != ('candidates', 'hivemind') or
+        if sum((normalized_textures, viking_source_images, native_source_assets, witch_review_images, viking_source_prefabs)) > 1:
+            raise ValueError('select only one normalized alias mode')
+        allowed = ('normalized', 'hivemind') if normalized_textures or viking_source_images or native_source_assets or witch_review_images else ('candidates', 'hivemind')
+        retained_ok = (len(keep.parts) >= 4 and keep.parts[:2] == allowed)
+        if viking_source_prefabs:
+            retained_ok = (len(keep.parts) == 7 and keep.parts[:5] ==
+                ('originals','unity-purchased','hivemind','source-support-remaining-v1','files') and
+                keep.suffix.casefold() == '.prefab')
+        if (len(old.parts) < 4 or old.parts[:2] != allowed or not retained_ok or
+                (viking_source_prefabs and (old.parts[:3] not in (
+                    ('candidates','hivemind','viking-hdrp-supplement44-assemblies-v1'),
+                    ('candidates','hivemind','viking-hdrp-remaining22-fragments-v1')) or
+                    old.parts[3] != 'sources' or old.suffix.casefold() != '.prefab')) or
+                (normalized_textures and ('textures' not in (x.casefold() for x in old.parts[3:]) or
+                 'textures' not in (x.casefold() for x in keep.parts[3:])
+                 or old.suffix.casefold() != '.png' or keep.suffix.casefold() != '.png')) or
+                (viking_source_images and (old.parts[:3] not in (('normalized', 'hivemind', 'viking-camera21-source-local-v1'), ('normalized', 'hivemind', 'modular-viking-village-raw-frame19-v1'), ('normalized', 'hivemind', 'modular-viking-village-native-next348-v1'), ('normalized', 'hivemind', 'viking-raw37-v1'), ('normalized','hivemind','modular-viking-village-source-fragment-smoke-v1.partial'), ('normalized','hivemind','modular-viking-village-source-fragment-smoke-v2')) or
+                 (old.parts[3:5] != ('sources', 'files') and not (old.parts[2] in ('viking-raw37-v1','modular-viking-village-source-fragment-smoke-v1.partial','modular-viking-village-source-fragment-smoke-v2') and len(old.parts)==5 and old.parts[3]=='sources')) or
+                 keep.parts[:3] not in (('normalized', 'hivemind', 'modular-viking-village-native-first64-v3'), ('normalized', 'hivemind', 'modular-viking-village-native-next348-v1')) or
+                 keep.parts[3:5] != ('sources', 'files') or
+                 old.suffix.casefold() != '.png' or keep.suffix.casefold() != '.png')) or
+                (native_source_assets and (old.parts[:5] != ('normalized','hivemind','native-american-source-local34-v1','sources','files') or
+                 keep.parts[:3] not in (('normalized','hivemind','native-american-village-urp-weapons4-v1'), ('normalized','hivemind','native-american-village-urp-rope13-log3-v1')) or
+                 keep.parts[3] != 'sources' or old.suffix.casefold() not in ('.png','.fbx') or old.suffix.casefold()!=keep.suffix.casefold())) or
+                (witch_review_images and (old.parts[:4] != ('normalized','hivemind','witch-house-urp-basic-remaining8-v1','review') or
+                 keep.parts[:4] != old.parts[:4] or old.suffix.casefold() != '.png' or keep.suffix.casefold() != '.png')) or
                 not storage.valid_hex(row['sha256'], 64) or type(row['bytes']) is not int or row['bytes'] <= 0):
             raise ValueError('invalid candidate alias')
         key = old.as_posix().casefold()
@@ -101,10 +125,15 @@ if __name__ == '__main__':
     p.add_argument('--plan', required=True, type=Path)
     p.add_argument('--output', required=True, type=Path)
     p.add_argument('--limit', type=int)
+    p.add_argument('--normalized-textures', action='store_true')
+    p.add_argument('--viking-source-images', action='store_true')
+    p.add_argument('--native-source-assets', action='store_true')
+    p.add_argument('--witch-review-images', action='store_true')
+    p.add_argument('--viking-source-prefabs', action='store_true')
     args = p.parse_args()
     work = Path('E:/OpenRPG_Forge/.build/asset-conversion').resolve(strict=True)
     if args.output.parent.resolve(strict=True) != work:
         p.error('output must be a direct child of the asset-conversion work root')
-    result = prepare(args.vault, args.plan, args.output, args.limit)
+    result = prepare(args.vault, args.plan, args.output, args.limit, args.normalized_textures, args.viking_source_images, args.native_source_assets, args.witch_review_images, args.viking_source_prefabs)
     print(json.dumps({'state': result['state'], 'packages': len(result['packages']),
                       'full_plan': result['full_plan']}))

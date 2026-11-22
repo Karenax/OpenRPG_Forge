@@ -1,14 +1,52 @@
-"""Prepare one selected URP source per effect, with HDRP provenance in its archive.
+"""Prepare one selected source per effect, with HDRP provenance in its archive.
 
 This is a stage only. It never publishes, deletes, or asserts effect equivalence.
 """
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 
 import vault_storage as storage
 from stage_source_support_relinks import digest_file, norm
+
+
+def unity_path(card):
+    value = card.get('source_asset_path')
+    if isinstance(value, str):
+        return value
+    value = card.get('source_file')
+    if not isinstance(value, str):
+        return None
+    value = value.replace('\\', '/')
+    index = value.casefold().find('/assets/hivemind/')
+    return value[index+1:] if index >= 0 else None
+
+
+def same_dungeon_effect_path(source, target):
+    """Identify the same named Mystic Dungeon FireVFX prefab across pipelines."""
+    left, right = unity_path(source), unity_path(target)
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    left, right = left.replace('\\', '/').casefold(), right.replace('\\', '/').casefold()
+    prefixes = [('assets/hivemind/mysticdungeon/hdrp(default)/firevfx/commons/vfx_prefabs/',
+                 'assets/hivemind/mysticdungeon/urp/firevfx/commons/vfx_prefabs (use this)/'),
+                ('assets/hivemind/mysticdungeon/hdrp(default)/firevfx/commons/props/',
+                 'assets/hivemind/mysticdungeon/urp/firevfx/commons/props/')]
+    matching_path = any(left.startswith(a) and right.startswith(b)
+                        and left[len(a):] == right[len(b):] for a,b in prefixes)
+    # This purchased pack stores the URP cabin in an extra Cabin directory.
+    matching_path |= (left == 'assets/hivemind/mysticdungeon/hdrp(default)/firevfx/commons/props/largescalefire/sm_cabin.prefab'
+                      and right == 'assets/hivemind/mysticdungeon/urp/firevfx/commons/props/largescalefire/cabin/sm_cabin.prefab')
+    return (source.get('pack_id') == 'hivemind.dungeon-builder'
+            and str(target.get('pack_id', '')).startswith('hivemind.dungeon-builder.variant-')
+            and matching_path and left.endswith('.prefab')
+            and (source.get('source_guid') is None
+                 or re.fullmatch(r'[0-9a-f]{32}', str(source.get('source_guid'))) is not None)
+            and re.fullmatch(r'[0-9a-f]{32}', str(target.get('source_guid', ''))) is not None
+            and storage.valid_hex(source.get('source_meta_sha256'), 64)
+            and storage.valid_hex(target.get('source_meta_sha256'), 64))
 
 
 def consolidate(catalog, pairs, archived, old_catalog_sha):
@@ -28,8 +66,10 @@ def consolidate(catalog, pairs, archived, old_catalog_sha):
         if any(source.get(k) != proof.get(k) for k in ('id','source_file','source_sha256',
                                                         'source_meta_file','source_meta_sha256','source_asset_path')):
             raise ValueError('archive proof differs from source card')
-        if (source.get('source_guid') != target.get('source_guid') or source.get('source_guid') not in (None, proof.get('guid'))
-                or source.get('source_meta_sha256') != target.get('source_meta_sha256')
+        same_identity = (source.get('source_guid') == target.get('source_guid')
+                         and source.get('source_meta_sha256') == target.get('source_meta_sha256'))
+        if ((not same_identity and not same_dungeon_effect_path(source, target))
+                or source.get('source_guid') not in (None, proof.get('guid'))
                 or source.get('source_archive_sha256') != proof.get('archive_sha256')
                 or source.get('source_archive') != proof.get('archive')):
             raise ValueError('source identity or archive differs')
@@ -37,10 +77,16 @@ def consolidate(catalog, pairs, archived, old_catalog_sha):
             raise ValueError('HDRP source is not in the direct archive')
         if not source.get('source_file', '').lower().endswith(('.vfx', '.prefab', '.unity')):
             raise ValueError('only checked Unity source assets are eligible')
-        if '/urp/' not in target.get('source_asset_path','').replace('\\','/').casefold():
+        selected_path = (unity_path(target) or '').replace('\\','/').casefold()
+        mountain_default = (source.get('pack_id') == 'hivemind.mountain-ancient-mountain'
+            and target.get('pack_id') == 'hivemind.mountain-ancient-mountain.variant-c6ace77e9bfd4c77'
+            and (unity_path(source) or '').replace('\\','/').casefold() == 'assets/hivemind/hdrp/themessengermountain/scene/overview.unity'
+            and selected_path == 'assets/hivemind/themessengermountain/scene/overview.unity'
+            and same_identity and source.get('source_guid') == '644bfb56556ade14786a7c9c8e7fe139')
+        if '/urp/' not in selected_path and not mountain_default:
             raise ValueError('retained source is not URP')
         # Keep the old identity and descriptive data, but its usable source is
-        # the selected URP source. The original complete record is recoverable
+        # the selected source. The original complete record is recoverable
         # from the immutable prior revision; its bytes are in the Unity archive.
         alias_detail = copy.deepcopy(source)
         for key in list(alias_detail):
@@ -54,7 +100,7 @@ def consolidate(catalog, pairs, archived, old_catalog_sha):
                     'archive':proof['archive'], 'archive_sha256':proof['archive_sha256'],
                     'unity_guid':proof['guid'], 'unity_asset_path':proof['source_asset_path'],
                     'source_sha256':proof['source_sha256'], 'meta_sha256':proof['source_meta_sha256']},
-                 'selected_source_pipeline':'URP'}
+                 'selected_source_pipeline':'unspecified' if mountain_default else 'URP'}
         if source.get('preview_sha256') != target.get('preview_sha256'):
             alias['preserve_distinct_preview'] = True
         target['consolidated_sources'] = [alias]

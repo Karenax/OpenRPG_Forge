@@ -26,7 +26,13 @@ def selected_rows(vault, document):
     root = storage.confined(vault, vault / document['source_root'])
     rows = []
     for item in document['files']:
-        old = storage.confined(vault, root / item['logical'])
+        # Published overlays may already map logical paths whose physical
+        # originals were retired. Validate their syntax without requiring them
+        # to exist; the selected files are confined and opened again below.
+        logical = UnitySourceResolver._relative(item['logical'])
+        old = root / logical
+        if old.exists():
+            old = storage.confined(vault, old)
         keep = storage.confined(vault, vault / item['vault_path'])
         if old == keep:
             continue
@@ -42,8 +48,19 @@ def selected_rows(vault, document):
     return rows
 
 
-def run(vault, manifests, importer, journal, apply, extend=False):
+def assert_prepared_overlays_do_not_reference_retired(overlays, retired_paths):
+    """Reject cross-references between overlays updated in the same batch."""
+    targets = {path.casefold() for path in retired_paths}
+    for overlay in overlays:
+        for item in overlay['files']:
+            if item['vault_path'].casefold() in targets:
+                raise ValueError('prepared overlay still references a retiring payload')
+
+
+def run(vault, manifests, importer, journal, apply, extend=False, published_plan=None):
     vault = vault.resolve(strict=True)
+    if published_plan is not None and (extend or len(manifests) != 1):
+        raise ValueError('published plan requires one existing candidate overlay')
     registry = storage.confined(vault, vault / 'metadata/unity-shared-overlay-registry.v1.json')
     source_registry = storage.confined(vault, vault / 'metadata/asset-source-support-registry.v1.json')
     model_registry = storage.confined(vault, vault / 'metadata/asset-import-registry.v1.json')
@@ -57,17 +74,39 @@ def run(vault, manifests, importer, journal, apply, extend=False):
         for path in manifests:
             raw = path.read_bytes()
             overlay = json.loads(raw)
-            if not extend and overlay.get('source_registry_sha256') != storage.sha(registry_source):
+            if not extend and published_plan is None and overlay.get('source_registry_sha256') != storage.sha(registry_source):
                 raise ValueError('source registry differs from overlay')
             root = overlay['source_root']
             matching = []
             for index, existing in enumerate(doc['overlays']):
                 a, b = root.casefold().rstrip('/') + '/', existing['source_root'].casefold().rstrip('/') + '/'
                 if a.startswith(b) or b.startswith(a):
-                    if not extend or a != b:
+                    if (not extend and published_plan is None) or a != b:
                         raise ValueError('overlay roots overlap')
                     matching.append(index)
-            if extend:
+            if published_plan is not None:
+                parts = Path(root).parts
+                package_root = len(parts) == 3
+                dependency_root = (len(parts) == 4 and parts[-1] == 'dependencies')
+                if not root.startswith('candidates/hivemind/') or not (package_root or dependency_root) or len(matching) != 1:
+                    raise ValueError('published removal restricted to registered candidate')
+                entry = doc['overlays'][matching[0]]
+                if storage.sha(raw) != entry['sha256'] or storage.confined(vault, vault / entry['manifest']).read_bytes() != raw:
+                    raise ValueError('published manifest differs')
+                plan = json.loads(published_plan.read_bytes())
+                if dependency_root and plan.get('owner_root') != root:
+                    raise ValueError('nested dependency overlay not pinned by plan')
+                proof = json.loads((published_plan.parent / 'reconstruction-proof.json').read_bytes())
+                rows = plan['rows']
+                records = plan['overlays']
+                if (plan.get('state') != 'prepared_only' or proof.get('state') != 'passed' or
+                    {x['package'] for x in records} != {x['package'] for x in proof['packages']} or
+                    any(x['old_locked'] != len(rows) or x['full_import'] is not False for x in proof['packages'])):
+                    raise ValueError('reconstruction proof missing')
+                expected = {x['old'].casefold(): x for x in selected_rows(vault, overlay)}
+                if not rows or any(expected.get(x['old'].casefold()) != x for x in rows):
+                    raise ValueError('published aliases differ from plan')
+            elif extend:
                 if len(matching) != 1:
                     raise ValueError('existing overlay not unique')
                 entry = doc['overlays'][matching[0]]
@@ -75,10 +114,12 @@ def run(vault, manifests, importer, journal, apply, extend=False):
                 if storage.sha(previous_raw) != entry['sha256']:
                     raise ValueError('existing overlay changed')
                 previous = json.loads(previous_raw)
-                if (overlay['directories'] != previous['directories'] or
-                        overlay['logical_bytes'] != previous['logical_bytes'] or
-                        overlay['source_registry_sha256'] != previous['source_registry_sha256'] or
-                        overlay['comparison_sha256'] != previous['comparison_sha256']):
+                required = ('directories', 'logical_bytes')
+                optional = ('source_registry_sha256', 'comparison_sha256')
+                if (any(key not in overlay or key not in previous or overlay[key] != previous[key]
+                        for key in required) or
+                        any((key in overlay) != (key in previous) or overlay.get(key) != previous.get(key)
+                            for key in optional)):
                     raise ValueError('overlay reconstruction contract changed')
                 count = overlay['shared_files'] - previous['shared_files']
                 if count <= 0:
@@ -91,13 +132,15 @@ def run(vault, manifests, importer, journal, apply, extend=False):
                 rows = selected_rows(vault, overlay)
             if not rows:
                 raise ValueError('empty overlay')
-            candidates.append((path, raw, overlay, rows, matching[0] if extend else None))
+            candidates.append((path, raw, overlay, rows, matching[0] if extend or published_plan is not None else None))
         all_rows = [row for _, _, _, rows, _ in candidates for row in rows]
         if len({r['old'].casefold() for r in all_rows}) != len(all_rows):
             raise ValueError('duplicate original path')
         old_paths = {r['old'].casefold() for r in all_rows}
         if any(r['retained'].casefold() in old_paths for r in all_rows):
             raise ValueError('retained copy is also scheduled for deletion')
+        assert_prepared_overlays_do_not_reference_retired(
+            [overlay for _, _, overlay, _, _ in candidates], old_paths)
         replacing = {index for _, _, _, _, index in candidates if index is not None}
         for index, entry in enumerate(doc['overlays']):
             if index in replacing:
@@ -188,8 +231,11 @@ if __name__ == '__main__':
     parser.add_argument('--manifest', type=Path, action='append', required=True)
     parser.add_argument('--journal', type=Path, required=True)
     parser.add_argument('--importer-sha256', required=True)
-    parser.add_argument('--apply', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true')
+    mode.add_argument('--dry-run', action='store_true', help='Validate only; do not publish or remove files')
     parser.add_argument('--extend', action='store_true')
+    parser.add_argument('--published-plan', type=Path)
     args = parser.parse_args()
     print(json.dumps(run(args.vault, args.manifest, importer_module(args.importer_sha256),
-                         args.journal, args.apply, args.extend), ensure_ascii=False))
+                         args.journal, args.apply, args.extend, args.published_plan), ensure_ascii=False))

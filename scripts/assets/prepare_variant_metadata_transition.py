@@ -40,7 +40,7 @@ def _index(packs):
     return found
 
 
-def prepare_transition(packs, candidates, recipes=None):
+def prepare_transition(packs, candidates, recipes=None, validated_inherited_glb=None):
     proposed = copy.deepcopy(packs)
     index = _index(proposed)
     kept_ids = {item['retained_id'] for item in candidates}
@@ -78,7 +78,9 @@ def prepare_transition(packs, candidates, recipes=None):
                 recipe = alias.get('legacy_recipe') or {}
                 if (not isinstance(ident, str) or ident in inherited_ids or ident in existing_ids
                         or ident in index or ident == retire
-                        or recipe.get('schema') != 'openrpg.legacy-vault-descriptor.v1'
+                        or (recipe.get('schema') != 'openrpg.legacy-vault-descriptor.v1'
+                            and not (recipe.get('schema') == 'openrpg.legacy-glb-recipe.v1'
+                                     and ident in (validated_inherited_glb or set())))
                         or recipe.get('logical_sha256') != alias.get('retired_model_sha256')
                         or pin != {'retired_id': ident, 'metadata_sha256': hashlib.sha256(encoded(alias)).hexdigest()}):
                     raise ValueError('independent alias migration differs from pinned metadata')
@@ -149,6 +151,25 @@ def encoded(value):
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
 
 
+def verify_inherited_glb_recipes(vault, packs, candidates):
+    """Verify inherited prefix recipes against the newly retained model."""
+    index = _index(packs)
+    checked = set()
+    physical_vault = vault.resolve(strict=True)
+    for item in candidates:
+        old = index[item['retired_id']][1]
+        aliases = old.get('consolidated_variants', [])
+        pending = [a for a in aliases if (a.get('legacy_recipe') or {}).get('schema') == 'openrpg.legacy-glb-recipe.v1']
+        if not pending:
+            continue
+        path = vault_storage.confined(physical_vault, Path(item['retained_path']))
+        raw = vault_storage.read_bytes(physical_vault, path, MAX_CONSOLIDATION_MODEL_BYTES)
+        for alias in pending:
+            verify_recipe(raw, alias['legacy_recipe'], item['retained_sha256'], alias['retired_model_sha256'])
+            checked.add(alias['retired_id'])
+    return checked
+
+
 def write_stage(work_root, name, vault, plan, recipes=None):
     root = work_root.resolve(strict=True)
     allowed = Path(r'E:\OpenRPG_Forge\.build\asset-conversion').resolve(strict=True)
@@ -157,7 +178,8 @@ def write_stage(work_root, name, vault, plan, recipes=None):
     if not name or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-' for c in name):
         raise ValueError('invalid stage name')
     packs = load_packs(vault, plan)
-    proposed = prepare_transition(packs, plan['candidates'], recipes)
+    verified_inherited = verify_inherited_glb_recipes(vault, packs, plan['candidates']) if recipes is not None else set()
+    proposed = prepare_transition(packs, plan['candidates'], recipes, verified_inherited)
     if recipes is not None:
         physical_vault = vault.resolve(strict=True)
         for index, item in enumerate(plan['candidates'], 1):
@@ -199,13 +221,14 @@ def write_stage(work_root, name, vault, plan, recipes=None):
     return stage, manifest
 
 
-def verify_stage(stage, original_packs, plan, recipes=None):
+def verify_stage(stage, original_packs, plan, recipes=None, vault=None):
     manifest = json.loads((stage / 'transition.json').read_bytes())
     if manifest.get('state') != 'prepared_only' or manifest.get('registry_sha256') != plan['registry_sha256']:
         raise ValueError('wrong stage or registry pin')
     if bool(manifest.get('includes_legacy_recipes', False)) != (recipes is not None):
         raise ValueError('stage recipe mode mismatch')
-    expected = prepare_transition(original_packs, plan['candidates'], recipes)
+    verified_inherited = verify_inherited_glb_recipes(vault, original_packs, plan['candidates']) if vault is not None and recipes is not None else set()
+    expected = prepare_transition(original_packs, plan['candidates'], recipes, verified_inherited)
     if manifest.get('aliases_requiring_project_migration') != expected['aliases_requiring_project_migration']:
         raise ValueError('alias mapping changed')
     if set(manifest['packs']) != set(expected['changed_packs']):

@@ -37,8 +37,14 @@ def verify(vault,stage):
         for item in expected['assets']:
             if item['id'] not in candidates:continue
             pair=candidates[item['id']]
-            if item.get('preview_sha256')!=pair['sha256'] or 'preview_vault' in item:
+            if item.get('preview_sha256')!=pair['sha256']:
                 raise ValueError('preview metadata differs')
+            if plan.get('retarget_existing') is True:
+                existing=item.get('preview_vault')
+                if not isinstance(existing,str) or Path(existing).is_absolute() or '..' in Path(existing).parts or vault/Path(existing)!=Path(pair['old']):
+                    raise ValueError('existing preview reference differs')
+            elif 'preview_vault' in item:
+                raise ValueError('unexpected existing shared preview')
             item['preview_vault']=Path(pair['retained']).relative_to(vault).as_posix()
             seen_preview.add(item['id'])
         if expected!=json.loads(staged):raise ValueError('derived catalog changes additional data')

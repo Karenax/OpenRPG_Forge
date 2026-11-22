@@ -90,7 +90,7 @@ def check_receipt(receipt, vault, stage, plan):
 def prepare_entries(vault, stage, plan, recipes, importer):
     registry = importer.registry(vault)
     original = load_packs(vault, plan)
-    verify_stage(stage, original, plan, recipes)
+    verify_stage(stage, original, plan, recipes, vault=vault)
     manifest = json.loads((stage / 'transition.json').read_bytes())
     if not manifest.get('includes_legacy_recipes'):
         raise ValueError('legacy recipes are required')

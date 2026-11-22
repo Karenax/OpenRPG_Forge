@@ -13,7 +13,31 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import tempfile
 import vault_storage as storage
+
+
+def assert_no_shared_payload_references(vault, targets):
+    """Refuse retirement while any registered overlay still uses a target."""
+    vault = vault.resolve(strict=True)
+    targets = {Path(value).as_posix().casefold() for value in targets}
+    registry = vault/'metadata/unity-shared-overlay-registry.v1.json'
+    if not registry.exists():
+        return
+    registry = storage.confined(vault, registry)
+    before = registry.read_bytes(); document = json.loads(before)
+    if document.get('schema') != 'openrpg.unity-shared-overlay-registry.v1' or not isinstance(document.get('overlays'), list):
+        raise ValueError('invalid Unity overlay registry')
+    for entry in document['overlays']:
+        manifest = storage.confined(vault, vault/entry['manifest'])
+        raw = manifest.read_bytes()
+        if storage.sha(raw) != entry['sha256']:
+            raise ValueError('registered overlay changed')
+        for item in json.loads(raw)['files']:
+            if item['vault_path'].casefold() in targets:
+                raise ValueError('registered overlay references a retiring preview: '+item['vault_path'])
+    if registry.read_bytes() != before:
+        raise ValueError('Unity overlay registry changed')
 
 
 def inventory_tree(root):
@@ -61,6 +85,8 @@ class UnitySourceResolver:
             raise ValueError('invalid overlay manifest')
         self.source_root = storage.confined(self.vault, self.vault / doc['source_root'])
         self.entries = {}
+        self.model_aliases = {}
+        self.logical_shared_models = set()
         for row in doc['files']:
             relative = self._relative(row['logical'])
             key = relative.as_posix().casefold()
@@ -68,6 +94,24 @@ class UnitySourceResolver:
                 raise ValueError('invalid or duplicate overlay entry')
             physical = self._relative(row['vault_path'])
             self.entries[key] = (physical, row['sha256'], row['bytes'])
+            flag = row.get('logical_shared_model', False)
+            if type(flag) is not bool or (flag and (not key.endswith('.glb') or
+                    not 0 < row['bytes'] <= storage.MAX_MODEL)):
+                raise ValueError('invalid shared logical model flag')
+            if flag:
+                self.logical_shared_models.add(key)
+            alias = row.get('logical_model_alias')
+            if alias is not None:
+                if (not key.endswith('.glb') or not isinstance(alias, dict) or
+                        set(alias) != {'vault_path', 'descriptor_sha256', 'descriptor_bytes'} or
+                        not storage.valid_hex(alias['descriptor_sha256'], 64) or
+                        type(alias['descriptor_bytes']) is not int or
+                        not 0 < alias['descriptor_bytes'] <= storage.MAX_DESCRIPTOR + len(storage.MAGIC) or
+                        type(row['bytes']) is not int or
+                        not 0 < row['bytes'] <= storage.MAX_MODEL):
+                    raise ValueError('invalid logical model alias')
+                self.model_aliases[key] = (self._relative(alias['vault_path']),
+                                           alias['descriptor_sha256'], alias['descriptor_bytes'])
 
     @staticmethod
     def _relative(value):
@@ -116,6 +160,26 @@ class UnitySourceResolver:
         physical, pin, size = self.entries[key]
         path = storage.confined(self.vault, self.vault / physical)
         with storage.locked_source(path, share_delete=False) as stream:
+            if key in self.logical_shared_models and stream.read(len(storage.MAGIC)) == storage.MAGIC:
+                descriptor = storage.read_descriptor(self.vault, path)
+                if descriptor is None or (descriptor['sha256'], descriptor['bytes']) != (pin, size):
+                    raise ValueError('overlay logical model descriptor differs: ' + logical)
+                digest = hashlib.sha256(); total = 0
+                with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024,
+                                                  dir=os.environ.get('OPENRPG_IMPORT_WORK') or None) as logical_stream:
+                    for block in storage.chunks(self.vault, path):
+                        total += len(block)
+                        if total > size:
+                            raise ValueError('overlay logical model exceeds expected size')
+                        digest.update(block); logical_stream.write(block)
+                    if (digest.hexdigest(), total) != (pin, size):
+                        raise ValueError('overlay logical model content differs: ' + logical)
+                    logical_stream.seek(0)
+                    yield logical_stream
+                    if self.manifest_path.read_bytes() != self.manifest_raw:
+                        raise ValueError('overlay manifest changed during read')
+                return
+            stream.seek(0)
             if os.fstat(stream.fileno()).st_size != size or hashlib.file_digest(stream, 'sha256').hexdigest() != pin:
                 raise ValueError('overlay payload changed: ' + logical)
             stream.seek(0)
@@ -133,16 +197,24 @@ def configured_resolver(vault, package_source):
     registry=storage.confined(vault,registry);raw=registry.read_bytes();doc=json.loads(raw)
     if doc.get('schema')!='openrpg.unity-shared-overlay-registry.v1' or not isinstance(doc.get('overlays'),list):
         raise ValueError('invalid Unity overlay registry')
-    matches=[]
+    matches=[]; ancestors=[]
     for item in doc['overlays']:
         root=UnitySourceResolver._relative(item['source_root'])
         absolute=storage.confined(vault,vault/root)
         if absolute.is_relative_to(package_source):matches.append((absolute,item))
+        elif package_source.is_relative_to(absolute):ancestors.append((absolute,item))
+    if not matches:matches=ancestors
     if not matches:return None
     if len(matches)!=1:raise ValueError('ambiguous Unity overlays for package')
     root,item=matches[0];relative=UnitySourceResolver._relative(item['manifest'])
     resolver=UnitySourceResolver(vault,storage.confined(vault,vault/relative),item['sha256'])
     if resolver.source_root!=root or registry.read_bytes()!=raw:raise ValueError('Unity overlay registry changed')
+    if package_source != root and package_source.is_relative_to(root):
+        prefix=package_source.relative_to(root).as_posix().casefold()+'/'
+        resolver.entries={key[len(prefix):]:value for key,value in resolver.entries.items() if key.startswith(prefix)}
+        resolver.model_aliases={key[len(prefix):]:value for key,value in resolver.model_aliases.items() if key.startswith(prefix)}
+        resolver.logical_shared_models={key[len(prefix):] for key in resolver.logical_shared_models if key.startswith(prefix)}
+        resolver.source_root=package_source
     return resolver
 
 
@@ -217,16 +289,43 @@ def expand_source_root(vault, manifest_path, source_root_rel):
     if overlay_root==root or not overlay_root.is_relative_to(root):raise ValueError('overlay root must be below source root')
     prefix=overlay_root.relative_to(root)
     files,dirs=inventory_tree(root);mapped={};out=[]
+    resolver=UnitySourceResolver(vault,manifest_path,storage.sha(raw))
     for row in overlay['files']:
         logical=Path(row['logical'])
         if logical.is_absolute() or '..' in logical.parts or not logical.parts:raise ValueError('invalid overlay path')
         rel=(prefix/logical).as_posix();key=rel.casefold()
         if key in mapped or not storage.valid_hex(row['sha256'],64):raise ValueError('invalid overlay entry')
-        shared=storage.confined(vault,vault/row['vault_path'])
-        if file_pin(shared)!=(row['sha256'],row['bytes']):raise ValueError('overlay source changed: '+rel)
-        if key in files and file_pin(storage.confined(vault,files[key][1]))!=(row['sha256'],row['bytes']):
-            raise ValueError('existing logical source changed: '+rel)
+        shared_path = vault / row['vault_path']
+        if row.get('logical_shared_model') is True:
+            with resolver.open_verified(row['logical']) as stream:
+                digest=hashlib.sha256();size=0
+                while block:=stream.read(4*1024*1024):
+                    digest.update(block);size+=len(block)
+            if (digest.hexdigest(),size)!=(row['sha256'],row['bytes']):
+                raise ValueError('overlay source changed: '+rel)
+        elif not shared_path.exists() and row.get('logical_model_alias') is not None:
+            # A removed raw GLB can be reconstructed from its pinned shared
+            # descriptor; validate its logical bytes before expanding the view.
+            from candidate_shared_reader import CandidateSharedReader
+            reader = CandidateSharedReader(vault, manifest_path, storage.sha(raw))
+            digest = hashlib.sha256(); size = 0
+            for block in reader.iter_logical_model(row['logical'], row['sha256']):
+                digest.update(block); size += len(block)
+            if (digest.hexdigest(), size) != (row['sha256'], row['bytes']):
+                raise ValueError('overlay source changed: '+rel)
+        else:
+            shared=storage.confined(vault,shared_path)
+            if file_pin(shared)!=(row['sha256'],row['bytes']):raise ValueError('overlay source changed: '+rel)
+        if key in files:
+            existing=storage.confined(vault,files[key][1])
+            if not (row.get('logical_shared_model') is True and existing==shared_path):
+                if file_pin(existing)!=(row['sha256'],row['bytes']):
+                    raise ValueError('existing logical source changed: '+rel)
         mapped[key]={'logical':rel,'vault_path':row['vault_path'],'sha256':row['sha256'],'bytes':row['bytes']}
+        if row.get('logical_shared_model') is True:
+            mapped[key]['logical_shared_model']=True
+        if row.get('logical_model_alias') is not None:
+            mapped[key]['logical_model_alias'] = row['logical_model_alias']
     for key,(rel,path) in files.items():
         if key in mapped:continue
         pin,size=file_pin(storage.confined(vault,path))
@@ -262,10 +361,20 @@ def materialize(vault,manifest_path,destination,work_root):
     destination.mkdir()
     for rel in doc['directories']:(destination/rel).mkdir(parents=True,exist_ok=True)
     count=0;total=0
+    resolver=UnitySourceResolver(vault,manifest_path,storage.sha(raw))
     for row in doc['files']:
-        source=storage.confined(vault,vault/row['vault_path']);target=destination/row['logical']
+        source=vault/row['vault_path'];target=destination/row['logical']
         target.parent.mkdir(parents=True,exist_ok=True);pin=hashlib.sha256();size=0
-        with storage.locked_source(source,share_delete=False) as src,target.open('xb') as dst:
+        if source.exists() and row.get('logical_shared_model') is True:
+            source_context=resolver.open_verified(row['logical'])
+        elif source.exists():
+            source_context=storage.locked_source(storage.confined(vault,source),share_delete=False)
+        else:
+            # Candidate reader only permits a SHA-pinned published recipe and
+            # reproduces the exact physical envelope declared by this overlay.
+            from candidate_shared_reader import CandidateSharedReader
+            source_context=CandidateSharedReader(vault,manifest_path,storage.sha(raw)).open(row['logical'])
+        with source_context as src,target.open('xb') as dst:
             while block:=src.read(4*1024*1024):
                 pin.update(block);size+=len(block);dst.write(block)
             dst.flush();os.fsync(dst.fileno())

@@ -45,6 +45,45 @@ class CandidateOverlayPublicationTests(unittest.TestCase):
         return vault, plan, stage, row
 
     @patch('publish_candidate_shared_overlays.exclusive_storage_lock', return_value=contextlib.nullcontext())
+    def test_source_graph_png_alias_and_scope(self, _lock):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            vault, plan, stage, _ = self.fixture(root)
+            package = 'normalized/hivemind/test-source-graph-v1'
+            images = vault / package / 'images'
+            images.mkdir(parents=True)
+            retained_package = 'normalized/hivemind/other-source-graph-v1'
+            retained_images = vault / retained_package / 'images'
+            retained_images.mkdir(parents=True)
+            (images / '01.png').write_bytes(b'content')
+            (retained_images / '00.png').write_bytes(b'content')
+            row = {'old': package + '/images/01.png', 'retained': retained_package + '/images/00.png',
+                   'sha256': storage.sha(b'content'), 'bytes': 7}
+            plan.write_text(json.dumps({'schema': 'openrpg.source-graph-preview-sharing-plan.v1', 'rows': [row]}))
+            source = (vault / 'metadata/asset-source-support-registry.v1.json').read_bytes()
+            model = (vault / 'metadata/asset-import-registry.v1.json').read_bytes()
+            manifest = {'schema': 'openrpg.unity-shared-overlay.v1', 'source_root': package,
+                        'comparison_sha256': storage.sha(plan.read_bytes()),
+                        'source_registry_sha256': storage.sha(source), 'model_registry_sha256': storage.sha(model),
+                        'directories': ['images'], 'shared_files': 1, 'files': [
+                            {'logical': 'images/01.png', 'vault_path': row['retained'], 'sha256': row['sha256'], 'bytes': 7}]}
+            raw = json.dumps(manifest).encode()
+            (stage / 'graph.json').write_bytes(raw)
+            index = {'state': 'prepared_only', 'full_plan': True, 'plan_sha256': storage.sha(plan.read_bytes()),
+                     'source_registry_sha256': storage.sha(source), 'model_registry_sha256': storage.sha(model),
+                     'packages': [{'package': package, 'manifest': 'graph.json', 'sha256': storage.sha(raw), 'shared_files': 1}]}
+            (stage / 'index.json').write_text(json.dumps(index))
+            self.assertEqual(publish(vault, stage, plan, FakeImporter(), True)['state'], 'published')
+            with CandidateSharedReader.from_package(vault, vault / package).open('images/01.png') as stream:
+                self.assertEqual(stream.read(), b'content')
+            bad = dict(row, old=package+'/images/not-a-png.json')
+            plan.write_text(json.dumps({'schema': 'openrpg.source-graph-preview-sharing-plan.v1', 'rows': [bad]}))
+            index['plan_sha256'] = storage.sha(plan.read_bytes())
+            (stage / 'index.json').write_text(json.dumps(index))
+            with self.assertRaisesRegex(ValueError, 'outside scope'):
+                publish(vault, stage, plan, FakeImporter())
+
+    @patch('publish_candidate_shared_overlays.exclusive_storage_lock', return_value=contextlib.nullcontext())
     def test_publishes_resolver_without_deleting_original(self, _lock):
         with tempfile.TemporaryDirectory() as temp:
             vault, plan, stage, row = self.fixture(Path(temp).resolve())
