@@ -1,6 +1,6 @@
 //! Source-declared local collision geometry. Preparing a shape does not admit
 //! simulation materials, layer filtering, contact policy or scene activation.
-use bevy::prelude::{Mat4, Quat, Vec3};
+use bevy::prelude::{Mat3, Mat4, Quat, Vec3, Vec4};
 use bevy_rapier3d::geometry::RayIntersection;
 use bevy_rapier3d::prelude::Collider;
 use serde_json::Value;
@@ -12,6 +12,7 @@ pub struct PreparedBox {
     pub guid: String,
     pub file_id: String,
     pub center: Vec3,
+    pub rotation: Quat,
     pub half_extents: Vec3,
     pub enabled: bool,
     pub is_trigger: bool,
@@ -30,7 +31,7 @@ impl PreparedBox {
         }
         Ok(if self.enabled {
             self.collider
-                .project_point(self.center, Quat::IDENTITY, point, true)
+                .project_point(self.center, self.rotation, point, true)
                 .point
         } else {
             point
@@ -58,7 +59,7 @@ impl PreparedBox {
         Ok(if self.enabled {
             self.collider.cast_ray_and_get_normal(
                 self.center,
-                Quat::IDENTITY,
+                self.rotation,
                 origin,
                 // Float32 finite components can overflow or underflow when
                 // squared in Float32. Float64 covers their complete range.
@@ -91,7 +92,7 @@ pub(crate) fn identity(value: &Value) -> Result<(String, String), String> {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::float_cmp,
-    reason = "Require exact finite source float32 observations."
+    reason = "Source decimals are stored as Unity float32; non-finite values are refused."
 )]
 fn vector(value: &Value) -> Result<Vec3, String> {
     if value["property_type"] != "Vector3" {
@@ -109,8 +110,8 @@ fn vector(value: &Value) -> Result<Vec3, String> {
             .as_f64()
             .ok_or("Source collider coordinate is not numeric")?;
         *out = source as f32;
-        if !out.is_finite() || f64::from(*out) != source {
-            return Err("Collider coordinate is not exact finite float32".into());
+        if !out.is_finite() {
+            return Err("Collider coordinate is not a finite float32".into());
         }
     }
     Ok(Vec3::from_array(result))
@@ -169,11 +170,13 @@ fn signed_axes(target_from_source: Mat4) -> Result<[bevy::prelude::Vec4; 3], Str
 fn prepare_boxes(
     document: &Value,
     target_from_source: Mat4,
-    axes: [bevy::prelude::Vec4; 3],
+    axes: [Vec4; 3],
 ) -> Result<Vec<PreparedBox>, String> {
     let nodes = document["nodes"]
         .as_array()
         .ok_or("Source collider scene nodes absent")?;
+    let poses = node_poses(nodes)?;
+    let basis = basis_rotation(&axes);
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
     for (node, value) in nodes.iter().enumerate() {
@@ -221,17 +224,26 @@ fn prepare_boxes(
             {
                 return Err("Source collider owner differs from its node".into());
             }
-            let center = target_from_source.transform_point3(vector(property("m_Center")?)?);
+            let local_center = target_from_source.transform_point3(vector(property("m_Center")?)?);
             let size = vector(property("m_Size")?)?;
             if size.min_element() <= 0. {
                 return Err("Source box dimensions must be positive".into());
             }
+            let pose = poses[node];
+            let center = pose.translation + pose.rotation * (pose.scale * local_center);
             let half = size * 0.5;
-            let half_extents = axes[0].truncate().abs() * half.x
-                + axes[1].truncate().abs() * half.y
-                + axes[2].truncate().abs() * half.z;
-            if !half_extents.is_finite() || half_extents.min_element() <= 0. {
-                return Err("Source box half extents invalid".into());
+            let scaled_half = half * pose.scale.abs();
+            let half_extents = axes[0].truncate().abs() * scaled_half.x
+                + axes[1].truncate().abs() * scaled_half.y
+                + axes[2].truncate().abs() * scaled_half.z;
+            let rotation = (pose.rotation * basis).normalize();
+            if !center.is_finite()
+                || !half_extents.is_finite()
+                || half_extents.min_element() <= 0.
+                || !rotation.is_finite()
+                || rotation.length_squared() <= f32::EPSILON
+            {
+                return Err("Source box transform or extents invalid".into());
             }
             let active = source["active_source_parent_chain"]
                 .as_bool()
@@ -241,6 +253,7 @@ fn prepare_boxes(
                 guid,
                 file_id,
                 center,
+                rotation,
                 half_extents,
                 enabled: boolean(property("m_Enabled")?)? && active,
                 is_trigger: boolean(property("m_IsTrigger")?)?,
@@ -250,4 +263,228 @@ fn prepare_boxes(
         }
     }
     Ok(result)
+}
+
+/// A source box is symmetric under an axis-sign flip, so an improper signed
+/// basis is reduced to the nearest proper rotation without changing the shape.
+fn basis_rotation(axes: &[Vec4; 3]) -> Quat {
+    let mut x = axes[0].truncate();
+    let y = axes[1].truncate();
+    let z = axes[2].truncate();
+    if x.dot(y.cross(z)) < 0.0 {
+        x = -x;
+    }
+    Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize()
+}
+
+#[derive(Clone, Copy)]
+struct NodePose {
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+}
+
+fn number_array<const N: usize>(value: &Value, field: &str) -> Result<[f32; N], String> {
+    let entries = value[field]
+        .as_array()
+        .ok_or_else(|| format!("GLB node {field} absent"))?;
+    if entries.len() != N {
+        return Err(format!("GLB node {field} width differs"));
+    }
+    let mut result = [0.0; N];
+    for (out, entry) in result.iter_mut().zip(entries) {
+        let source = entry
+            .as_f64()
+            .ok_or_else(|| format!("GLB node {field} value is not numeric"))?;
+        *out = source as f32;
+        if !out.is_finite() {
+            return Err(format!("GLB node {field} is not finite"));
+        }
+    }
+    Ok(result)
+}
+
+fn node_local_pose(node: &Value) -> Result<NodePose, String> {
+    if node.get("matrix").is_some() {
+        let values = number_array::<16>(node, "matrix")?;
+        let matrix = Mat4::from_cols_array(&values);
+        if !matrix.is_finite() {
+            return Err("GLB node matrix is not finite".into());
+        }
+        let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+        let rotation = rotation.normalize();
+        if !translation.is_finite()
+            || !scale.is_finite()
+            || scale.min_element() == 0.0
+            || rotation.length_squared() <= f32::EPSILON
+        {
+            return Err("GLB node matrix is not a finite rigid transform".into());
+        }
+        return Ok(NodePose {
+            translation,
+            rotation,
+            scale,
+        });
+    }
+    let translation = if node.get("translation").is_some() {
+        Vec3::from_array(number_array::<3>(node, "translation")?)
+    } else {
+        Vec3::ZERO
+    };
+    let rotation = if node.get("rotation").is_some() {
+        let [x, y, z, w] = number_array::<4>(node, "rotation")?;
+        Quat::from_xyzw(x, y, z, w).normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let scale = if node.get("scale").is_some() {
+        Vec3::from_array(number_array::<3>(node, "scale")?)
+    } else {
+        Vec3::ONE
+    };
+    if !translation.is_finite()
+        || !scale.is_finite()
+        || scale.min_element() == 0.0
+        || rotation.length_squared() <= f32::EPSILON
+        || !rotation.is_finite()
+    {
+        return Err("GLB node transform is invalid".into());
+    }
+    Ok(NodePose {
+        translation,
+        rotation,
+        scale,
+    })
+}
+
+fn compose_pose(parent: NodePose, local: NodePose) -> NodePose {
+    NodePose {
+        translation: parent.translation + parent.rotation * (parent.scale * local.translation),
+        rotation: (parent.rotation * local.rotation).normalize(),
+        scale: parent.scale * local.scale,
+    }
+}
+
+fn resolve_pose(
+    index: usize,
+    nodes: &[Value],
+    parents: &[Option<usize>],
+    memo: &mut [Option<NodePose>],
+    visiting: &mut [bool],
+) -> Result<NodePose, String> {
+    if let Some(pose) = memo[index] {
+        return Ok(pose);
+    }
+    if visiting[index] {
+        return Err("GLB node hierarchy contains a cycle".into());
+    }
+    visiting[index] = true;
+    let local = node_local_pose(&nodes[index])?;
+    let pose = match parents[index] {
+        Some(parent) => compose_pose(resolve_pose(parent, nodes, parents, memo, visiting)?, local),
+        None => local,
+    };
+    visiting[index] = false;
+    memo[index] = Some(pose);
+    Ok(pose)
+}
+
+fn node_poses(nodes: &[Value]) -> Result<Vec<NodePose>, String> {
+    let mut parents = vec![None; nodes.len()];
+    for (parent, node) in nodes.iter().enumerate() {
+        let Some(children) = node.get("children") else {
+            continue;
+        };
+        for child in children
+            .as_array()
+            .ok_or("GLB node children must be an array")?
+        {
+            let child = child
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .ok_or("GLB node child index invalid")?;
+            if child >= nodes.len() || child == parent {
+                return Err("GLB node child index outside the scene".into());
+            }
+            if parents[child].replace(parent).is_some() {
+                return Err("GLB node has more than one parent".into());
+            }
+        }
+    }
+    let mut memo = vec![None; nodes.len()];
+    let mut visiting = vec![false; nodes.len()];
+    let mut poses = Vec::with_capacity(nodes.len());
+    for index in 0..nodes.len() {
+        poses.push(resolve_pose(
+            index,
+            nodes,
+            &parents,
+            &mut memo,
+            &mut visiting,
+        )?);
+    }
+    Ok(poses)
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use serde_json::json;
+
+    const GUID: &str = "abc00000000008070227094333872325";
+
+    fn document(translation: [f64; 3], rotation: [f64; 4]) -> Value {
+        json!({
+            "nodes": [
+                {"children": [1]},
+                {"translation": translation, "rotation": rotation,
+                 "extras": {"unity_source_node": {
+                    "gameobject": {"guid": GUID, "file_id": "100"},
+                    "active_source_parent_chain": true,
+                    "native_collider_observations": [{
+                        "identity": {"guid": GUID, "file_id": "200", "type": "UnityEngine.BoxCollider"},
+                        "serialized": [
+                            {"property_path": "m_GameObject", "property_type": "ObjectReference",
+                             "reference": {"guid": GUID, "file_id": "100"}},
+                            {"property_path": "m_Center", "property_type": "Vector3",
+                             "vector": [-0.2355051_f32 as f64, 1.9809372_f32 as f64, 0.9865235_f32 as f64]},
+                            {"property_path": "m_Size", "property_type": "Vector3",
+                             "vector": [0.67351913_f32 as f64, 4.0232453_f32 as f64, 2.067033_f32 as f64]},
+                            {"property_path": "m_Enabled", "property_type": "Boolean", "boolean": true},
+                            {"property_path": "m_IsTrigger", "property_type": "Boolean", "boolean": false}
+                        ]
+                    }]
+                 }}
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn composes_the_collider_gameobject_rotation_and_translation() {
+        let doc = document([3.94, 0.0, -3.98], [0.0, -0.7071068, 0.0, 0.7071068]);
+        let boxes = prepare(&doc, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))).unwrap();
+        assert_eq!(boxes.len(), 1);
+        let center = boxes[0].center;
+        assert!((center - Vec3::new(2.9534764, 1.9809372, -3.744495)).length() < 1.0e-4);
+        let rotation = boxes[0].rotation;
+        assert!(
+            rotation
+                .dot(Quat::from_xyzw(0.0, -0.7071068, 0.0, 0.7071068))
+                .abs()
+                > 0.9999
+        );
+        assert!(
+            (boxes[0].half_extents - Vec3::new(0.33675957, 2.0116227, 1.0335165)).length() < 1.0e-4
+        );
+    }
+
+    #[test]
+    fn identity_node_keeps_the_previous_source_frame_behavior() {
+        let doc = document([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        let boxes = prepare(&doc, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))).unwrap();
+        assert_eq!(boxes.len(), 1);
+        assert!((boxes[0].center - Vec3::new(0.2355051, 1.9809372, 0.9865235)).length() < 1.0e-6);
+        assert!((boxes[0].rotation.dot(Quat::IDENTITY)).abs() > 0.9999);
+    }
 }

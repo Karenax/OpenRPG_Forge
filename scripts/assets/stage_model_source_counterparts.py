@@ -187,6 +187,12 @@ def prepare(vault, mapping, selected):
     for ident in sorted(selected):
         original = source_cards[ident]
         owner = owners[candidates[ident]['model_ids'][0]]
+        if ident == owner['id']:
+            # A source card that still owns the model identity cannot become a
+            # `consolidated_sources` alias: the Studio snapshot rejects an alias
+            # reusing an active identity. Use promote_source_duplicates.py, which
+            # preserves the card as source_support_provenance and removes it.
+            raise ValueError('Exact same identity requires source provenance promotion: ' + ident)
         owner_ids = [owner['id']] + [alias['retired_id'] for alias in owner.get('consolidated_variants', [])]
         same_identity = any(counterpart_identity(i) == counterpart_identity(ident) for i in owner_ids)
         pipeline = not same_identity and pipeline_counterpart(vault, original, owner, candidates[ident])

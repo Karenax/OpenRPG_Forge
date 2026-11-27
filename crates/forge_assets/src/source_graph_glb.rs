@@ -132,6 +132,108 @@ pub fn read_source_graph_glb(raw: &[u8]) -> Result<Option<SourceGraphGlb<'_>>, S
     read_source_graph_glb_with_budget(raw, SourceGraphGlbReadBudget::Standard)
 }
 
+/// Read a carrier for native physics observations, accepting either a declared
+/// source-graph payload or an ordinary autonomous GLB.  The ordinary branch does
+/// not claim a renderable material graph; it preserves the same GLB/JSON/BIN
+/// bounds so box observations and preserved collision streams stay verifiable.
+pub fn read_physics_carrier_with_budget(
+    raw: &[u8],
+    budget: SourceGraphGlbReadBudget,
+) -> Result<SourceGraphGlb<'_>, String> {
+    if let Some(graph) = read_source_graph_glb_with_budget(raw, budget)? {
+        return Ok(graph);
+    }
+    read_plain_glb_with_budget(raw, budget)?
+        .ok_or_else(|| "physics carrier is neither a source graph nor a plain GLB".into())
+}
+
+/// Read an autonomous GLB that does not declare a source graph.  Returns
+/// `None` when a source graph is declared, so callers cannot silently mix the
+/// two admission paths.
+pub fn read_plain_glb_with_budget(
+    raw: &[u8],
+    budget: SourceGraphGlbReadBudget,
+) -> Result<Option<SourceGraphGlb<'_>>, String> {
+    let (document, json_end) = read_glb_document(raw, budget)?;
+    if source_graph_declared(&document)? {
+        return Ok(None);
+    }
+    if document
+        .get("asset")
+        .and_then(|asset| asset.get("version"))
+        .and_then(Value::as_str)
+        != Some("2.0")
+    {
+        return Err("physics carrier requires glTF 2.0".into());
+    }
+    let views = plain_views(raw, json_end, &document)?;
+    Ok(Some(SourceGraphGlb {
+        materials: Vec::new(),
+        views,
+        document,
+    }))
+}
+
+fn plain_views<'a>(
+    raw: &'a [u8],
+    json_end: usize,
+    document: &Value,
+) -> Result<Vec<&'a [u8]>, String> {
+    let Some(buffers) = document.get("buffers").and_then(Value::as_array) else {
+        if raw.len() != json_end {
+            return Err("undeclared GLB BIN chunk".into());
+        }
+        return Ok(Vec::new());
+    };
+    if buffers.is_empty() {
+        if raw.len() != json_end {
+            return Err("undeclared GLB BIN chunk".into());
+        }
+        return Ok(Vec::new());
+    }
+    if buffers.len() != 1 || buffers[0].get("uri").is_some() {
+        return Err("plain physics carrier requires one embedded buffer".into());
+    }
+    if raw.get(json_end + 4..json_end + 8) != Some(b"BIN\0") {
+        return Err("plain physics carrier requires an autonomous BIN chunk".into());
+    }
+    let bin_len = word(raw, json_end)?;
+    let bin_start = json_end.checked_add(8).ok_or("BIN overflow")?;
+    let bin_end = bin_start.checked_add(bin_len).ok_or("BIN overflow")?;
+    if bin_len % 4 != 0 || bin_end != raw.len() {
+        return Err("invalid plain BIN length or trailing chunks".into());
+    }
+    let bin = raw.get(bin_start..bin_end).ok_or("BIN bounds")?;
+    let logical_len = unsigned(&buffers[0], "byteLength")?;
+    if logical_len > bin.len()
+        || bin.len() - logical_len > 3
+        || bin[logical_len..].iter().any(|byte| *byte != 0)
+    {
+        return Err("invalid plain embedded buffer length or padding".into());
+    }
+    let Some(declarations) = document.get("bufferViews").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut views = Vec::with_capacity(declarations.len());
+    for view in declarations {
+        if unsigned(view, "buffer")? != 0 {
+            return Err("external plain physics bufferView".into());
+        }
+        let offset = if view.get("byteOffset").is_some() {
+            unsigned(view, "byteOffset")?
+        } else {
+            0
+        };
+        let length = unsigned(view, "byteLength")?;
+        let end = offset.checked_add(length).ok_or("bufferView overflow")?;
+        if length == 0 || end > logical_len {
+            return Err("plain bufferView outside logical BIN".into());
+        }
+        views.push(&bin[offset..end]);
+    }
+    Ok(views)
+}
+
 /// Apply an explicit carrier budget without relaxing any integrity, JSON or
 /// source-program requirement. This does not admit the scene to rendering.
 pub fn read_source_graph_glb_with_budget(

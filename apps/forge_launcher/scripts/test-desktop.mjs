@@ -149,6 +149,7 @@ const cooperative = environment(async (_name, {command}) => {
 });
 await flush();
 assert.equal(cooperative.doc.querySelectorAll('.main-nav a').find(link=>link.hash==='#multijoueur').hidden,false);
+assert.ok(cooperative.main.querySelectorAll('button').some(button=>button.textContent==='Jouer en solo'));
 cooperative.location.hash='#multijoueur'; cooperative.fireHash(); await flush();
 const coopControl = label => cooperative.main.querySelectorAll('button').find(control=>control.textContent===label);
 const serverPanel = cooperative.doc.getElementById('cooperative-server-heading').parent;
@@ -164,8 +165,8 @@ assert.equal(cooperative.doc.getElementById('cooperative-rtt').textContent,'Indi
 assert.equal(cooperative.doc.getElementById('cooperative-save').textContent,'Il y a 5 s');
 assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,invite);
 assert.equal(coopControl('Jouer dans ma partie').hidden,false);
-const guestInput = cooperative.doc.getElementById('cooperative-join-code');
-assert.equal(guestInput.type,'password');
+const guestInput = cooperative.doc.getElementById('cooperative-join-address');
+assert.equal(cooperative.doc.getElementById('cooperative-join-code').type,'password');
 guestInput.value='mauvais code';
 cooperative.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
 await flush();
@@ -175,13 +176,15 @@ coopControl('Jouer dans ma partie').fire('click'); await flush();
 coopControl('Fermer la partie').fire('click'); await flush();
 assert.equal(coopControl('Fermer la partie').disabled,true);
 assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,'');
-assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Enregistrement… Jeu ouvert.');
+assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Enregistrement… Lancement demandé.');
 assert.equal(cooperative.doc.getElementById('cooperative-players').textContent,'Indisponible');
 cooperative.runTimer(); await flush();
 assert.equal(serverPanel.hidden,true);
-assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Partie fermée. Campagne enregistrée. Jeu ouvert.');
+assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Partie fermée. Campagne enregistrée. Lancement demandé.');
 
 const lanCode = 'fq1~192.168.1.20:4100~1234567890abcdef1234567890abcdef~' + '30'.repeat(300);
+const shortAddress = '192.168.1.20:4100#' + 'x'.repeat(44);
+const chosenCode = '  Rivage # marée 🐟  ';
 const lanCalls = [];
 const lanServer = {...server,simulation:{...server.simulation,network:{
   worst_rtt_us:26_400, receive_bits_per_second:45_200, send_bits_per_second:null, loss_percent:0,
@@ -190,7 +193,7 @@ const lan = environment(async (_name, {command}) => {
   lanCalls.push(command);
   if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
   if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
-  if (command.kind === 'host-network-cooperative') return {kind:'cooperative-status', hosted:true, invitation:lanCode, server:lanServer};
+  if (command.kind === 'host-network-cooperative') return {kind:'cooperative-status', hosted:true, invitation:shortAddress, custom_code:true, server:lanServer};
   if (command.kind === 'join-local-cooperative') return {kind:'launch-started', launch_id:2};
   throw new Error('unexpected');
 });
@@ -204,20 +207,25 @@ assert.equal(lanAddress.parent.hidden,false);
 lan.main.querySelectorAll('button').find(control=>control.textContent==='Héberger').fire('click');
 assert.equal(lan.doc.activeElement,lanAddress);
 assert.match(lan.main.find(node=>node.attrs.role==='alert').textContent,/Indiquez l’adresse IPv4/);
+lan.doc.getElementById('cooperative-chosen-code').value=chosenCode;
 lanAddress.value='192.168.1.20'; lanAddress.fire('keydown',{key:'Enter'}); await flush();
 assert.equal(lanCalls.at(-1).kind,'host-network-cooperative');
 assert.equal(lanCalls.at(-1).address,'192.168.1.20');
-assert.equal(lan.doc.getElementById('cooperative-host-code').value,lanCode);
+assert.equal(lanCalls.at(-1).code,chosenCode);
+assert.equal(lan.doc.getElementById('cooperative-host-code').value,shortAddress);
+assert.ok(lan.main.querySelectorAll('button').some(control=>control.textContent==='Copier l’adresse'));
 assert.equal(lan.doc.getElementById('cooperative-rtt').textContent,'26,4 ms');
 assert.equal(lan.doc.getElementById('cooperative-receive').textContent,'45,2 kbit/s');
 assert.equal(lan.doc.getElementById('cooperative-send').textContent,'Indisponible');
 assert.equal(lan.doc.getElementById('cooperative-loss').textContent,'0 %');
-const lanInvite = lan.doc.getElementById('cooperative-join-code');
+const lanInvite = lan.doc.getElementById('cooperative-join-address');
 assert.ok(lanInvite.maxLength > lanCode.length);
-lanInvite.value=lanCode;
+lanInvite.value=shortAddress;
+lan.doc.getElementById('cooperative-join-code').value=chosenCode;
 lan.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
 await flush();
-assert.equal(lanCalls.at(-1).invitation,lanCode);
+assert.equal(lanCalls.at(-1).invitation,shortAddress);
+assert.equal(lanCalls.at(-1).code,chosenCode);
 
 const internetCalls = [];
 const internetCode = `fi1~93.184.216.34:46080~${'a'.repeat(32)}~3042`;
@@ -249,7 +257,7 @@ assert.equal(internet.doc.activeElement, internetPort);
 assert.equal(internetCalls.at(-1).kind, 'cooperative-status');
 internetPort.value = '46080'; internetPort.fire('keydown',{key:'Enter'}); await flush();
 assert.equal(JSON.stringify(internetCalls.at(-1)), JSON.stringify({
-  kind:'host-internet-cooperative', address:'192.168.1.20', internet:{public_address:'93.184.216.34',port:46080}, player_count:2,
+  kind:'host-internet-cooperative', address:'192.168.1.20', internet:{public_address:'93.184.216.34',port:46080}, player_count:2, code:'',
 }));
 assert.equal(internet.doc.getElementById('cooperative-host-code').value, internetCode);
 

@@ -298,7 +298,7 @@
         panel.prepend(logo);
       }
       if (page === 'accueil' && game.summary) appendText(panel, 'p', game.summary);
-      const start = button(panel, 'Jouer', 'button primary');
+      const start = button(panel, game.local_cooperative ? 'Jouer en solo' : 'Jouer', 'button primary');
       selections.set(start, null);
       const resumeEntry = button(panel, 'Reprendre', 'button');
       selections.set(resumeEntry, {resume: true});
@@ -338,7 +338,7 @@
         }
         field.append(select);
         item.append(field);
-        const play = button(item, 'Jouer cette carte', 'button');
+        const play = button(item, game.local_cooperative ? 'Jouer cette carte en solo' : 'Jouer cette carte', 'button');
         selections.set(play, {module, select});
         const resume = button(item, 'Reprendre cette carte', 'button');
         selections.set(resume, {module, select, resume: true});
@@ -393,6 +393,21 @@
       address.autocomplete = 'off';
       addressLabel.htmlFor = address.id;
       addressField.append(address);
+      const firewallHelp = appendText(addressField, 'p',
+        'Si les invités restent en attente, vérifiez que le pare-feu de ce PC autorise le serveur du jeu en UDP entrant sur le réseau privé.');
+      firewallHelp.id = 'cooperative-firewall-help';
+      address.setAttribute('aria-describedby', firewallHelp.id);
+      const hostCodeField = appendText(hostOptions, 'div', '', 'setting');
+      const hostCodeLabel = appendText(hostCodeField, 'label', 'Code de la partie');
+      const hostCode = document.createElement('input');
+      hostCode.id = 'cooperative-chosen-code';
+      hostCode.type = 'password';
+      hostCode.autocomplete = 'off';
+      hostCodeLabel.htmlFor = hostCode.id;
+      hostCodeField.append(hostCode);
+      const hostCodeHelp = appendText(hostCodeField, 'p', 'Choisissez votre code et communiquez-le à vos invités. Vous pouvez laisser ce champ vide.');
+      hostCodeHelp.id = 'cooperative-code-help';
+      hostCode.setAttribute('aria-describedby', hostCodeHelp.id);
       const internetField = appendText(hostOptions, 'div', '', 'setting');
       const publicLabel = appendText(internetField, 'label', 'Adresse IPv4 publique');
       const publicAddress = document.createElement('input');
@@ -436,6 +451,8 @@
       invitationField.append(code);
       const copy = button(invitationField, 'Copier le code', 'button');
       const replaceCode = button(invitationField, 'Remplacer le code', 'button');
+      const shareHelp = appendText(invitationField, 'p', 'Envoyez cette adresse à cet invité et indiquez-lui le code que vous avez choisi.');
+      shareHelp.hidden = true;
       const disconnectGuest = button(invitationField, 'Déconnecter l’invité', 'button');
       const copyStatus = appendText(invitationField, 'p', '');
       copyStatus.setAttribute('role', 'status');
@@ -471,15 +488,23 @@
       appendText(panel, 'h2', 'Rejoindre une partie');
       const form = document.createElement('form');
       const field = appendText(form, 'div', '', 'setting');
-      const label = appendText(field, 'label', 'Code d’invitation');
+      const label = appendText(field, 'label', 'Adresse d’invitation');
       const input = document.createElement('input');
-      input.id = 'cooperative-join-code';
-      input.type = 'password';
+      input.id = 'cooperative-join-address';
+      input.type = 'text';
       input.autocomplete = 'off';
       input.required = true;
       input.maxLength = 4200;
       label.htmlFor = input.id;
       field.append(input);
+      const guestCodeField = appendText(form, 'div', '', 'setting');
+      const guestCodeLabel = appendText(guestCodeField, 'label', 'Code choisi par l’hôte');
+      const guestCode = document.createElement('input');
+      guestCode.id = 'cooperative-join-code';
+      guestCode.type = 'password';
+      guestCode.autocomplete = 'off';
+      guestCodeLabel.htmlFor = guestCode.id;
+      guestCodeField.append(guestCode);
       const join = button(form, 'Rejoindre', 'button primary');
       join.type = 'submit';
       panel.append(form);
@@ -490,7 +515,7 @@
       error.setAttribute('role', 'alert');
       coopPanel = {open, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, error,
         serverPanel, facts, hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
-        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat};
+        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp};
       if (coopState) coopState = {...coopState, server: null};
 
       scope.addEventListener('change', showCoopStatus);
@@ -520,24 +545,25 @@
           internet = {public_address: publicIp, port: Number(udp)};
         }
         const playerCount = Number(capacity.value);
+        const code = hostCode.value ?? '';
         const recovery = cooperativeRecovery(playerCount);
         if (recovery) {
-          const command = {kind: 'recover-cooperative', address: destination, recovery};
+          const command = {kind: 'recover-cooperative', address: destination, recovery, code};
           if (playerCount === 4) command.player_count = playerCount;
           if (internet) command.internet = internet;
           askCooperative(command);
         } else if (internet) {
-          askCooperative({kind: 'host-internet-cooperative', address: destination, internet, player_count: playerCount});
+          askCooperative({kind: 'host-internet-cooperative', address: destination, internet, player_count: playerCount, code});
         } else if (playerCount === 4) {
-          askCooperative({kind: 'host-cooperative-party', address: destination, player_count: playerCount});
+          askCooperative({kind: 'host-cooperative-party', address: destination, player_count: playerCount, code});
         } else if (onNetwork) {
-          askCooperative({kind: 'host-network-cooperative', address: destination});
+          askCooperative({kind: 'host-network-cooperative', address: destination, code});
         } else {
-          askCooperative({kind: 'host-local-cooperative'});
+          askCooperative({kind: 'host-local-cooperative', code});
         }
       };
       open.addEventListener('click', host);
-      for (const field of [address, publicAddress, port]) {
+      for (const field of [address, publicAddress, port, hostCode]) {
         field.addEventListener('keydown', event => {
           if (event.key === 'Enter' && !cooperativeRecovery(Number(capacity.value))) host();
         });
@@ -545,13 +571,15 @@
       copy.addEventListener('click', async () => {
         if (copy.disabled || !code.value) return;
         const value = code.value;
+        const custom = !!coopState?.custom_code;
         try {
           await navigator.clipboard.writeText(value);
-          if (code.value === value) copyStatus.textContent = 'Code copié.';
+          if (code.value === value) copyStatus.textContent = custom ? 'Adresse copiée.' : 'Code copié.';
         } catch {
           if (code.value !== value) return;
           code.select();
-          copyStatus.textContent = 'Code sélectionné. Appuyez sur Ctrl+C pour le copier.';
+          copyStatus.textContent = custom ? 'Adresse sélectionnée. Appuyez sur Ctrl+C pour la copier.'
+            : 'Code sélectionné. Appuyez sur Ctrl+C pour le copier.';
         }
       });
       stop.addEventListener('click', () => askCooperative({kind: 'stop-local-cooperative'}));
@@ -567,7 +595,9 @@
         if (join.disabled) return;
         const invitation = input.value.trim();
         if (!invitation) { input.focus(); return; }
-        askCooperative({kind: 'join-local-cooperative', invitation});
+        const command = {kind: 'join-local-cooperative', invitation};
+        if (invitation.includes('#')) command.code = guestCode.value ?? '';
+        askCooperative(command);
       });
       showCoopStatus();
       if (coopTimer === null) pollCooperative();
@@ -577,7 +607,7 @@
       if (!coopPanel) return;
       const {open, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, error,
         hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
-        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat} = coopPanel;
+        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp} = coopPanel;
       const hosted = !!coopState?.hosted;
       const stopping = !!coopState?.stopping;
       if (hosted && [2, 4].includes(coopState.player_count)) capacity.value = String(coopState.player_count);
@@ -595,7 +625,7 @@
       hostOptions.hidden = hosted;
       addressField.hidden = scope.value === 'computer';
       internetField.hidden = portField.hidden = scope.value !== 'internet';
-      scope.disabled = address.disabled = publicAddress.disabled = port.disabled = !coopState || coopBusy;
+      scope.disabled = address.disabled = publicAddress.disabled = port.disabled = hostCode.disabled = !coopState || coopBusy;
       capacity.disabled = !coopState || coopBusy;
       play.hidden = !hosted;
       play.disabled = stopping || coopBusy || trackedLaunch !== null;
@@ -603,6 +633,11 @@
       stop.disabled = stopping || coopBusy;
       join.disabled = coopBusy || trackedLaunch !== null;
       const canReplace = !!coopState?.can_replace_invitation;
+      const custom = !!coopState?.custom_code;
+      inviteLabel.textContent = custom ? 'Adresse à transmettre' : 'Code à transmettre';
+      copy.textContent = custom ? 'Copier l’adresse' : 'Copier le code';
+      replaceCode.textContent = custom ? 'Renouveler l’adresse' : 'Remplacer le code';
+      shareHelp.hidden = !custom;
       const invitations = coopState?.guest_invitations ??
         (coopState?.invitation || canReplace ? [coopState.invitation || ''] : []);
       invitationField.hidden = !invitations.length;
@@ -622,12 +657,12 @@
       const selectedOnline = coopState?.server?.simulation?.online?.[Number(guestSeat.value) + 1] === true;
       disconnectGuest.disabled = coopBusy || stopping || !selectedOnline;
       copy.disabled = coopBusy || !invitation;
-      code.placeholder = canReplace && !invitation ? 'Code expiré' : '';
+      code.placeholder = canReplace && !invitation ? (custom ? 'Adresse expirée' : 'Code expiré') : '';
       if (code.value !== invitation) {
         code.value = invitation;
         copyStatus.textContent = '';
       }
-      const gameStatus = trackedLaunch !== null ? 'Jeu ouvert.' : '';
+      const gameStatus = trackedLaunch !== null ? 'Lancement demandé.' : '';
       const serverStatus = checkingCampaign ? 'Vérification de la campagne…'
         : coopState?.message || (coopState ? '' : 'Vérification de la partie…');
       const message = coopBusy ? 'Action en cours…' : [serverStatus, gameStatus].filter(Boolean).join(' ');
@@ -713,7 +748,7 @@
           coopState = response;
         } else if (response.kind === 'launch-started' && Number.isSafeInteger(response.launch_id) && response.launch_id > 0) {
           trackedLaunch = response.launch_id;
-          setLaunchStatus('Jeu ouvert.');
+          setLaunchStatus('Consultez l’état de la connexion dans le jeu.');
           scheduleLaunchObservation(trackedLaunch);
         } else {
           throw new Error(response.reason || 'La demande n’a pas abouti.');

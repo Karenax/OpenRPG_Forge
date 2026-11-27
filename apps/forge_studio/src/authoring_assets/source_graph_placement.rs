@@ -9,7 +9,11 @@ pub(super) use forge_engine::source_graph_placement::Status;
 
 #[derive(Component)]
 pub(super) enum DrawStatus {
-    Drawn(Vec<Entity>),
+    Drawn {
+        parts: Vec<Entity>,
+        pivot: Vec3,
+        distance: f32,
+    },
     Refused(String),
 }
 
@@ -19,6 +23,16 @@ struct Active {
     probe: probe::Probe,
     parts: Vec<Entity>,
     pose: Mat4,
+}
+
+fn probe_parts(
+    world: &World,
+    root: Entity,
+    carrier: forge_core::ContentHash,
+) -> Option<Vec<Entity>> {
+    world
+        .get_resource::<SourceSceneResidents>()?
+        .probe_primitives_for_carrier(root, carrier, world)
 }
 
 fn refuse(world: &mut World, root: Entity, reason: String) {
@@ -36,10 +50,9 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
             refuse(world, current.root, reason);
             current.probe.finish(world);
         } else if world
-            .get_resource::<SourceSceneResidents>()
-            .and_then(|residents| {
-                residents.static_primitives_for_carrier(current.root, current.carrier)
-            })
+            .get::<forge_engine::ManualPlacementProjection>(current.root)
+            .and_then(|_| probe_parts(world, current.root, current.carrier))
+            .as_deref()
             == Some(current.parts.as_slice())
             && world
                 .get::<GlobalTransform>(current.root)
@@ -50,6 +63,8 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
                 result => {
                     let diagnostics = matches!(result, probe::Outcome::Empty)
                         .then(|| current.probe.diagnostics(world));
+                    let framing =
+                        matches!(result, probe::Outcome::Drawn).then(|| current.probe.framing());
                     if matches!(result, probe::Outcome::Drawn)
                         && let Some(placement) =
                             world.get::<forge_engine::ManualPlacementProjection>(current.root)
@@ -65,9 +80,19 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
                     current.probe.finish(world);
                     match result {
                         probe::Outcome::Drawn => {
-                            world
-                                .entity_mut(current.root)
-                                .insert(DrawStatus::Drawn(current.parts));
+                            if let Some((pivot, eye)) = framing {
+                                world.entity_mut(current.root).insert(DrawStatus::Drawn {
+                                    parts: current.parts,
+                                    pivot,
+                                    distance: (eye - pivot).length().max(0.2),
+                                });
+                            } else {
+                                refuse(
+                                    world,
+                                    current.root,
+                                    "Cadrage de l’aperçu source absent".into(),
+                                );
+                            }
                         }
                         probe::Outcome::Empty => refuse(
                             world,
@@ -104,15 +129,12 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
         let Some(placement) = world.get::<forge_engine::ManualPlacementProjection>(root) else {
             continue;
         };
-        if placement.0.physics.is_some() || placement.0.particles.is_some() {
+        if placement.0.particles.is_some() {
             continue;
         }
         let source = placement.0.asset_hash;
-        let Some(parts) = world
-            .get_resource::<SourceSceneResidents>()
-            .and_then(|residents| residents.static_primitives_for_carrier(root, source))
-            .map(<[Entity]>::to_vec)
-        else {
+        let physics = placement.0.physics.is_some();
+        let Some(parts) = probe_parts(world, root, source) else {
             continue;
         };
         match admit_manual(world, root) {
@@ -123,16 +145,18 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
             }
             Ok(ManualAdmission::Attached) => {}
         }
-        match world.get::<forge_engine::ManualPlacementCollisionStatus>(root) {
-            Some(forge_engine::ManualPlacementCollisionStatus::Failed(reason)) => {
-                let reason = (*reason).to_owned();
-                refuse(world, root, reason);
-                continue;
+        if !physics {
+            match world.get::<forge_engine::ManualPlacementCollisionStatus>(root) {
+                Some(forge_engine::ManualPlacementCollisionStatus::Failed(reason)) => {
+                    let reason = (*reason).to_owned();
+                    refuse(world, root, reason);
+                    continue;
+                }
+                Some(forge_engine::ManualPlacementCollisionStatus::Registered { .. }) => {}
+                _ => continue,
             }
-            Some(forge_engine::ManualPlacementCollisionStatus::Registered { .. }) => {}
-            _ => continue,
         }
-        match probe::Probe::start(world, root, &parts, probe::PLACEMENT_LAYER) {
+        match probe::Probe::start(world, root, &parts, probe::PLACEMENT_LAYER, true) {
             Ok(Some(probe)) => {
                 let pose = world
                     .get::<GlobalTransform>(root)

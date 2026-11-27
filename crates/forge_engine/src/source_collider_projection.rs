@@ -130,7 +130,11 @@ pub fn attach(
         let parent = nodes[&shape.node];
         let policy = &policies[&(shape.guid.clone(), shape.file_id.clone())];
         let mut live = world.spawn((
-            Transform::from_translation(shape.center),
+            Transform {
+                translation: shape.center,
+                rotation: shape.rotation,
+                ..Transform::default()
+            },
             GlobalTransform::IDENTITY,
             ChildOf(parent),
             shape.collider,

@@ -38,6 +38,9 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
   capacités réutilisables appartiennent à l'éditeur et au moteur communs et doivent
   être reproductibles dans d'autres jeux. La Gate 9 planifiée, non ouverte, en
   définit l'inventaire et les preuves dans `docs/planning/MIGRATION_ROADMAP.md`.
+- Règle absolue du propriétaire du 25 novembre : toute nouvelle fonctionnalité de
+  jeu passe par le moteur commun et doit être éditable dans Studio. Vérifier
+  l'édition, la sauvegarde et le comportement du jeu exporté pour chaque ajout.
 - La transition éditeur/launcher a été qualifiée dans Gate 7, selon la section
   [transition éditeur/launcher](docs/planning/GATE7_IMPLEMENTATION_PLAN.md#transition-editeur-launcher).
   Préserver les travaux et preuves en cours ; requalifier les parcours affectés

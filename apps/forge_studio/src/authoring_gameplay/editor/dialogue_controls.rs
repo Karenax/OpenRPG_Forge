@@ -55,6 +55,23 @@ impl Fields {
                 quest: id(&reference)?,
                 status: QuestStatus::Active,
             },
+            "quest_return" => {
+                let quest = document
+                    .quest(id(&reference)?)
+                    .ok_or("Choisir la quête dont le joueur rapporte l’objet.")?;
+                Condition::All {
+                    conditions: vec![
+                        Condition::Quest {
+                            quest: quest.id,
+                            status: QuestStatus::Active,
+                        },
+                        Condition::HasItem {
+                            item: quest.required_item,
+                            quantity: quest.required_quantity,
+                        },
+                    ],
+                }
+            }
             "quest_completed" => Condition::Quest {
                 quest: id(&reference)?,
                 status: QuestStatus::Completed,
@@ -482,12 +499,15 @@ pub(super) fn DialogueControls(
                     else if mode=="has_item" {fields.value.set("1".into());}
                     fields.condition.set(mode);
                 }>
-                    <option value="keep">"Garder la condition existante"</option><option value="always">"Toujours"</option><option value="variable">"Variable"</option><option value="relation">"Opinion locale d’un personnage"</option><option value="quest_available">"Quête disponible"</option><option value="quest_active">"Quête active"</option><option value="quest_completed">"Quête terminée"</option><option value="quest_failed">"Quête échouée"</option><option value="has_item">"Objet d’inventaire possédé"</option><option value="actor_defeated">"Personnage vaincu"</option><option value="object_destroyed">"Objet détruit"</option>
+                    <option value="keep">"Garder la condition existante"</option><option value="always">"Toujours"</option><option value="variable">"Variable"</option><option value="relation">"Opinion locale d’un personnage"</option><option value="quest_available">"Quête disponible"</option><option value="quest_active">"Quête active"</option><option value="quest_return">"Quête en cours et objet requis en inventaire"</option><option value="quest_completed">"Quête terminée"</option><option value="quest_failed">"Quête échouée"</option><option value="has_item">"Objet d’inventaire possédé"</option><option value="actor_defeated">"Personnage vaincu"</option><option value="object_destroyed">"Objet détruit"</option>
                 </select></label>
                 <Show when=move ||!matches!(fields.condition.get().as_str(),"always"|"keep")>
                 <label>{move ||if fields.condition.get()=="relation" {"Personnage observateur"} else {"Référence de la condition"}}<select prop:value=move ||fields.reference.get() on:change=move |event|fields.reference.set(event_target_value(&event))>
                     <option value="">"Choisir une référence"</option>{move ||document().map(|document|condition_options(&document,&fields.condition.get()).into_iter().map(|(id,name)|view!{<option value=id.to_string()>{name}</option>}).collect_view())}
                 </select></label>
+                </Show>
+                <Show when=move ||fields.condition.get()=="quest_return">
+                    <p>"La quantité et l’objet à rapporter sont définis dans la quête."</p>
                 </Show>
                 <Show when=move ||fields.condition.get()=="variable">
                     <super::variable_value_field::ComparisonField value=fields.comparison label="Comparaison de variable"/>

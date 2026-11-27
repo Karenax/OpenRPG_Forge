@@ -1074,3 +1074,29 @@ qualification tools, not the Studio environment publisher. The current code
 compares generated source levels as well as final GGX/SH outputs; report flags
 distinguish which stages actually executed. Filtered R32 input requires the
 original `FLOAT32_FILTERABLE` feature and is never silently substituted.
+
+## Rejouer « La lanterne du port »
+
+`make-harbour-lantern.py OUTPUT.glb` produit le modèle original. L’exemple
+`tidewater_quest` du Studio prend une copie de travail dépaquetée et sa
+description de transport, puis utilise les commandes d’auteur pour écrire les
+placements RPG, les dialogues, la quête et les associations de modèles. Il refuse
+une nouvelle écriture sur un paquet déjà présent. Renseigner
+`FORGE_TIDEWATER_QUEST_AUDIT_UTC` avec une date UTC pour l’audit.
+
+```text
+python prepare-harbour-poses.py STAGE_PAYLOAD WORK_FOLDER/poses
+python make-harbour-lantern.py WORK_FOLDER/lantern.glb
+tidewater_quest STAGE_PAYLOAD TRANSPORT_DESCRIPTOR LANTERN_GLB NEW_MODULE.orpmod
+tidewater_quest MODULE.orpmod NEW_STUDIO_WORKSPACE
+python test-harbour-quest.py INSTALLED_LAUNCH_PLAN NEW_PROOF_FOLDER QUALIFICATION_CLIENT.exe
+```
+
+Les deux variantes KayKit utilisent la première image de leur animation de repos
+comme pose par défaut. Les squelettes et les clips restent dans les modèles.
+
+La deuxième commande reprend l’importateur de Studio, sauvegarde l’espace,
+rouvre la zone et vérifie les aperçus de retouche du dialogue et du modèle.
+La dernière commande démarre le serveur de l’installation et deux clients de
+qualification. Elle vérifie l’acceptation par l’hôte, le ramassage et la remise
+par l’invité, puis la progression retrouvée après reconnexion.

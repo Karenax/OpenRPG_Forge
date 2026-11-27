@@ -112,9 +112,21 @@ fn view(pivot: Vec3, distance: f32, opposite: bool) -> Transform {
         .looking_at(pivot, Vec3::Y)
 }
 
-fn enabled_under_root(world: &World, root: Entity, mut entity: Entity) -> bool {
+/// A probe that explicitly selects the highest-detail LOD primitive must not
+/// read the presentation-only cull marker on that primitive as an authored
+/// hidden node. Ancestor visibility remains authoritative.
+pub(super) fn enabled_under_root_with_lod(
+    world: &World,
+    root: Entity,
+    mut entity: Entity,
+    allow_lod_culled: bool,
+) -> bool {
+    let selected = entity;
     while entity != root {
-        if world.get::<Visibility>(entity) == Some(&Visibility::Hidden) {
+        let lod_culled = allow_lod_culled
+            && entity == selected
+            && forge_engine::source_graph_lod::is_lod_culled(world, entity);
+        if !lod_culled && world.get::<Visibility>(entity) == Some(&Visibility::Hidden) {
             return false;
         }
         let Some(parent) = world.get::<ChildOf>(entity) else {
@@ -143,6 +155,7 @@ impl Probe {
         root: Entity,
         parts: &[Entity],
         layer: usize,
+        allow_lod_culled: bool,
     ) -> Result<Option<Self>, &'static str> {
         if parts.is_empty() {
             return Err("Aucune primitive de rendu source");
@@ -151,7 +164,7 @@ impl Probe {
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         let mut inputs = Vec::with_capacity(parts.len());
         for &entity in parts {
-            if !enabled_under_root(world, root, entity) {
+            if !enabled_under_root_with_lod(world, root, entity, allow_lod_culled) {
                 continue;
             }
             let (Some(bounds), Some(transform)) = (

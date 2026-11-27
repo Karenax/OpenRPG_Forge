@@ -97,6 +97,32 @@ des sources ou des répertoires mixtes.
 Les modèles trop petits et les lots gagnant moins de 1 % ou 1 Mio restent
 bruts. Le calcul inclut enveloppes, packs, index et manifests de secours.
 
+## Promotion d'une identité source identique au modèle
+
+Quand une fiche source-support porte exactement l'identifiant de son modèle
+converti, elle ne peut pas devenir un alias `consolidated_sources` : le snapshot
+Studio refuse un alias qui réutilise une identité active. Le plan canonique
+embarque la fiche source complète dans `source_support_provenance` du modèle et
+retire la fiche source. `promote_source_duplicates.py` applique cette transition
+sous le verrou de l'importeur avec un journal récupérable :
+
+```text
+python -B scripts/assets/promote_source_duplicates.py --vault F:/OpenRPG_AssetVault `
+  --pack hivemind.medieval-kingdom run --ids IDS.json `
+  --stage F:/OpenRPG_AssetVault/metadata/asset-import-staging/LOT `
+  --journal F:/OpenRPG_AssetVault/metadata/asset-promotions/LOT.json
+```
+
+`plan` valide sans écrire ; `run` publie via `publish_assets.py` ; `finalize`
+et `recover` reprennent un journal interrompu. Le stage reste dans le Vault,
+exigence de confinement de l'importeur, et ne contient que `plan.json`,
+`details.v1.json` et `profiles.v1.json`. Le journal fige les pointeurs source
+précédent et réduit : `recover` ne restaure l'ancien pointeur que si la révision
+modèle n'a pas été appliquée, sinon il finalise. Aucun modèle, aperçu, paquet,
+licence ou source achetée n'est modifié. Le stage est retiré après contrôle ;
+le journal, sa transaction et la nouvelle révision source restent sur F:.
+Tests : `test_promote_source_duplicates.py`.
+
 ## Migration et reprise
 
 Le plan réutilise l'inventaire SQLite central et fige chemins, tailles et

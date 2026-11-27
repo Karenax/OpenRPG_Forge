@@ -139,10 +139,22 @@ pub(crate) fn replace_imported_asset(
 
 thread_local! {
     static PREVIEW_STATUS: std::cell::RefCell<Option<RwSignal<String>>> = const { std::cell::RefCell::new(None) };
+    static COMMAND_STATUS: std::cell::RefCell<Option<RwSignal<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The Vault library closes its own dialog when a preview starts. Keep the
+/// real asynchronous preview state visible in the map editor's command line.
+pub(crate) fn bind_command_status(status: RwSignal<String>) {
+    COMMAND_STATUS.with(|slot| slot.replace(Some(status)));
 }
 
 fn preview_status(message: &str) {
     PREVIEW_STATUS.with(|slot| {
+        if let Some(output) = *slot.borrow() {
+            output.set(message.into());
+        }
+    });
+    COMMAND_STATUS.with(|slot| {
         if let Some(output) = *slot.borrow() {
             output.set(message.into());
         }

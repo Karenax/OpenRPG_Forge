@@ -132,6 +132,7 @@ use selected_objects::{SCENE_ITEM_LIMIT, preserve_selected_object_item};
 )]
 pub(super) fn bind_main(bindings: MainBindings) {
     provide_context(bindings);
+    crate::authoring_assets::bind_command_status(bindings.status);
     let Some(link) = use_context::<Link>() else {
         return;
     };

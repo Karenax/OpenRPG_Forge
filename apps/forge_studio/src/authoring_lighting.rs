@@ -50,6 +50,7 @@ struct OriginalAmbient {
     light: Option<AmbientLight>,
     work_enabled: bool,
     inspection_light: Option<Entity>,
+    inspection_fill: Option<Entity>,
 }
 
 type CameraLighting<'w, 's> = Query<
@@ -104,6 +105,9 @@ fn apply(
         if let Some(light) = original.and_then(|original| original.inspection_light) {
             commands.entity(light).despawn();
         }
+        if let Some(light) = original.and_then(|original| original.inspection_fill) {
+            commands.entity(light).despawn();
+        }
         let original = original.map_or_else(|| ambient.cloned(), |original| original.light.clone());
         // Inverse-square falloff distinguishes the nearby facade from the back
         // wall through the opening. No shadow-map allocation for this tool.
@@ -124,15 +128,33 @@ fn apply(
                 ))
                 .id()
         });
+        // The source-graph stages only evaluate directional lights. A cool fill
+        // calibrated to the 55 klx terrain sun (about 22%) keeps their unlit
+        // sides readable without changing the assets. It is part of the
+        // reversible work light, not of the authored environment.
+        let inspection_fill = enabled.then(|| {
+            commands
+                .spawn((
+                    Name::new("Temporary source-graph inspection fill"),
+                    DirectionalLight {
+                        color: Color::srgb(0.82, 0.88, 1.0),
+                        illuminance: 12_000.0,
+                        shadow_maps_enabled: false,
+                        contact_shadows_enabled: false,
+                        ..default()
+                    },
+                    Transform::IDENTITY.looking_at(Vec3::new(0.55, -0.35, 0.34), Vec3::Y),
+                ))
+                .id()
+        });
         let mut camera = commands.entity(entity);
         if enabled {
             camera.insert(AmbientLight {
                 color: Color::srgb(0.8, 0.86, 1.0),
-                brightness: if fast_editing.is_some() {
-                    1_200.0
-                } else {
-                    250.0
-                },
+                // Physical cd/m², default 80. The former 1200 value was 15x
+                // the default and 6x a bright overcast sky; combined with the
+                // key it clipped the terrain to flat near-white.
+                brightness: if fast_editing.is_some() { 150.0 } else { 250.0 },
                 ..default()
             });
         } else if let Some(light) = &original {
@@ -144,6 +166,7 @@ fn apply(
             light: original,
             work_enabled: enabled,
             inspection_light,
+            inspection_fill,
         });
     }
 }

@@ -231,7 +231,7 @@ struct ManualSceneHandle(Handle<WorldAsset>);
 
 /// Source scenes mounted by the common engine, including ordinary module launches.
 #[derive(Component)]
-struct ModuleSourceGraph;
+pub(super) struct ModuleSourceGraph;
 
 /// Keep the first actual load refusal available to the session report, including
 /// failures raised before the first complete gameplay/renderer observation.

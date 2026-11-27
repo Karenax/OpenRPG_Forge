@@ -2,9 +2,17 @@
 //! Source mounting never falls back to ordinary PBR.
 use super::source_graph_draw_probe as probe;
 use super::source_graph_runtime::{self, RuntimePolicy, SourceClock};
-use bevy::{diagnostic::FrameCount, ecs as bevy_ecs, prelude::*};
+use bevy::{camera::Exposure, diagnostic::FrameCount, ecs as bevy_ecs, prelude::*};
 use forge_engine::{source_graph_context, source_graph_mount, source_graph_route};
 use std::{cell::RefCell, collections::BTreeMap};
+
+/// The asset preview keeps the authored environment but applies an optional
+/// inspection exposure offset. The former 30 klx editor key needed +0.75 EV100
+/// to tame the windows; the calibrated 3.2 klx rig no longer clips, so the
+/// offset is neutral and the offset mechanism remains available and reversible.
+const PREVIEW_EXPOSURE_OFFSET_EV: f32 = 0.0;
+const PREVIEW_FRAMING_TOLERANCE_M: f32 = 0.05;
+const PREVIEW_FRAMING_TIMEOUT_FRAMES: u32 = 300;
 
 enum Request {
     Show(
@@ -26,6 +34,44 @@ struct Active {
     started: u32,
     probe: Option<probe::Probe>,
     visible: bool,
+    camera: Option<Entity>,
+    framed_eye: Option<Vec3>,
+    framed: bool,
+    exposure: Option<PreviewExposure>,
+}
+
+/// Reversible inspection exposure owned by one active preview.
+struct PreviewExposure {
+    camera: Entity,
+    original: Exposure,
+}
+
+impl PreviewExposure {
+    fn apply(world: &mut World, camera: Entity) -> Option<Self> {
+        let original = *world.get::<Exposure>(camera)?;
+        let mut adjusted = original;
+        adjusted.ev100 = (adjusted.ev100 + PREVIEW_EXPOSURE_OFFSET_EV).clamp(-16.0, 32.0);
+        *world.get_mut::<Exposure>(camera)? = adjusted;
+        Some(Self { camera, original })
+    }
+
+    fn restore(self, world: &mut World) {
+        if let Some(mut exposure) = world.get_mut::<Exposure>(self.camera) {
+            *exposure = self.original;
+        }
+    }
+}
+
+fn editor_camera(world: &mut World) -> Option<Entity> {
+    let mut cameras = world.query_filtered::<(&Camera, Entity), (
+        With<Camera3d>,
+        Without<forge_engine::scene_camera::OffscreenSceneCamera>,
+        Without<forge_engine::ForgePlayerCamera>,
+    )>();
+    cameras
+        .iter(world)
+        .find(|(camera, _)| camera.is_active)
+        .map(|(_, entity)| entity)
 }
 pub(super) fn current_root(world: &World) -> Option<Entity> {
     world
@@ -132,13 +178,12 @@ fn mount(
     )
     .and_then(|host| host.ok_or_else(|| "Déclaration source absente au montage".to_owned()))
     .and_then(|host| {
-        let static_preview = physics.is_none()
-            && particles.is_none()
-            && host
-                .original_state
-                .as_ref()
-                .is_none_or(|state| state.lod_groups.is_empty());
-        let parts = static_preview.then(|| host.attached.primitives.clone());
+        // A camera-driven LOD may hide every level at the current overview
+        // distance. Probe the declared highest-detail level instead, so the
+        // first reveal is independent of the camera position. The visible
+        // scene still follows the LOD driver after it is revealed.
+        let probe_parts = host.probe_primitives(world);
+        let parts = (!probe_parts.is_empty()).then_some(probe_parts);
         source_graph_runtime::retain(world, host, policy).map_err(|failure| {
             failure.host.rollback_unpublished(world);
             failure.reason
@@ -154,6 +199,10 @@ fn mount(
         started: world.resource::<FrameCount>().0,
         probe: None,
         visible: false,
+        camera: None,
+        framed_eye: None,
+        framed: false,
+        exposure: None,
     })
 }
 
@@ -162,6 +211,9 @@ impl Active {
         world.entity_mut(self.root).insert(Visibility::Hidden);
         if let Some(probe) = self.probe {
             probe.finish(world);
+        }
+        if let Some(exposure) = self.exposure {
+            exposure.restore(world);
         }
         source_graph_runtime::release(world, self.root);
         world.despawn(self.root);
@@ -179,13 +231,16 @@ impl Active {
             None => return Ok(()),
         }
         if self.visible {
+            if !self.framed {
+                self.confirm_framed(world);
+            }
             return Ok(());
         }
         let Some(parts) = &self.parts else {
             return Ok(());
         };
         if self.probe.is_none() {
-            self.probe = probe::Probe::start(world, self.root, parts, probe::PREVIEW_LAYER)?;
+            self.probe = probe::Probe::start(world, self.root, parts, probe::PREVIEW_LAYER, true)?;
             if self.probe.is_none()
                 && world.resource::<FrameCount>().0.wrapping_sub(self.started) > 180
             {
@@ -211,13 +266,44 @@ impl Active {
                 probe.finish(world);
                 world.entity_mut(self.root).insert(Visibility::Inherited);
                 crate::authoring_camera::frame_preview_from(pivot, eye);
+                self.camera = editor_camera(world);
+                if let Some(camera) = self.camera {
+                    self.exposure = PreviewExposure::apply(world, camera);
+                }
+                self.framed_eye = Some(eye);
+                self.framed = false;
+                self.started = world.resource::<FrameCount>().0;
                 self.visible = true;
-                super::preview_status(
-                    "Aperçu source dessiné. Inspectez le modèle avec la rotation et le zoom.",
-                );
             }
         }
         Ok(())
+    }
+
+    /// Publish the drawn status only once the editor camera actually reached the
+    /// framing requested by the probe. The status used to be published in the
+    /// same frame as the camera request, before the low-power navigation system
+    /// consumed it, so a capture could still see the overview or a transient
+    /// unframed view.
+    fn confirm_framed(&mut self, world: &mut World) {
+        let Some(eye) = self.framed_eye else {
+            self.framed = true;
+            return;
+        };
+        let reached = self.camera.is_some_and(|camera| {
+            world
+                .get::<GlobalTransform>(camera)
+                .is_some_and(|transform| {
+                    transform.translation().distance(eye) <= PREVIEW_FRAMING_TOLERANCE_M
+                })
+        });
+        let timed_out = world.resource::<FrameCount>().0.wrapping_sub(self.started)
+            >= PREVIEW_FRAMING_TIMEOUT_FRAMES;
+        if reached || timed_out {
+            self.framed = true;
+            super::preview_status(
+                "Aperçu source dessiné. Inspectez le modèle avec la rotation et le zoom.",
+            );
+        }
     }
 }
 

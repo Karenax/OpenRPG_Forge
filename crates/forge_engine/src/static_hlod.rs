@@ -331,8 +331,9 @@ pub fn source_is_covered(world: &World, entity: Entity) -> bool {
     covered_sources(world).contains(&entity)
 }
 
-/// Inspect the complete replacement once for a host's inventory check. Calling
-/// this once avoids repeating a global transaction check for every primitive.
+/// Inspect the complete replacement once for a host's inventory check. Sources
+/// deliberately hidden by the admitted source LOD driver are accounted for,
+/// provided the parent remains visible; they are not replacement batches.
 #[must_use]
 pub fn covered_sources(world: &World) -> std::collections::BTreeSet<Entity> {
     let state = world.get_resource::<State>();
@@ -367,6 +368,13 @@ pub fn covered_sources(world: &World) -> std::collections::BTreeSet<Entity> {
                 replacement_ready
             } else {
                 collect::is_visible(world, entity, hidden)
+                    || (world
+                        .get::<crate::source_graph_lod::SourceLodCulled>(entity)
+                        .is_some()
+                        && world.get::<Visibility>(entity) == Some(&Visibility::Hidden)
+                        && world.get::<ChildOf>(entity).is_some_and(|parent| {
+                            collect::is_visible(world, parent.parent(), hidden)
+                        }))
             }
         })
         .collect()

@@ -1,6 +1,7 @@
 //! Temporary render policy for editing. It never changes authored content.
 pub(crate) mod frame_pressure;
 use bevy::{
+    camera::Exposure,
     ecs as bevy_ecs,
     pbr::ContactShadows,
     prelude::*,
@@ -72,11 +73,15 @@ fn ensure_daylight(
     }
     *initialized = true;
     if lights.is_empty() {
+        // Calibrated for the inspection exposure (EV100 13.8): a 55 klx key
+        // matches the sampled-terrain sun and keeps a 0.65-albedo surface below
+        // the tonemap shoulder. The source-graph fill is supplied by the
+        // reversible work light, so it is not duplicated here.
         commands.spawn((
             Name::new("Temporary editor daylight"),
             DirectionalLight {
                 color: Color::srgb(1.0, 0.96, 0.9),
-                illuminance: 30_000.0,
+                illuminance: 55_000.0,
                 shadow_maps_enabled: false,
                 contact_shadows_enabled: false,
                 ..default()
@@ -87,12 +92,28 @@ fn ensure_daylight(
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
-fn lighten_cameras(mut commands: Commands, cameras: Query<Entity, Added<Camera3d>>) {
-    for entity in &cameras {
+fn lighten_cameras(
+    mut commands: Commands,
+    cameras: Query<(Entity, Option<&Exposure>), Added<Camera3d>>,
+) {
+    for (entity, exposure) in &cameras {
         commands
             .entity(entity)
             .insert(Msaa::Off)
             .remove::<ContactShadows>();
+        // The sampled-terrain host always installs a 55 klx terrain sun. Bevy's
+        // default EV100 9.7 is calibrated for a much dimmer scene and clips that
+        // sun to flat white; 13.8 EV100 is the same exposure as the diagnostic
+        // probe's 3.2 klx key at EV100 9.7. Bevy registers Exposure as a
+        // required Camera3d component, so an "absent" component is not
+        // observable: calibrate only the untouched default and preserve any
+        // authored environment exposure.
+        let default_ev = Exposure::default().ev100;
+        let needs_calibration =
+            exposure.is_none_or(|value| (value.ev100 - default_ev).abs() < 0.001);
+        if needs_calibration {
+            commands.entity(entity).insert(Exposure { ev100: 13.8 });
+        }
     }
 }
 

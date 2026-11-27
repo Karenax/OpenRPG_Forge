@@ -3,6 +3,9 @@ use crate::asset_library_protocol::{
     LibraryModel, LibraryRequest, ModuleModelReply, ModuleModelRequest, vault_asset_id,
 };
 use forge_core::{AssetId, ContentHash};
+use forge_project::zone_authoring::placements::{
+    ParticlePackageReference, PhysicsPackageReference,
+};
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -429,22 +432,40 @@ pub(crate) fn VaultActions(
                     let _ = status.try_set(reason);
                     return;
                 }
-                if physics.is_some() {
-                    let _ = status.try_set("Placement avec collisions source : chargement persistant encore à qualifier.".into());
+                if physics.is_some() && particles.is_some() {
+                    let _ = status
+                        .try_set("Placement avec collisions et effets source indisponible.".into());
+                    return;
+                }
+                if physics.is_some() && head.corrections.physics.is_none() {
+                    let _ = status.try_set("Configurez et appliquez les collisions de la scène avant de placer ce modèle.".into());
                     return;
                 }
                 let reference = (model.asset_id, model.sha256);
-                let particle_pin = particles.as_ref().map(|payload| {
-                    Box::new(
-                        forge_project::zone_authoring::placements::ParticlePackageReference {
-                            schema_version: 1,
-                            carrier_sha256: payload.carrier_sha256,
-                            manifest_sha256: payload.manifest_sha256,
-                            package_sha256: payload.package_sha256,
-                        },
-                    )
+                let physics_pin = physics.as_ref().map(|payload| {
+                    Box::new(PhysicsPackageReference {
+                        schema_version: 1,
+                        carrier_sha256: payload.carrier_sha256,
+                        manifest_sha256: payload.manifest_sha256,
+                        package_sha256: payload.package_sha256,
+                    })
                 });
-                arm_placement(bindings, head, name, reference, particle_pin, close);
+                let particle_pin = particles.as_ref().map(|payload| {
+                    Box::new(ParticlePackageReference {
+                        schema_version: 1,
+                        carrier_sha256: payload.carrier_sha256,
+                        manifest_sha256: payload.manifest_sha256,
+                        package_sha256: payload.package_sha256,
+                    })
+                });
+                arm_placement(
+                    bindings,
+                    head,
+                    name,
+                    reference,
+                    (physics_pin, particle_pin),
+                    close,
+                );
             } else if super::preview::submit_scene_with_physics(
                 ticket,
                 model.id,
@@ -474,7 +495,10 @@ fn arm_placement(
     head: forge_project::zone_authoring::ZoneAuthoringHead,
     name: String,
     reference: (forge_core::AssetId, ContentHash),
-    particle_pin: Option<Box<forge_project::zone_authoring::placements::ParticlePackageReference>>,
+    packages: (
+        Option<Box<PhysicsPackageReference>>,
+        Option<Box<ParticlePackageReference>>,
+    ),
     close: Callback<()>,
 ) {
     // The regular projection reads this saved reference itself;
@@ -501,7 +525,7 @@ fn arm_placement(
                         },
                     ),
                     point,
-                    (None, particle_pin.clone()),
+                    packages.clone(),
                 )
             })();
             bindings.send.run(request);

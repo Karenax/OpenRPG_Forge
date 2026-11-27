@@ -64,6 +64,11 @@ pub(super) fn launch(expected: ContentHash, package: ContentHash) -> Result<u32,
     {
         return Err("Le module exporté ne correspond plus à la carte examinée.".into());
     }
+    let transport: ContentHash = receipt
+        .transport_manifest_sha256
+        .parse()
+        .map_err(|_| "Empreinte du manifeste de transport invalide.")?;
+    forge_delivery::module_runtime::verify_transport_revision(&loaded, transport)?;
     if forge_delivery::file_hash(&receipt.package_path)? != package.to_string() {
         return Err("Le package a changé pendant sa vérification ; refaire l’export.".into());
     }
@@ -137,6 +142,8 @@ fn module_command(
         .arg(expected.to_string())
         .arg("--expected-archive-sha256")
         .arg(archive_hash.to_string())
+        .arg("--expected-package-manifest-sha256")
+        .arg(&receipt.transport_manifest_sha256)
         .env("FORGE_GAME_REPORT_PATH", session.join("game-report.json"))
         .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(log));
@@ -164,6 +171,42 @@ fn clear_inherited_overrides(command: &mut Command, names: impl IntoIterator<Ite
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_playtest_passes_exact_transport_pin() {
+        let dir = std::env::temp_dir().join(format!("forge-playtest-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash: ContentHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .parse()
+            .unwrap();
+        let config = forge_studio_frontend::launch_configuration::GameConfiguration {
+            executable: dir.join("game.exe"),
+            content_root: dir.clone(),
+            session_root: dir.clone(),
+        };
+        let receipt = forge_delivery::module_builder::ExportedModule {
+            module_hash: None,
+            module_id: "7309ab30-12bf-58e4-a13a-03fba7274db0".parse().unwrap(),
+            area_id: "1e8cf6cb-0f7c-593b-9714-f72be007e147".parse().unwrap(),
+            head_hash: hash,
+            package_path: dir.join("module.orpmod"),
+            source_root: dir.clone(),
+            package_sha256: hash,
+            transport_manifest_sha256: hash.to_string(),
+        };
+        let command = module_command(&config, &receipt, &dir, hash, hash).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--expected-package-manifest-sha256" && w[1] == hash.to_string())
+        );
+        drop(command);
+        std::fs::remove_file(dir.join("game.log")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn inherited_display_override_is_removed_from_studio_playtest() {

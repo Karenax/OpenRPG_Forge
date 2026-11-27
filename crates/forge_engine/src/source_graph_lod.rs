@@ -3,6 +3,19 @@ use super::source_graph_state::{OriginalLodDriverPending, StatePlan};
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The source LOD driver deliberately hides this primitive for the current view.
+/// This is distinct from an unexpected hidden source or a replacement batch.
+#[derive(Component)]
+pub(crate) struct SourceLodCulled;
+
+/// True when the camera-driven LOD decision hides this primitive. A render
+/// probe may explicitly select the highest-detail level and must distinguish
+/// that presentation choice from an authored hidden node.
+#[must_use]
+pub fn is_lod_culled(world: &World, entity: Entity) -> bool {
+    world.get::<SourceLodCulled>(entity).is_some()
+}
+
 /// Explicit current viewport input; no camera is inferred from an asset name.
 #[derive(Clone, Copy)]
 pub struct LodCamera {
@@ -189,11 +202,23 @@ fn apply_visibility(
         }
     }
     for (entity, visible) in changes {
-        world.entity_mut(entity).insert(if visible {
-            Visibility::Inherited
+        let lod_culled = !visible
+            && world
+                .get::<super::source_graph_state::OriginalRendererState>(entity)
+                .is_some_and(|renderer| renderer.enabled && !renderer.force_rendering_off);
+        let mut primitive = world.entity_mut(entity);
+        if visible {
+            primitive
+                .insert(Visibility::Inherited)
+                .remove::<SourceLodCulled>();
         } else {
-            Visibility::Hidden
-        });
+            primitive.insert(Visibility::Hidden);
+            if lod_culled {
+                primitive.insert(SourceLodCulled);
+            } else {
+                primitive.remove::<SourceLodCulled>();
+            }
+        }
     }
     world.entity_mut(root).remove::<OriginalLodDriverPending>();
     Ok(())
@@ -320,6 +345,8 @@ mod tests {
             *world.get::<Visibility>(far_draw).unwrap(),
             Visibility::Hidden
         );
+        assert!(world.get::<SourceLodCulled>(far_draw).is_some());
+        assert!(world.get::<SourceLodCulled>(near_draw).is_none());
         assert!(world.get::<OriginalLodDriverPending>(root).is_none());
 
         let far = LodCamera {
@@ -345,6 +372,8 @@ mod tests {
             *world.get::<Visibility>(far_draw).unwrap(),
             Visibility::Inherited
         );
+        assert!(world.get::<SourceLodCulled>(near_draw).is_some());
+        assert!(world.get::<SourceLodCulled>(far_draw).is_none());
 
         state.lod_groups.get_mut(&0).unwrap()["levels"][1]["renderer_node_paths"][0] =
             serde_json::json!("root/missing");
@@ -368,5 +397,27 @@ mod tests {
             *world.get::<Visibility>(far_draw).unwrap(),
             Visibility::Inherited
         );
+        state.lod_groups.get_mut(&0).unwrap()["levels"][1]["renderer_node_paths"][0] =
+            serde_json::json!("root/far");
+        state.renderers.get_mut(&1).unwrap().enabled = false;
+        world
+            .get_mut::<super::super::source_graph_state::OriginalRendererState>(near_draw)
+            .unwrap()
+            .enabled = false;
+        update(
+            &mut world,
+            root,
+            &nodes,
+            &draws,
+            &state,
+            Mat4::IDENTITY,
+            &near,
+        )
+        .unwrap();
+        assert_eq!(
+            *world.get::<Visibility>(near_draw).unwrap(),
+            Visibility::Hidden
+        );
+        assert!(world.get::<SourceLodCulled>(near_draw).is_none());
     }
 }

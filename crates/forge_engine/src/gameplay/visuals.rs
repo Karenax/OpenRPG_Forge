@@ -146,6 +146,8 @@ pub(super) fn attach(
         commands.spawn((
             Name::new(format!("Governed gameplay visual · {id}")),
             WorldAssetRoot(visual.scene.clone()),
+            // Route skinned descendants through the same native caster as animated avatars.
+            crate::source_shadows::casters::scene::NativeSkinnedShadowRoot,
             visual.transform,
             ChildOf(body),
             GovernedGameplayVisual {

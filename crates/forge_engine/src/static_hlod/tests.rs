@@ -24,6 +24,29 @@ fn hash() -> ContentHash {
     "ab".repeat(32).parse().unwrap()
 }
 
+#[test]
+fn source_lod_culling_is_accounted_without_masking_hidden_ancestors() {
+    let (mut app, sources) = source_fixture();
+    let parent = app.world_mut().spawn(Visibility::Inherited).id();
+    app.world_mut().entity_mut(sources[0]).insert((
+        ChildOf(parent),
+        Visibility::Hidden,
+        crate::source_graph_lod::SourceLodCulled,
+    ));
+    assert!(source_is_covered(app.world(), sources[0]));
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(Visibility::Hidden);
+    assert!(!source_is_covered(app.world(), sources[0]));
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(Visibility::Inherited);
+    app.world_mut()
+        .entity_mut(sources[0])
+        .remove::<crate::source_graph_lod::SourceLodCulled>();
+    assert!(!source_is_covered(app.world(), sources[0]));
+}
+
 fn source_fixture() -> (App, Vec<Entity>) {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)

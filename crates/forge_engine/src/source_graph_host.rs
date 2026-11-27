@@ -16,7 +16,7 @@ use crate::{
     source_graph_scene_geometry::SourcePrimitiveKey,
 };
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 #[path = "../../forge_assets/tests/support/source_graph_fixture.rs"]
@@ -39,6 +39,43 @@ pub struct SourceSceneHost {
 struct ShadowLayer(usize);
 
 impl SourceSceneHost {
+    /// Highest-detail declared LOD primitives for a one-shot render probe.
+    /// The current camera LOD decision remains authoritative for the visible
+    /// scene; this selection only prevents a distant object from having no
+    /// enabled level when its projection is first qualified.
+    #[must_use]
+    pub fn probe_primitives(&self, world: &World) -> Vec<Entity> {
+        let Some(state) = &self.original_state else {
+            return self.attached.primitives.clone();
+        };
+        if state.lod_groups.is_empty() {
+            return self.attached.primitives.clone();
+        }
+        let Some(indices) = state.first_lod_level_nodes() else {
+            return self.attached.primitives.clone();
+        };
+        let nodes: BTreeSet<Entity> = indices
+            .iter()
+            .filter_map(|index| self.attached.nodes.get(index).copied())
+            .collect();
+        let selected: Vec<Entity> = self
+            .attached
+            .primitives
+            .iter()
+            .copied()
+            .filter(|primitive| {
+                world
+                    .get::<ChildOf>(*primitive)
+                    .is_some_and(|parent| nodes.contains(&parent.parent()))
+            })
+            .collect();
+        if selected.is_empty() {
+            self.attached.primitives.clone()
+        } else {
+            selected
+        }
+    }
+
     /// Roll back a just-mounted, unpublished host while preserving its root.
     /// The caller must not attach foreign children before this transaction ends.
     pub fn rollback_unpublished(mut self, world: &mut World) {

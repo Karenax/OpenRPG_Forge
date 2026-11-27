@@ -394,8 +394,8 @@ mod reconstructed_budget_tests {
         };
         let mut files = BTreeMap::new();
         let mut remaining = 3;
-        let error = capture_reconstructed_payload(model, id, pin, &mut files, &mut remaining)
-            .unwrap_err();
+        let error =
+            capture_reconstructed_payload(model, id, pin, &mut files, &mut remaining).unwrap_err();
         assert_eq!(error, "L’export du Vault dépasse son budget de fichiers.");
         assert!(files.is_empty());
         assert_eq!(remaining, 3);

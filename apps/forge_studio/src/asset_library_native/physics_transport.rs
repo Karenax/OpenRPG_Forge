@@ -116,7 +116,15 @@ impl Library {
                 )?
             };
             let declared = &asset.profile["source_physics_package"];
-            let path = self.safe_from(&self.root, required(declared, "path")?)?;
+            let declared_model = self.safe_absolute(
+                asset
+                    .model_path
+                    .as_deref()
+                    .ok_or_else(|| "référence de modèle absente".to_owned())?,
+            )?;
+            let base = self
+                .asset_root_from_model(&declared_model, required(&asset.catalog_asset, "model")?)?;
+            let path = self.registered_package_path(&base, required(declared, "path")?)?;
             let wire = forge_delivery::vault_storage::read_file(
                 &self.root,
                 &path,
@@ -177,7 +185,19 @@ impl Library {
         {
             return Err("Pins physiques différents de la fiche".into());
         }
-        let path = self.safe_from(&self.root, required(declared, "path")?)?;
+        let path = {
+            let declared_model = self.safe_absolute(
+                detail
+                    .model_path
+                    .as_deref()
+                    .ok_or_else(|| "référence de modèle absente".to_owned())?,
+            )?;
+            let base = self.asset_root_from_model(
+                &declared_model,
+                required(&detail.catalog_asset, "model")?,
+            )?;
+            self.registered_package_path(&base, required(declared, "path")?)?
+        };
         let wire = forge_delivery::vault_storage::read_file(
             &self.root,
             &path,

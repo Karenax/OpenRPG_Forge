@@ -251,6 +251,21 @@ impl SourceSceneResidents {
             .map(|resident| resident.host.attached.primitives.as_slice())
     }
 
+    /// Highest-detail declared LOD primitives for a disposable render probe.
+    /// This never changes the camera-driven LOD selection.
+    #[must_use]
+    pub fn probe_primitives_for_carrier(
+        &self,
+        root: Entity,
+        carrier: forge_core::ContentHash,
+        world: &World,
+    ) -> Option<Vec<Entity>> {
+        self.scenes
+            .get(&root)
+            .filter(|resident| resident.host.carrier_sha256 == carrier)
+            .map(|resident| resident.host.probe_primitives(world))
+    }
+
     /// Exact resident primitives and their verified derived shadow proxies.
     pub fn owned_draws(&self, world: &World) -> Result<BTreeSet<Entity>, String> {
         let mut draws = BTreeSet::new();

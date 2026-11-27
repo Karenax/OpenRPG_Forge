@@ -51,6 +51,7 @@ struct Config {
     #[serde(default)]
     replay_by_area: std::collections::BTreeMap<forge_core::AreaId, Replay>,
     quic_certificate: Option<String>,
+    quic_certificate_pin: Option<[u8; 16]>,
     #[serde(default = "default_player_count")]
     player_count: usize,
 }
@@ -311,7 +312,10 @@ impl Client {
                     .ok_or("Scénario coopératif absent pour cette carte.")?,
             );
         }
-        if (config.quic_certificate.is_none() && !config.address.ip().is_loopback())
+        if (config.quic_certificate.is_none()
+            && config.quic_certificate_pin.is_none()
+            && !config.address.ip().is_loopback())
+            || (config.quic_certificate.is_some() && config.quic_certificate_pin.is_some())
             || config.address.ip().is_unspecified()
             || config.address.port() == 0
             || !(MIN_COOPERATIVE_PLAYERS..=MAX_COOPERATIVE_PLAYERS).contains(&config.player_count)
@@ -320,11 +324,10 @@ impl Client {
         {
             return Err("Adresse, place et clé valides requises. Une adresse hors boucle locale exige un certificat de partie.".into());
         }
-        let quic = config
-            .quic_certificate
-            .as_deref()
-            .map(quic::Client::new)
-            .transpose()?;
+        let quic = match config.quic_certificate_pin {
+            Some(pin) => Some(quic::Client::with_pin(pin)?),
+            None => config.quic_certificate.as_deref().map(quic::Client::new).transpose()?,
+        };
         if let Some(replay) = &config.replay {
             if !cfg!(feature = "qualification")
                 || std::env::var_os("FORGE_COOPERATIVE_ROLE").is_some()
@@ -636,11 +639,16 @@ impl Client {
 }
 
 impl Client {
-    pub(in crate::module_game) fn blocks_story_movement(
+    pub(in crate::module_game) fn is_admitted(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
+    pub(in crate::module_game) fn blocks_player_movement(
         &self,
         keys: &ButtonInput<KeyCode>,
     ) -> bool {
-        self.story.blocks_movement()
+        !self.is_admitted()
+            || self.story.blocks_movement()
             || (keys.just_pressed(KeyCode::KeyT) && self.has_speakers())
             || (keys.just_pressed(KeyCode::KeyJ) && self.story.quest_count() > 0)
     }
@@ -775,26 +783,7 @@ fn spawn(
         },
         BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.92)),
     ));
-    commands.spawn((
-        story::StoryPanel,
-        Text::new(""),
-        TextFont {
-            font,
-            font_size: FontSize::Px(17.0),
-            ..default()
-        },
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: px(18.0),
-            left: px(18.0),
-            width: percent(84.0),
-            max_width: px(720.0),
-            padding: UiRect::all(px(14.0)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.96)),
-        Visibility::Hidden,
-    ));
+    story::spawn_panel(&mut commands, font);
 }
 
 fn controls(
@@ -807,7 +796,7 @@ fn controls(
 ) {
     if keys.just_pressed(KeyCode::F2) || graphics.as_ref().is_some_and(|graphics| graphics.open) {
         client.story.close();
-    } else if !client.story_input(&keys) {
+    } else if client.is_admitted() && !client.story_input(&keys) {
         if keys.just_pressed(KeyCode::KeyE) {
             client.pickup_nearest();
         }
@@ -818,7 +807,7 @@ fn controls(
             client.cross_nearest();
         }
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if keys.just_pressed(KeyCode::KeyR) && !client.disconnected_by_host {
         reconnect(&mut client);
     }
     if client.config.replay.is_none() {
@@ -959,7 +948,16 @@ fn receive_state(
     }
     let now = Instant::now();
     let Some(mut link) = client.link.take() else {
-        client.link = client.connect(now).ok().flatten();
+        match client.connect(now) {
+            Ok(link) => client.link = link,
+            Err(error) => {
+                debug!(%error, "Cooperative connection attempt failed");
+                if matches!(client.status.as_str(), "Connexion…" | "Reconnexion…") {
+                    client.status =
+                        "Serveur injoignable. Vérifiez le réseau et le code d’invitation.".into();
+                }
+            }
+        }
         return;
     };
     let Ok(replies) = link.receive::<Response>() else {
@@ -1049,6 +1047,10 @@ fn receive_state(
         _ => None,
     };
     if let Some(mut snapshot) = last {
+        if !snapshot.players[client.config.seat].online {
+            reconnect(client);
+            return;
+        }
         if combat.as_ref().is_some_and(|view| {
             view.enemy_vitality.len() != client.enemy_count
                 || view.stamina.len() != client.config.player_count
@@ -1098,14 +1100,6 @@ fn receive_state(
         client.receive_dialogue(sequence, offer);
     }
     if client.last_snapshot_at.elapsed() > Duration::from_secs(3) {
-        reconnect(client);
-        return;
-    }
-    if client
-        .snapshot
-        .as_ref()
-        .is_some_and(|snapshot| !snapshot.players[client.config.seat].online)
-    {
         reconnect(client);
         return;
     }
@@ -1237,6 +1231,7 @@ fn accept_snapshot(
             client.last_action = own.action;
         }
         client.status = "Partie rejointe".into();
+        info!(seat = client.config.seat + 1, "Cooperative server admitted player");
         client.event(if client.joined == 1 { "join" } else { "resume" }, None);
     }
     if let Some(action) = own.action
@@ -1509,26 +1504,25 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
     let Ok(mut label) = label.single_mut() else {
         return;
     };
-    let counts = client.snapshot.as_ref().map_or((0, 0), |snapshot| {
-        (
-            snapshot
-                .players
-                .iter()
-                .filter(|player| player.online)
-                .count(),
-            snapshot.players[client.config.seat].inventory,
-        )
-    });
+    let Some(snapshot) = &client.snapshot else {
+        let mut value = format!("Multijoueur · Hors connexion\n{}", client.status);
+        if !client.disconnected_by_host {
+            value.push_str("\nR Réessayer");
+        }
+        if label.0 != value {
+            label.0 = value;
+        }
+        return;
+    };
+    let online = snapshot.players.iter().filter(|player| player.online).count();
+    let inventory = snapshot.players[client.config.seat].inventory;
     let mut value = if client.destination.is_some() {
-        let players = if counts.0 > 1 { "joueurs" } else { "joueur" };
-        format!(
-            "{} {players} dans la zone · Inventaire {}",
-            counts.0, counts.1
-        )
+        let players = if online > 1 { "joueurs" } else { "joueur" };
+        format!("{online} {players} dans la zone · Inventaire {inventory}")
     } else {
         format!(
-            "Coopération · {}/{} · Inventaire {}",
-            counts.0, client.config.player_count, counts.1
+            "Multijoueur · Connecté · {online}/{} · Inventaire {inventory}",
+            client.config.player_count
         )
     };
     if let Some(combat) = &client.combat
@@ -1550,8 +1544,8 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
     if client.enemy_count > 0 {
         value.push_str(" · F Attaquer");
     }
-    if client.has_speakers() {
-        value.push_str(" · T Parler");
+    if let Some(npc) = client.nearest_speaker() {
+        let _ = write!(value, "\nT Parler à {}", npc.name);
     }
     if client.story.quest_count() > 0 {
         value.push_str(" · J Journal");

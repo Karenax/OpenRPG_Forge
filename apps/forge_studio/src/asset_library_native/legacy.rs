@@ -54,14 +54,18 @@ pub(super) fn reconstruct_inline(recipe: &Value, expected: &str) -> Result<Vec<u
     {
         return Err("recette historique incohérente".into());
     }
-    let encoded = recipe.get("data_hex").and_then(Value::as_str).ok_or("modèle historique absent")?;
+    let encoded = recipe
+        .get("data_hex")
+        .and_then(Value::as_str)
+        .ok_or("modèle historique absent")?;
     if encoded.is_empty() || encoded.len() > 2 * MAX_INLINE {
         return Err("modèle historique trop grand".into());
     }
     let bytes = hex_decode(encoded)?;
     let end = prefix_end(&bytes)?;
     let tail = bytes.get(end..).ok_or("GLB historique tronqué")?;
-    if tail.len() < 8 || u32_at(tail, 4)? != 0x004e_4942
+    if tail.len() < 8
+        || u32_at(tail, 4)? != 0x004e_4942
         || (u32_at(tail, 0)? as usize).checked_add(8) != Some(tail.len())
         || u32_at(&bytes, 8)? as usize != bytes.len()
         || recipe.get("logical_bytes").and_then(Value::as_u64) != Some(bytes.len() as u64)

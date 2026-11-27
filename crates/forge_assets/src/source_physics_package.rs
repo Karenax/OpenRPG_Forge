@@ -58,8 +58,7 @@ impl SourcePhysicsPackage {
         if bytes_sha256(carrier) != self.carrier_sha256 {
             return Err("Physics package carrier differs".into());
         }
-        let glb = crate::source_graph_glb::read_source_graph_glb_with_budget(carrier, budget)?
-            .ok_or("Source physics carrier declaration absent")?;
+        let glb = crate::source_graph_glb::read_physics_carrier_with_budget(carrier, budget)?;
         let mut used = BTreeSet::new();
         let components = crate::source_physics_transport::read_source_physics_transport(
             &self.manifest,

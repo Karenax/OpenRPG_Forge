@@ -10,6 +10,54 @@ const PAGE_CHARS: usize = 340;
 #[derive(Component)]
 pub(super) struct StoryPanel;
 
+#[derive(Component)]
+pub(super) enum StoryLine {
+    Title,
+    Body,
+    Controls,
+}
+
+pub(super) fn spawn_panel(commands: &mut Commands, font: FontSource) {
+    commands
+        .spawn((
+            StoryPanel,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(24.0),
+                left: percent(8.0),
+                width: percent(84.0),
+                max_width: px(720.0),
+                padding: UiRect::all(px(20.0)),
+                border: UiRect::all(px(1.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(10.0),
+                ..default()
+            },
+            BorderColor::all(Color::srgb(0.56, 0.46, 0.29)),
+            BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.97)),
+            Visibility::Hidden,
+            GlobalZIndex(2),
+        ))
+        .with_children(|panel| {
+            for (line, size, color) in [
+                (StoryLine::Title, 24.0, Color::srgb(1.0, 0.85, 0.58)),
+                (StoryLine::Body, 18.0, Color::srgb(0.97, 0.97, 0.95)),
+                (StoryLine::Controls, 15.0, Color::srgb(0.76, 0.83, 0.88)),
+            ] {
+                panel.spawn((
+                    line,
+                    Text::new(""),
+                    TextColor(color),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: FontSize::Px(size),
+                        ..default()
+                    },
+                ));
+            }
+        });
+}
+
 enum Panel {
     Dialogue { offer: DialogueOffer, choice: usize },
     Journal { quest: usize },
@@ -166,9 +214,13 @@ impl Client {
                 self.story.page = self.story.page.saturating_sub(1);
             }
             if keys.just_pressed(KeyCode::Enter)
-                && let Some(Panel::Dialogue { choice, .. }) = &self.story.panel
+                && let Some(Panel::Dialogue { offer, choice }) = &self.story.panel
             {
-                self.choose_dialogue(*choice);
+                if offer.choices.is_empty() {
+                    self.story.close();
+                } else {
+                    self.choose_dialogue(*choice);
+                }
             }
             return true;
         }
@@ -191,12 +243,18 @@ impl Client {
         if self.pending_action.is_some() || self.awaiting_action.is_some() {
             return;
         }
-        let Some(snapshot) = &self.snapshot else {
-            return;
-        };
+        if let Some(speaker) = self.nearest_speaker().map(|npc| npc.id) {
+            self.story.waiting = true;
+            self.pending_action = Some((Intent::Talk(speaker), Instant::now()));
+        } else {
+            self.status = "Aucun personnage à portée.".into();
+        }
+    }
+
+    pub(super) fn nearest_speaker(&self) -> Option<&Npc> {
+        let snapshot = self.snapshot.as_ref()?;
         let position = Vec3::from_array(snapshot.players[self.config.seat].position);
-        let target = self
-            .npcs
+        self.npcs
             .iter()
             .filter(|npc| npc.dialogue.is_some())
             .filter_map(|npc| {
@@ -210,15 +268,10 @@ impl Client {
                     return None;
                 }
                 let distance = npc.position.distance_squared(position);
-                (distance <= self.story.range_squared).then_some((npc.id, distance))
+                (distance <= self.story.range_squared).then_some((npc, distance))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((speaker, _)) = target {
-            self.story.waiting = true;
-            self.pending_action = Some((Intent::Talk(speaker), Instant::now()));
-        } else {
-            self.status = "Aucun personnage à portée.".into();
-        }
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(npc, _)| npc)
     }
 
     pub(super) fn open_journal(&mut self, index: usize) {
@@ -294,9 +347,10 @@ impl Client {
 
 pub(super) fn render_story(
     mut client: ResMut<Client>,
-    mut menu: Query<(&mut Text, &mut Visibility), With<StoryPanel>>,
+    mut menu: Query<&mut Visibility, With<StoryPanel>>,
+    mut labels: Query<(&StoryLine, &mut Text)>,
 ) {
-    let Ok((mut label, mut visibility)) = menu.single_mut() else {
+    let Ok(mut visibility) = menu.single_mut() else {
         return;
     };
     if !client.story.blocks_movement() {
@@ -305,7 +359,7 @@ pub(super) fn render_story(
         }
         return;
     }
-    let value = match &client.story.panel {
+    let (title, body, controls) = match &client.story.panel {
         Some(Panel::Dialogue { offer, choice }) => {
             let Some(npc) = client.npcs.iter().find(|npc| npc.id == offer.speaker) else {
                 return;
@@ -313,28 +367,41 @@ pub(super) fn render_story(
             let Some(node) = client.story.node(npc, offer) else {
                 return;
             };
-            let body = offer
+            let responses = offer
                 .choices
-                .get(*choice)
-                .and_then(|id| node.choices.iter().find(|item| item.id == *id))
-                .map_or_else(
-                    || format!("{}\n\nAucune réponse disponible.", node.text),
-                    |item| {
-                        format!(
-                            "{}\n\nRéponse {}/{}\n{}",
-                            node.text,
-                            choice + 1,
-                            offer.choices.len(),
-                            item.text
-                        )
-                    },
-                );
+                .iter()
+                .filter_map(|id| node.choices.iter().find(|item| item.id == *id))
+                .collect::<Vec<_>>();
+            let mut body = node.text.clone();
+            if (responses.len() <= 4
+                && responses.iter().all(|item| item.text.chars().count() <= 64))
+                && (body.chars().count()
+                    + responses
+                        .iter()
+                        .map(|item| item.text.chars().count() + 4)
+                        .sum::<usize>()
+                    + 2
+                    <= PAGE_CHARS)
+            {
+                for (index, item) in responses.iter().enumerate() {
+                    let prefix = if index == *choice { "\n› " } else { "\n  " };
+                    body.push_str(prefix);
+                    body.push_str(&item.text);
+                }
+            } else if let Some(item) = responses.get(*choice) {
+                body.push_str(&format!(
+                    "\n\nRéponse {}/{}\n{}",
+                    choice + 1,
+                    responses.len(),
+                    item.text
+                ));
+            }
             let keys = if offer.choices.is_empty() {
-                "Échap Fermer"
+                "Entrée ou Échap pour fermer"
             } else {
                 "↑ ↓ Réponse · Entrée Choisir · Échap Fermer"
             };
-            panel_text(&npc.name, &body, keys, client.story.page)
+            (npc.name.clone(), body, keys)
         }
         Some(Panel::Journal { quest }) => {
             let body = if client.story.campaign.is_some() {
@@ -365,22 +432,32 @@ pub(super) fn render_story(
             } else {
                 "Échap Fermer"
             };
-            panel_text(&title, &body, controls, client.story.page)
+            (title, body, controls)
         }
-        None => ("Ouverture du dialogue…\nÉchap Fermer".into(), 0),
+        None => (
+            "Discussion".into(),
+            "Ouverture du dialogue…".into(),
+            "Échap Fermer",
+        ),
     };
-    if client.story.page != value.1 {
-        client.story.page = value.1;
-    }
-    if label.0 != value.0 {
-        label.0 = value.0;
+    let (body, controls, page) = panel_text(&body, controls, client.story.page);
+    client.story.page = page;
+    for (line, mut label) in &mut labels {
+        let value = match line {
+            StoryLine::Title => &title,
+            StoryLine::Body => &body,
+            StoryLine::Controls => &controls,
+        };
+        if &label.0 != value {
+            label.0.clone_from(value);
+        }
     }
     if *visibility != Visibility::Visible {
         *visibility = Visibility::Visible;
     }
 }
 
-fn panel_text(title: &str, body: &str, controls: &str, page: usize) -> (String, usize) {
+fn panel_text(body: &str, controls: &str, page: usize) -> (String, String, usize) {
     let count = body.chars().count().div_ceil(PAGE_CHARS).max(1);
     let page = page.min(count - 1);
     let fragment: String = body
@@ -388,10 +465,10 @@ fn panel_text(title: &str, body: &str, controls: &str, page: usize) -> (String, 
         .skip(page * PAGE_CHARS)
         .take(PAGE_CHARS)
         .collect();
-    let mut value = format!("{title}\n\n{fragment}\n\n{controls}");
+    let mut value = controls.to_owned();
     if count > 1 {
         use std::fmt::Write as _;
         let _ = write!(value, " · Page préc./suiv. {}/{}", page + 1, count);
     }
-    (value, page)
+    (fragment, value, page)
 }

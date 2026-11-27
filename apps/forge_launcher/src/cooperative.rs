@@ -1,4 +1,5 @@
 mod metrics;
+mod invitation;
 
 use crate::play::{self, GameProcess};
 use forge_core::document_store::{DocumentStore, StoreError};
@@ -55,6 +56,7 @@ struct Authority {
     record: Option<AuthorityRecord>,
     attached_observation: Option<AttachedObservation>,
     resources: ResourceProbe,
+    code_digest: Option<[u8; 32]>,
 }
 
 struct HostEndpoint {
@@ -164,6 +166,8 @@ pub(super) struct ClientConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     quic_certificate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    quic_certificate_pin: Option<[u8; 16]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     player_count: Option<usize>,
 }
 
@@ -174,7 +178,11 @@ impl Cooperative {
             None => None,
         };
         if let Some(saved) = outcome {
-            self.authority = None;
+            if let Some(host) = self.authority.take()
+                && host.code_digest.is_some()
+            {
+                invitation::clear_code_digest(&host.stop);
+            }
             self.notice = if saved {
                 "Partie fermée. Campagne enregistrée.".into()
             } else {
@@ -211,6 +219,7 @@ impl Cooperative {
         let stop = record.stop_path(Path::new(profile))?;
         let stopping = stop.try_exists().map_err(|error| error.to_string())?;
         let internet = read_internet_endpoint(&stop, &record)?;
+        let code_digest = invitation::read_code_digest(&stop)?;
         self.authority = Some(Authority {
             child: None,
             pid: record.pid,
@@ -232,6 +241,7 @@ impl Cooperative {
             record: Some(record),
             attached_observation: Some(observation),
             resources: ResourceProbe::default(),
+            code_digest,
         });
         self.notice = if stopping {
             "Fermeture de la partie et enregistrement de la campagne…".into()
@@ -276,6 +286,7 @@ impl Cooperative {
             .as_ref()
             .filter(|host| !host.stopping)
             .map_or_else(|| (Vec::new(), false), Authority::display_invitations);
+        let custom_code = self.authority.as_ref().is_some_and(|host| host.code_digest.is_some());
         Ok(LauncherResponse::CooperativeStatus {
             hosted: self.authority.is_some(),
             stopping: self.authority.as_ref().is_some_and(|host| host.stopping),
@@ -286,6 +297,7 @@ impl Cooperative {
             } else {
                 Vec::new()
             },
+            custom_code,
             can_replace_invitation,
             can_disconnect_guest: can_replace_invitation
                 && self
@@ -298,6 +310,7 @@ impl Cooperative {
         })
     }
 
+    #[allow(clippy::too_many_arguments, reason = "Host settings are shared with legacy launch commands")]
     pub(super) fn start_host(
         &mut self,
         id: ProjectId,
@@ -306,6 +319,7 @@ impl Cooperative {
         internet: Option<&CooperativeInternet>,
         player_count: usize,
         recovery: Option<CampaignRecovery>,
+        code: Option<&str>,
     ) -> Result<LauncherResponse, String> {
         if !matches!(player_count, TWO_PLAYERS | FOUR_PLAYERS) {
             return Err("Choisissez une partie à deux ou à quatre joueurs.".into());
@@ -389,6 +403,18 @@ impl Cooperative {
             }
         };
         endpoint.internet = advertised;
+        let code_digest = if let Some(code) = code {
+            match invitation::prepare(&session, &endpoint, code) {
+                Ok(digest) => Some(digest),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let pid = child.id();
         let record = match read_authority(&scope) {
             Ok(AuthorityState::Held(Some(record)))
@@ -434,6 +460,7 @@ impl Cooperative {
             record,
             attached_observation,
             resources: ResourceProbe::default(),
+            code_digest,
         });
         let opened = if advertised.is_some() {
             "Serveur ouvert. Le code utilise l’adresse Internet indiquée."
@@ -479,6 +506,7 @@ impl Cooperative {
                 seat: 0,
                 key,
                 quic_certificate: host.endpoint.certificate.clone(),
+                quic_certificate_pin: None,
                 player_count: (host.keys.len() == FOUR_PLAYERS).then_some(FOUR_PLAYERS),
             },
         ))
@@ -519,7 +547,11 @@ impl Cooperative {
         };
         host.invitation_command(&command)?;
         let player_count = host.keys.len();
-        self.notice = if disconnect {
+        self.notice = if host.code_digest.is_some() && disconnect {
+            "Déconnexion demandée. Nouvelle adresse disponible.".into()
+        } else if host.code_digest.is_some() {
+            "Nouvelle adresse disponible pour l’invité.".into()
+        } else if disconnect {
             "Déconnexion demandée. Nouveau code disponible.".into()
         } else {
             "Nouveau code disponible pour l’invité.".into()
@@ -553,6 +585,14 @@ impl Cooperative {
 }
 
 impl Authority {
+    fn guest_address(&self, key: &str, seat: usize) -> String {
+        if let Some(digest) = &self.code_digest {
+            invitation::encode(&self.endpoint, key, seat, self.keys.len(), digest).unwrap_or_default()
+        } else {
+            self.endpoint.invitation(key, seat, self.keys.len())
+        }
+    }
+
     fn can_disconnect_guest(&self) -> bool {
         self.record
             .as_ref()
@@ -585,7 +625,6 @@ impl Authority {
     }
 
     fn display_invitations(&self) -> (Vec<String>, bool) {
-        let count = self.keys.len();
         if self.live_invitation_control() {
             return self
                 .invitation_command(&InvitationCommand::Read)
@@ -601,7 +640,7 @@ impl Authority {
                                     if entry.expired {
                                         String::new()
                                     } else {
-                                        self.endpoint.invitation(&entry.key, seat, count)
+                                        self.guest_address(&entry.key, seat)
                                     }
                                 })
                                 .collect(),
@@ -615,7 +654,7 @@ impl Authority {
                 .iter()
                 .enumerate()
                 .skip(1)
-                .map(|(seat, key)| self.endpoint.invitation(key, seat, count))
+            .map(|(seat, key)| self.guest_address(key, seat))
                 .collect(),
             false,
         )
@@ -687,8 +726,13 @@ pub(super) fn join(
     id: ProjectId,
     profile: Option<&str>,
     invitation: &str,
+    code: Option<&str>,
 ) -> Result<LauncherResponse, String> {
-    let config = parse_invitation(invitation)?;
+    let config = if invitation.contains('#') {
+        invitation::decode(invitation, code.unwrap_or_default())?
+    } else {
+        parse_invitation(invitation)?
+    };
     let root = play::distribution_root()?;
     let installed = standalone::game_view_for_profile(&root, Some(id), profile)?;
     Ok(play::launch_cooperative(
@@ -754,6 +798,7 @@ fn parse_invitation(invitation: &str) -> Result<ClientConfig, String> {
         seat,
         key: key.to_owned(),
         quic_certificate: certificate,
+        quic_certificate_pin: None,
         player_count: four_players.then_some(FOUR_PLAYERS),
     })
 }

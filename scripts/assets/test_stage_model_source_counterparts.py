@@ -54,6 +54,20 @@ class CounterpartStageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.prepare(self.root, self.mapping, {'demo.variant-deadbeef.other'})
 
+    def test_refuses_an_alias_that_would_reuse_the_model_identity(self):
+        self.source['id'] = self.owner['id']
+        self.source['pack_id'] = 'demo'
+        self.mapping['rows'][0]['source_id'] = self.owner['id']
+        source_raw = json.dumps({'assets': [self.source]}).encode()
+        (self.metadata / 'sources.json').write_bytes(source_raw)
+        pointer = {'path': 'metadata/sources.json', 'sha256': storage.sha(source_raw)}
+        self.mapping['source_registry_sha256'] = storage.sha(
+            json.dumps(pointer).encode())
+        (self.metadata / 'asset-source-support-registry.v1.json').write_bytes(
+            json.dumps(pointer).encode())
+        with self.assertRaisesRegex(ValueError, 'source provenance promotion'):
+            stage.prepare(self.root, self.mapping, {self.source['id']})
+
     def test_variant_marker_is_bounded(self):
         self.assertEqual(stage.counterpart_identity('demo.variant-1234.prefab-x-lod1'), 'demo.prefab-x-lod1')
         self.assertNotEqual(stage.counterpart_identity('demo.variant-nope.prefab-x'), 'demo.prefab-x')

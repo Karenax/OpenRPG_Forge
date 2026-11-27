@@ -178,7 +178,7 @@ fn check(
                 .ok_or("No static primitives for pinned carrier")?
                 .to_vec();
             if let Some(probe) =
-                draw::Probe::start(app.world_mut(), root, &parts, draw::PLACEMENT_LAYER)?
+                draw::Probe::start(app.world_mut(), root, &parts, draw::PLACEMENT_LAYER, false)?
             {
                 break (probe, parts, registered);
             }

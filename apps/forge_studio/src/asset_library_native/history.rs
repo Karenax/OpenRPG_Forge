@@ -28,8 +28,7 @@ impl Library {
         let raw = super::read_limited(&compressed, super::MAX_JSON)?;
         let mut gzip = flate2::read::GzDecoder::new(raw.as_slice()).take(super::MAX_JSON + 1);
         let mut decoded = Vec::new();
-        gzip
-            .read_to_end(&mut decoded)
+        gzip.read_to_end(&mut decoded)
             .map_err(|error| format!("métadonnées historiques compressées invalides: {error}"))?;
         *total = total.saturating_add(decoded.len() as u64);
         if decoded.len() as u64 > super::MAX_JSON

@@ -54,37 +54,99 @@ fn counterpart_identity(id: &str) -> String {
     id.to_owned()
 }
 
+// A unified converted model may own its historical numerical LOD identities
+// (`<owner>-lod1`, `<owner>-lod2`, ...). The canonical medieval importer
+// records those LOD source cards as `converted_counterpart` aliases of the
+// unified owner. This is an explicit child identity, not a separate family.
+fn numeric_lod_alias(owner: &str, retired: &str) -> bool {
+    let Some(number) = retired
+        .strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix("-lod"))
+    else {
+        return false;
+    };
+    !number.is_empty()
+        && number.len() <= 3
+        && !number.starts_with('0')
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 // Compare the Unity asset path while retaining every segment except the render
 // pipeline. The Vault prefix on source_file is not part of the Unity path.
 fn pipeline_asset_key(path: &str) -> Option<String> {
     let normalized = path.replace('\\', "/").to_ascii_lowercase();
-    let start = if normalized.starts_with("assets/") { 0 } else { normalized.find("/assets/")? + 1 };
+    let start = if normalized.starts_with("assets/") {
+        0
+    } else {
+        normalized.find("/assets/")? + 1
+    };
     let asset = &normalized[start..];
     let mut found = false;
     let mut result = Vec::new();
     for part in asset.split('/') {
-        if part.is_empty() || part == "." || part == ".." { return None; }
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
         if matches!(part, "urp" | "hdrp" | "hdrp(default)" | "hdrp (default)") {
-            if found { return None; }
+            if found {
+                return None;
+            }
             found = true;
             result.push("<pipeline>");
-        } else { result.push(part); }
+        } else {
+            result.push(part);
+        }
     }
     found.then(|| result.join("/"))
 }
 
-fn converted_pipeline_counterpart(owner: &Value, source: &Value, variation: &Value, owner_pack: &str) -> bool {
-    let Some(source_pack) = source.get("pack_id").and_then(Value::as_str) else { return false; };
-    if source_pack.split(".variant-").next() != owner_pack.split(".variant-").next() { return false; }
-    let Some(owner_prefab) = owner.get("source_prefab").and_then(Value::as_str).and_then(pipeline_asset_key) else { return false; };
-    let Some(source_prefab) = source.get("source_file").and_then(Value::as_str).and_then(pipeline_asset_key) else { return false; };
-    let Some(owner_mesh) = owner.get("source_fbx").and_then(Value::as_str).and_then(pipeline_asset_key) else { return false; };
-    let Some(components) = source.get("source_components").and_then(Value::as_array) else { return false; };
-    if components.len() != 1 { return false; }
+fn converted_pipeline_counterpart(
+    owner: &Value,
+    source: &Value,
+    variation: &Value,
+    owner_pack: &str,
+) -> bool {
+    let Some(source_pack) = source.get("pack_id").and_then(Value::as_str) else {
+        return false;
+    };
+    if source_pack.split(".variant-").next() != owner_pack.split(".variant-").next() {
+        return false;
+    }
+    let Some(owner_prefab) = owner
+        .get("source_prefab")
+        .and_then(Value::as_str)
+        .and_then(pipeline_asset_key)
+    else {
+        return false;
+    };
+    let Some(source_prefab) = source
+        .get("source_file")
+        .and_then(Value::as_str)
+        .and_then(pipeline_asset_key)
+    else {
+        return false;
+    };
+    let Some(owner_mesh) = owner
+        .get("source_fbx")
+        .and_then(Value::as_str)
+        .and_then(pipeline_asset_key)
+    else {
+        return false;
+    };
+    let Some(components) = source.get("source_components").and_then(Value::as_array) else {
+        return false;
+    };
+    if components.len() != 1 {
+        return false;
+    }
     let component = &components[0];
-    let source_mesh = component.get("mesh_source").and_then(Value::as_str).and_then(pipeline_asset_key);
+    let source_mesh = component
+        .get("mesh_source")
+        .and_then(Value::as_str)
+        .and_then(pipeline_asset_key);
     let pin = variation.get("fbx_sha256").and_then(Value::as_str);
-    owner_prefab == source_prefab && source_mesh.as_deref() == Some(owner_mesh.as_str())
+    owner_prefab == source_prefab
+        && source_mesh.as_deref() == Some(owner_mesh.as_str())
         && pin.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         && component.get("mesh_source_sha256").and_then(Value::as_str) == pin
 }
@@ -353,8 +415,12 @@ impl Library {
                     if direct.is_some() && legacy_match.is_some() {
                         return Err("référence du Vault ambiguë".to_owned());
                     }
-                    if direct.is_none() && legacy_match.is_none()
-                        && snapshot.legacy_sources.keys().any(|id| vault_asset_id(id) == asset_id)
+                    if direct.is_none()
+                        && legacy_match.is_none()
+                        && snapshot
+                            .legacy_sources
+                            .keys()
+                            .any(|id| vault_asset_id(id) == asset_id)
                     {
                         return Err("source conservée non plaçable".to_owned());
                     }
@@ -713,6 +779,7 @@ impl Library {
             }
         }
         let mut legacy_sources = HashMap::new();
+        let mut seen_aliases = BTreeSet::new();
         for asset in &assets {
             let Some(variants) = asset.details.get("consolidated_sources") else {
                 continue;
@@ -721,44 +788,99 @@ impl Library {
             let variants = variants.as_array().ok_or("variantes source invalides")?;
             for variant in variants {
                 let id = required(variant, "retired_id")?;
-                let original = variant.get("original_detail").ok_or("source originale absente")?;
+                let original = variant
+                    .get("original_detail")
+                    .ok_or("source originale absente")?;
                 let variation = variant.get("source_variation");
-                let known_variation = variation == Some(&serde_json::json!({"kind":"lod_thresholds_only"}))
+                let known_variation = variation
+                    == Some(&serde_json::json!({"kind":"lod_thresholds_only"}))
                     || variation == Some(&serde_json::json!({"kind":"lod_collider_only"}))
                     || variation == Some(&serde_json::json!({"kind":"pipeline_light_only"}))
                     || variation == Some(&serde_json::json!({"kind":"prefab_root_name_only"}));
-                let distinct_guid = variation == Some(&serde_json::json!({"kind":"shared_source_distinct_guid"}));
-                let converted_counterpart = variation == Some(&serde_json::json!({"kind":"converted_counterpart"}));
-                let pipeline_counterpart = variation.and_then(|v| v.get("kind")).and_then(Value::as_str)
+                let distinct_guid =
+                    variation == Some(&serde_json::json!({"kind":"shared_source_distinct_guid"}));
+                let converted_counterpart =
+                    variation == Some(&serde_json::json!({"kind":"converted_counterpart"}));
+                let pipeline_counterpart = variation
+                    .and_then(|v| v.get("kind"))
+                    .and_then(Value::as_str)
                     == Some("converted_pipeline_counterpart")
-                    && variation.is_some_and(|v| converted_pipeline_counterpart(&asset.details, original, v, &asset.card.pack));
+                    && variation.is_some_and(|v| {
+                        converted_pipeline_counterpart(
+                            &asset.details,
+                            original,
+                            v,
+                            &asset.card.pack,
+                        )
+                    });
+                let lod_alias = converted_counterpart && numeric_lod_alias(&asset.card.id, id);
+                let source_card =
+                    original.get("availability").and_then(Value::as_str) == Some("source_support");
+                let historical_card = !source_card
+                    && lod_alias
+                    && original
+                        .get("model_sha256")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_hash);
+                let distinct_preview =
+                    variant.get("preserve_distinct_preview") == Some(&Value::Bool(true));
                 if converted_owner {
                     let same_identity = |candidate: &str| {
                         counterpart_identity(candidate) == counterpart_identity(id)
                     };
                     let matches_owner = same_identity(&asset.card.id)
-                        || asset.details.get("consolidated_variants").and_then(Value::as_array)
-                            .is_some_and(|aliases| aliases.iter().any(|alias|
-                                alias.get("retired_id").and_then(Value::as_str).is_some_and(same_identity)));
-                    if !(converted_counterpart && matches_owner || pipeline_counterpart)
-                        || original.get("license").and_then(Value::as_str) != Some(asset.license.as_str())
-                        || variant.get("preserve_distinct_preview") != Some(&Value::Bool(true))
+                        || asset
+                            .details
+                            .get("consolidated_variants")
+                            .and_then(Value::as_array)
+                            .is_some_and(|aliases| {
+                                aliases.iter().any(|alias| {
+                                    alias
+                                        .get("retired_id")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(same_identity)
+                                })
+                            });
+                    // A numeric LOD alias is either a preserved source card or a
+                    // historical converted card; its identity is anchored exactly
+                    // on the owner and the card keeps its own verified preview.
+                    if !(converted_counterpart && (matches_owner || lod_alias)
+                        || pipeline_counterpart)
+                        || (!source_card && !historical_card)
+                        || original.get("license").and_then(Value::as_str)
+                            != Some(asset.license.as_str())
+                        || (source_card && !distinct_preview && !lod_alias)
                     {
                         return Err("correspondance de source convertie invalide".to_owned());
                     }
                 }
-                let allowed_variation =
-                    known_variation || distinct_guid || (converted_owner && (converted_counterpart || pipeline_counterpart));
-                if id.len() > MAX_ID || required(original, "id")? != id || by_id.contains_key(id)
-                    || original.get("consolidated_sources").is_some()
+                let allowed_variation = known_variation
+                    || distinct_guid
+                    || (converted_owner && (converted_counterpart || pipeline_counterpart));
+                if id.len() > MAX_ID
+                    || required(original, "id")? != id
+                    || by_id.contains_key(id)
+                    || original
+                        .get("consolidated_sources")
+                        .is_some_and(|nested| !nested.as_array().is_some_and(Vec::is_empty))
                     || (original.get("source_sha256") != asset.details.get("source_sha256")
-                        && !known_variation && !converted_owner)
+                        && !known_variation
+                        && !converted_owner)
                     || (variation.is_some() && !allowed_variation)
-                    || (original.get("source_meta_sha256") != asset.details.get("source_meta_sha256") && !distinct_guid && !converted_owner)
+                    || (original.get("source_meta_sha256")
+                        != asset.details.get("source_meta_sha256")
+                        && !distinct_guid
+                        && !converted_owner)
                     || (original.get("preview_sha256") != asset.details.get("preview_sha256")
-                        && variant.get("preserve_distinct_preview") != Some(&Value::Bool(true)))
+                        && !distinct_preview
+                        && !lod_alias)
                 {
                     return Err("identité ou contenu de variante source invalide".to_owned());
+                }
+                if !seen_aliases.insert(id.to_owned()) {
+                    return Err(
+                        "identifiant de variante source dupliqué ou limite dépassée".to_owned()
+                    );
                 }
                 if distinct_guid {
                     self.verify_distinct_guid_metadata(original, &asset.details)?;
@@ -766,11 +888,19 @@ impl Library {
                 if variation == Some(&serde_json::json!({"kind":"prefab_root_name_only"})) {
                     self.verify_prefab_root_name_only(original, &asset.details)?;
                 }
-                let legacy = self.make_source_support_asset(original, &mut cache)?;
-                if legacy_sources.insert(id.to_owned(), legacy).is_some()
-                    || assets.len().saturating_add(legacy_sources.len()) > MAX_ASSETS
-                {
-                    return Err("identifiant de variante source dupliqué ou limite dépassée".to_owned());
+                // Source-support aliases stay directly consultable by their old
+                // identity. A historical converted LOD card has no source file
+                // closure, so it contributes to search identity only rather than
+                // inventing source paths the Vault never recorded.
+                if source_card {
+                    let legacy = self.make_source_support_asset(original, &mut cache)?;
+                    if legacy_sources.insert(id.to_owned(), legacy).is_some()
+                        || assets.len().saturating_add(legacy_sources.len()) > MAX_ASSETS
+                    {
+                        return Err(
+                            "identifiant de variante source dupliqué ou limite dépassée".to_owned()
+                        );
+                    }
                 }
             }
         }
@@ -841,7 +971,11 @@ impl Library {
             match std::env::var("OPENRPG_TEST_STAGED_DETAILS") {
                 Ok(staged) => {
                     let bytes = read_limited(Path::new(&staged), MAX_JSON)?;
-                    if same_hash(&bytes, expected) { bytes } else { read_limited(&path, MAX_JSON)? }
+                    if same_hash(&bytes, expected) {
+                        bytes
+                    } else {
+                        read_limited(&path, MAX_JSON)?
+                    }
                 }
                 Err(_) => read_limited(&path, MAX_JSON)?,
             }
@@ -979,7 +1113,10 @@ impl Library {
                     return Err(format!("empreinte de vignette invalide pour {id}"));
                 }
                 let location = match catalog_item.get("preview_vault") {
-                    Some(value) => self.lexical_from(&self.root, value.as_str().ok_or("vignette partagée invalide")?)?,
+                    Some(value) => self.lexical_from(
+                        &self.root,
+                        value.as_str().ok_or("vignette partagée invalide")?,
+                    )?,
                     None => self.lexical_from(&asset_root, path)?,
                 };
                 Some((location, hash.to_owned()))
@@ -1121,14 +1258,18 @@ impl Library {
             let mut lines = Vec::new();
             for line in text.lines() {
                 if let Some(value) = line.strip_prefix("guid: ") {
-                    if value != guid { return Err("GUID et métadonnées Unity incohérents".to_owned()); }
+                    if value != guid {
+                        return Err("GUID et métadonnées Unity incohérents".to_owned());
+                    }
                     count += 1;
                     lines.push("guid: <GUID>");
                 } else {
                     lines.push(line);
                 }
             }
-            if count != 1 { return Err("GUID Unity absent ou répété".to_owned()); }
+            if count != 1 {
+                return Err("GUID Unity absent ou répété".to_owned());
+            }
             normalized.push(lines.join("\n"));
         }
         if required(original, "source_guid")? == required(owner, "source_guid")?
@@ -1145,10 +1286,16 @@ impl Library {
         for item in [original, owner] {
             let asset_path = required(item, "source_asset_path")?;
             let path = Path::new(asset_path);
-            if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prefab")) {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("prefab"))
+            {
                 return Err("source Unity non prefab".to_owned());
             }
-            let name = path.file_stem().and_then(|s| s.to_str()).ok_or("nom prefab invalide")?;
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or("nom prefab invalide")?;
             let source = self.safe_relative(required(item, "source_file")?)?;
             let bytes = read_limited(&source, MAX_SOURCE_SUPPORT)?;
             if !same_hash(&bytes, required(item, "source_sha256")?) {
@@ -1166,7 +1313,9 @@ impl Library {
                     lines.push(line);
                 }
             }
-            if count != 1 { return Err("nom prefab absent ou répété".to_owned()); }
+            if count != 1 {
+                return Err("nom prefab absent ou répété".to_owned());
+            }
             names.push(name.to_owned());
             normalized.push(lines.join("\n"));
         }
@@ -1402,7 +1551,9 @@ impl Library {
                 (Some(reference), Some((_, expected))) => {
                     let path = if asset.card.availability == "converted_model" {
                         if let Some(shared) = asset.catalog_asset.get("preview_vault") {
-                            self.safe_relative(shared.as_str().ok_or("vignette partagée invalide")?)?
+                            self.safe_relative(
+                                shared.as_str().ok_or("vignette partagée invalide")?,
+                            )?
                         } else {
                             self.safe_from(&base, reference)?
                         }
@@ -1473,6 +1624,42 @@ impl Library {
         }
         Ok(asset_root)
     }
+    /// Converted cards declare `physics/...` relative to their normalized asset
+    /// root, while older cards use a Vault-relative or absolute spelling. Keep
+    /// all three bounded to the Vault and never guess a package outside it.
+    fn registered_package_path(&self, base: &Path, value: &str) -> Result<PathBuf, String> {
+        if Path::new(value).is_absolute() {
+            return self.safe_absolute(value);
+        }
+        if let Ok(path) = self.safe_from(base, value) {
+            return Ok(path);
+        }
+        self.safe_from(&self.root, value)
+    }
+
+    fn asset_root_from_model(
+        &self,
+        declared_model: &Path,
+        model_reference: &str,
+    ) -> Result<PathBuf, String> {
+        let relative = Path::new(model_reference);
+        validate_relative(model_reference)?;
+        if !declared_model.ends_with(relative) {
+            return Err("le modèle déclaré ne correspond pas au catalogue".to_owned());
+        }
+        let mut asset_root = declared_model.to_path_buf();
+        for _ in relative.components() {
+            if !asset_root.pop() {
+                return Err("racine d'asset introuvable".to_owned());
+            }
+        }
+        inside(&self.root, &asset_root)?;
+        if !asset_root.is_dir() {
+            return Err("racine d'asset introuvable".to_owned());
+        }
+        Ok(asset_root)
+    }
+
     fn safe_from(&self, base: &Path, value: &str) -> Result<PathBuf, String> {
         validate_relative(value)?;
         let relative = Path::new(value);
@@ -1575,14 +1762,24 @@ fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
         && eq(&asset.card.family, &query.family)
         && eq(&asset.card.asset_type, &query.asset_type)
         && eq(&asset.card.subtype, &query.subtype);
-    let legacy = asset.details.get("consolidated_sources").and_then(Value::as_array)
-        .is_some_and(|variants| variants.iter().any(|variant| {
-            let detail = &variant["original_detail"];
-            eq(detail.get("pack_id").and_then(Value::as_str).unwrap_or_default(), &query.pack)
-                && eq(&taxonomy(detail, "family"), &query.family)
-                && eq(&taxonomy(detail, "type"), &query.asset_type)
-                && eq(&taxonomy(detail, "subtype"), &query.subtype)
-        }));
+    let legacy = asset
+        .details
+        .get("consolidated_sources")
+        .and_then(Value::as_array)
+        .is_some_and(|variants| {
+            variants.iter().any(|variant| {
+                let detail = &variant["original_detail"];
+                eq(
+                    detail
+                        .get("pack_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    &query.pack,
+                ) && eq(&taxonomy(detail, "family"), &query.family)
+                    && eq(&taxonomy(detail, "type"), &query.asset_type)
+                    && eq(&taxonomy(detail, "subtype"), &query.subtype)
+            })
+        });
     if !(primary || legacy) || !eq(&asset.card.availability, &query.availability) {
         return false;
     }
@@ -1610,11 +1807,20 @@ fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
     );
     // A consolidated card remains discoverable by the former identity, name,
     // description and tags as well as by its current metadata.
-    if let Some(variants) = asset.details.get("consolidated_variants").and_then(Value::as_array) {
+    if let Some(variants) = asset
+        .details
+        .get("consolidated_variants")
+        .and_then(Value::as_array)
+    {
         for variant in variants {
             let detail = &variant["original_detail"];
             text.push(' ');
-            text.push_str(variant.get("retired_id").and_then(Value::as_str).unwrap_or_default());
+            text.push_str(
+                variant
+                    .get("retired_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            );
             text.push(' ');
             text.push_str(&localized(detail.get("names")));
             text.push(' ');
@@ -1623,11 +1829,20 @@ fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
             text.push_str(&strings(detail.get("tags")).join(" "));
         }
     }
-    if let Some(variants) = asset.details.get("consolidated_sources").and_then(Value::as_array) {
+    if let Some(variants) = asset
+        .details
+        .get("consolidated_sources")
+        .and_then(Value::as_array)
+    {
         for variant in variants {
             let detail = &variant["original_detail"];
             text.push(' ');
-            text.push_str(variant.get("retired_id").and_then(Value::as_str).unwrap_or_default());
+            text.push_str(
+                variant
+                    .get("retired_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            );
             text.push(' ');
             text.push_str(&localized(detail.get("names")));
             text.push(' ');
@@ -1655,15 +1870,25 @@ fn facets(items: &[&StoredAsset]) -> LibraryFacets {
     let with_legacy = |primary: Vec<String>, field: &str| -> Vec<String> {
         let mut values: BTreeSet<String> = primary.into_iter().collect();
         for asset in items {
-            if let Some(variants) = asset.details.get("consolidated_sources").and_then(Value::as_array) {
+            if let Some(variants) = asset
+                .details
+                .get("consolidated_sources")
+                .and_then(Value::as_array)
+            {
                 for variant in variants {
                     let detail = &variant["original_detail"];
                     let value = if field == "pack_id" {
-                        detail.get(field).and_then(Value::as_str).unwrap_or_default().to_owned()
+                        detail
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
                     } else {
                         taxonomy(detail, field)
                     };
-                    if !value.is_empty() { values.insert(value); }
+                    if !value.is_empty() {
+                        values.insert(value);
+                    }
                 }
             }
         }
@@ -1947,6 +2172,45 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn registered_physics_paths_accept_asset_root_vault_root_and_absolute_shapes() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("forge-physics-path-{}-{stamp}", std::process::id()));
+        let asset_root = root.join("normalized/pack");
+        fs::create_dir_all(asset_root.join("models")).unwrap();
+        fs::create_dir_all(asset_root.join("physics")).unwrap();
+        let model = asset_root.join("models/model.glb");
+        let package = asset_root.join("physics/model.orpp");
+        fs::write(&model, b"glTF").unwrap();
+        fs::write(&package, b"package").unwrap();
+        let library = Library::new(&root).unwrap();
+        let base = library
+            .asset_root_from_model(
+                &root
+                    .canonicalize()
+                    .unwrap()
+                    .join("normalized/pack/models/model.glb"),
+                "models/model.glb",
+            )
+            .unwrap();
+        assert_eq!(base, asset_root.canonicalize().unwrap());
+        for (value, expected) in [
+            ("physics/model.orpp", package.clone()),
+            ("normalized/pack/physics/model.orpp", package.clone()),
+            (package.to_str().unwrap(), package.clone()),
+        ] {
+            assert_eq!(
+                library.registered_package_path(&base, value).unwrap(),
+                expected.canonicalize().unwrap()
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires an explicitly prepared private consolidation stage"]
     fn staged_consolidation_pack_metadata_uses_native_validation() {
         let stage = std::env::var("OPENRPG_CONSOLIDATION_STAGE")
@@ -2095,28 +2359,50 @@ mod tests {
             assert_eq!(model.id, id);
             assert_eq!(forge_core::bytes_sha256(&model.bytes), pin);
             let exported = library.export_private_models(
-                    &[(vault_asset_id(id), pin)],
-                    "2026-11-11",
-                    crate::asset_import_native::MAX_EXPORT_BYTES,
-                );
+                &[(vault_asset_id(id), pin)],
+                "2026-11-11",
+                crate::asset_import_native::MAX_EXPORT_BYTES,
+            );
             match exported {
                 Ok(exported) => {
                     assert_eq!(exported.catalog.assets[0].id, vault_asset_id(id));
-                    assert_eq!(exported.files.get(&format!("assets/{pin}.glb")), Some(&model.bytes));
-                    let original = baseline.get_or_insert_with(|| Library::new(Path::new(&vault)).unwrap());
-                    let before = original.export_private_models(
-                        &[(vault_asset_id(id), pin)], "2026-11-11",
-                        crate::asset_import_native::MAX_EXPORT_BYTES,
-                    ).unwrap_or_else(|error| panic!("{id}: staged export succeeds but original fails: {error}"));
-                    assert_eq!(before.files.get(&format!("assets/{pin}.glb")), Some(&model.bytes));
-                    export_baseline.insert(id.to_owned(), serde_json::json!({"sha256": pin.to_string(), "outcome": "success"}));
+                    assert_eq!(
+                        exported.files.get(&format!("assets/{pin}.glb")),
+                        Some(&model.bytes)
+                    );
+                    let original =
+                        baseline.get_or_insert_with(|| Library::new(Path::new(&vault)).unwrap());
+                    let before = original
+                        .export_private_models(
+                            &[(vault_asset_id(id), pin)],
+                            "2026-11-11",
+                            crate::asset_import_native::MAX_EXPORT_BYTES,
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("{id}: staged export succeeds but original fails: {error}")
+                        });
+                    assert_eq!(
+                        before.files.get(&format!("assets/{pin}.glb")),
+                        Some(&model.bytes)
+                    );
+                    export_baseline.insert(
+                        id.to_owned(),
+                        serde_json::json!({"sha256": pin.to_string(), "outcome": "success"}),
+                    );
                 }
                 Err(error) => {
-                    let original = baseline.get_or_insert_with(|| Library::new(Path::new(&vault)).unwrap());
-                    let baseline_error = original.export_private_models(
-                        &[(vault_asset_id(id), pin)], "2026-11-11",
-                        crate::asset_import_native::MAX_EXPORT_BYTES,
-                    ).err().unwrap_or_else(|| panic!("{id}: staged export fails but original succeeds: {error}"));
+                    let original =
+                        baseline.get_or_insert_with(|| Library::new(Path::new(&vault)).unwrap());
+                    let baseline_error = original
+                        .export_private_models(
+                            &[(vault_asset_id(id), pin)],
+                            "2026-11-11",
+                            crate::asset_import_native::MAX_EXPORT_BYTES,
+                        )
+                        .err()
+                        .unwrap_or_else(|| {
+                            panic!("{id}: staged export fails but original succeeds: {error}")
+                        });
                     assert_eq!(error, baseline_error, "{id}: export failure changed");
                     export_baseline.insert(id.to_owned(), serde_json::json!({"sha256": pin.to_string(), "outcome": "error", "error": error}));
                     eprintln!("Pre-existing export failure for {id}: {error}");
@@ -2124,7 +2410,12 @@ mod tests {
                 }
             }
             if (index + 1) % 25 == 0 {
-                eprintln!("Checked {} of {} references; {} matching pre-existing export failures", index + 1, aliases.len(), matching_export_failures);
+                eprintln!(
+                    "Checked {} of {} references; {} matching pre-existing export failures",
+                    index + 1,
+                    aliases.len(),
+                    matching_export_failures
+                );
             }
         }
         if let Ok(path) = std::env::var("OPENRPG_EXPORT_BASELINE_OUTPUT") {
@@ -2133,12 +2424,18 @@ mod tests {
                 "stage_manifest_sha256": forge_core::bytes_sha256(&fs::read(stage.join("transition.json")).unwrap()).to_string(),
                 "exports": export_baseline,
             });
-            let file = fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap();
             serde_json::to_writer_pretty(file, &baseline).unwrap();
         }
         eprintln!(
             "Verified {} real legacy references against staged snapshot; {} exports succeeded, {} reproduced existing failures; Vault unchanged",
-            aliases.len(), aliases.len() - matching_export_failures, matching_export_failures
+            aliases.len(),
+            aliases.len() - matching_export_failures,
+            matching_export_failures
         );
     }
 
@@ -2164,7 +2461,13 @@ mod tests {
         let baseline = std::env::var("OPENRPG_EXPORT_BASELINE").ok().map(|path| {
             let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             assert_eq!(value["schema"], "openrpg.variant-export-baseline.v1");
-            assert_eq!(value["stage_manifest_sha256"], forge_core::bytes_sha256(&fs::read(Path::new(&stage).join("transition.json")).unwrap()).to_string());
+            assert_eq!(
+                value["stage_manifest_sha256"],
+                forge_core::bytes_sha256(
+                    &fs::read(Path::new(&stage).join("transition.json")).unwrap()
+                )
+                .to_string()
+            );
             assert_eq!(value["exports"].as_object().unwrap().len(), aliases.len());
             value
         });
@@ -2197,33 +2500,49 @@ mod tests {
             assert_eq!(model.id, retired);
             assert_eq!(forge_core::bytes_sha256(&model.bytes), pin);
             let exported = library.export_private_models(
-                    &[(vault_asset_id(retired), pin)],
-                    "2026-11-11",
-                    crate::asset_import_native::MAX_EXPORT_BYTES,
-                );
+                &[(vault_asset_id(retired), pin)],
+                "2026-11-11",
+                crate::asset_import_native::MAX_EXPORT_BYTES,
+            );
             let expectation = baseline.as_ref().map(|v| &v["exports"][retired]);
             if let Some(expected) = expectation {
                 assert_eq!(expected["sha256"], pin.to_string());
             }
             match exported {
                 Ok(exported) => {
-                    if let Some(expected) = expectation { assert_eq!(expected["outcome"], "success"); }
-                    assert_eq!(exported.files.get(&format!("assets/{pin}.glb")), Some(&model.bytes));
+                    if let Some(expected) = expectation {
+                        assert_eq!(expected["outcome"], "success");
+                    }
+                    assert_eq!(
+                        exported.files.get(&format!("assets/{pin}.glb")),
+                        Some(&model.bytes)
+                    );
                 }
                 Err(error) => {
-                    let expected = expectation.unwrap_or_else(|| panic!("{retired} export: {error}"));
+                    let expected =
+                        expectation.unwrap_or_else(|| panic!("{retired} export: {error}"));
                     assert_eq!(expected["outcome"], "error");
                     assert_eq!(expected["error"], error);
                 }
             }
             if (index + 1) % 25 == 0 {
-                eprintln!("Verified {} of {} published references and exports", index + 1, aliases.len());
+                eprintln!(
+                    "Verified {} of {} published references and exports",
+                    index + 1,
+                    aliases.len()
+                );
             }
         }
         if baseline.is_some() {
-            eprintln!("Verified {} published legacy references, baseline export outcomes and unique visible IDs; models not removed", aliases.len());
+            eprintln!(
+                "Verified {} published legacy references, baseline export outcomes and unique visible IDs; models not removed",
+                aliases.len()
+            );
         } else {
-            eprintln!("Verified {} published legacy references, exports and unique visible IDs; models not removed", aliases.len());
+            eprintln!(
+                "Verified {} published legacy references, exports and unique visible IDs; models not removed",
+                aliases.len()
+            );
         }
     }
 
@@ -2556,7 +2875,10 @@ mod tests {
         for text in ["ancienne lanterne", "lucioles", old_id] {
             let LibraryResponse::Page { page } = library
                 .execute(LibraryRequest::Search {
-                    query: LibraryQuery { text: text.to_owned(), ..LibraryQuery::default() },
+                    query: LibraryQuery {
+                        text: text.to_owned(),
+                        ..LibraryQuery::default()
+                    },
                 })
                 .unwrap()
             else {
@@ -2610,25 +2932,46 @@ mod tests {
         second_variant["retired_uuid"] = vault_asset_id(second_id).to_string().into();
         second_variant["original_detail"]["id"] = second_id.into();
         second_variant["original_profile"]["external_id"] = second_id.into();
-        details["assets"][0]["consolidated_variants"].as_array_mut().unwrap().push(second_variant);
+        details["assets"][0]["consolidated_variants"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_variant);
         let mut second_catalog = catalog["assets"][1].clone();
         second_catalog["id"] = second_id.into();
-        catalog["assets"].as_array_mut().unwrap().push(second_catalog);
+        catalog["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_catalog);
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &catalog_path);
         let mut library = Library::new(&root).unwrap();
         for historical_id in [old_id, second_id] {
             let LibraryResponse::Model { model } = library
-                .execute(LibraryRequest::ModelReference { asset_id: vault_asset_id(historical_id), sha256: pin })
-                .unwrap() else { panic!("embedded legacy model expected") };
+                .execute(LibraryRequest::ModelReference {
+                    asset_id: vault_asset_id(historical_id),
+                    sha256: pin,
+                })
+                .unwrap()
+            else {
+                panic!("embedded legacy model expected")
+            };
             assert_eq!(model.bytes, old);
-            let exported = library.export_private_models(
-                &[(vault_asset_id(historical_id), pin)], "2026-11-11", 8 * 1024 * 1024,
-            ).unwrap();
+            let exported = library
+                .export_private_models(
+                    &[(vault_asset_id(historical_id), pin)],
+                    "2026-11-11",
+                    8 * 1024 * 1024,
+                )
+                .unwrap();
             assert_eq!(exported.files.get(&format!("assets/{pin}.glb")), Some(&old));
         }
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery::default(),
-        }).unwrap() else { panic!("page expected") };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap()
+        else {
+            panic!("page expected")
+        };
         assert_eq!(page.assets.len(), 1);
         library.before_reply_hook = Some(|root| {
             fs::write(root.join("metadata/asset-import-registry.v1.json"), b"{}").unwrap();
@@ -3220,19 +3563,30 @@ mod tests {
         let mut doc: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
         let image = fs::read(root.join("normalized/demo/previews/a.png")).unwrap();
         fs::create_dir_all(root.join("shared")).unwrap();
-        fs::write(root.join("shared/preview.png"),&image).unwrap();
+        fs::write(root.join("shared/preview.png"), &image).unwrap();
         doc["assets"][0]["preview_vault"] = Value::String("shared/preview.png".into());
-        fs::write(&catalog,serde_json::to_vec(&doc).unwrap()).unwrap();
+        fs::write(&catalog, serde_json::to_vec(&doc).unwrap()).unwrap();
         fs::remove_file(root.join("normalized/demo/previews/a.png")).unwrap();
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery::default(),
-        }).unwrap() else { panic!("search expected") };
-        let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-            id:"demo.arbre-eclaire".into(), revision:page.revision,
-        }).unwrap() else { panic!("thumbnail expected") };
-        assert_eq!(bytes,image);
-        let _=fs::remove_dir_all(root);
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap()
+        else {
+            panic!("search expected")
+        };
+        let LibraryResponse::Thumbnail { bytes } = library
+            .execute(LibraryRequest::Thumbnail {
+                id: "demo.arbre-eclaire".into(),
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!("thumbnail expected")
+        };
+        assert_eq!(bytes, image);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3241,10 +3595,16 @@ mod tests {
         let catalog = root.join("normalized/demo/catalog.v1.json");
         let mut doc: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
         doc["assets"][0]["preview_vault"] = Value::String("../outside.png".into());
-        fs::write(&catalog,serde_json::to_vec(&doc).unwrap()).unwrap();
+        fs::write(&catalog, serde_json::to_vec(&doc).unwrap()).unwrap();
         let mut library = Library::new(&root).unwrap();
-        assert!(library.execute(LibraryRequest::Search { query:LibraryQuery::default() }).is_err());
-        let _=fs::remove_dir_all(root);
+        assert!(
+            library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery::default()
+                })
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(any(windows, unix))]
@@ -3430,8 +3790,10 @@ mod tests {
         let lib = Library::new(&root).unwrap();
         let a_guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let b_guid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let meta_a = format!("fileFormatVersion: 2\nguid: {a_guid}\nPrefabImporter:\n  userData: \n");
-        let meta_b = format!("fileFormatVersion: 2\nguid: {b_guid}\nPrefabImporter:\n  userData: \n");
+        let meta_a =
+            format!("fileFormatVersion: 2\nguid: {a_guid}\nPrefabImporter:\n  userData: \n");
+        let meta_b =
+            format!("fileFormatVersion: 2\nguid: {b_guid}\nPrefabImporter:\n  userData: \n");
         fs::write(root.join("a.meta"), &meta_a).unwrap();
         fs::write(root.join("b.meta"), &meta_b).unwrap();
         let a = serde_json::json!({"source_guid":a_guid,"source_sha256":sha256(b"shared"),
@@ -3542,21 +3904,27 @@ mod tests {
         let mut old = catalog["assets"][0].clone();
         let old_id = "demo.variant-deadbeef.prefab-a-different-guid";
         let pin = "a".repeat(64);
-        old["id"] = old_id.into(); old["pack_id"] = "demo.variant-deadbeef".into();
+        old["id"] = old_id.into();
+        old["pack_id"] = "demo.variant-deadbeef".into();
         let prior_source = root.join(old["source_file"].as_str().unwrap());
         let new_source = root.join("normalized/demo/source/Assets/Demo/URP/A.prefab");
         fs::create_dir_all(new_source.parent().unwrap()).unwrap();
         fs::copy(prior_source, new_source).unwrap();
         old["source_file"] = "normalized/demo/source/Assets/Demo/URP/A.prefab".into();
-        old["source_components"] = serde_json::json!([{"mesh_source":"Assets/Demo/URP/A.fbx", "mesh_source_sha256":pin}]);
+        old["source_components"] =
+            serde_json::json!([{"mesh_source":"Assets/Demo/URP/A.fbx", "mesh_source_sha256":pin}]);
         catalog["assets"] = serde_json::json!([]);
         let raw = serde_json::to_vec(&catalog).unwrap();
-        let hash = sha256(&raw); fs::write(source_path, raw).unwrap();
-        pointer["sha256"] = hash.clone().into(); pointer["revision"] = hash.into();
+        let hash = sha256(&raw);
+        fs::write(source_path, raw).unwrap();
+        pointer["sha256"] = hash.clone().into();
+        pointer["revision"] = hash.into();
         fs::write(pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let pack_dir = root.join("metadata/rev/demo/one");
-        let mut details: Value = serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
-        let profiles: Value = serde_json::from_slice(&fs::read(pack_dir.join("profiles.v1.json")).unwrap()).unwrap();
+        let mut details: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
+        let profiles: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("profiles.v1.json")).unwrap()).unwrap();
         let cat_path = root.join("normalized/demo/catalog.v1.json");
         let catalog: Value = serde_json::from_slice(&fs::read(&cat_path).unwrap()).unwrap();
         details["assets"][0]["source_prefab"] = "Assets/Demo/HDRP(Default)/A.prefab".into();
@@ -3568,18 +3936,40 @@ mod tests {
         }]);
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &cat_path);
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query:LibraryQuery { text:old_id.into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!() };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: old_id.into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(page.assets.len(), 1);
         assert_eq!(page.assets[0].id, "demo.arbre-eclaire");
-        let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-            id:old_id.into(), revision:page.revision,
-        }).unwrap() else { panic!() };
+        let LibraryResponse::Details { detail } = library
+            .execute(LibraryRequest::Details {
+                id: old_id.into(),
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(detail.card.id, old_id);
-        details["assets"][0]["consolidated_sources"][0]["original_detail"]["source_components"][0]["mesh_source_sha256"] = "b".repeat(64).into();
+        details["assets"][0]["consolidated_sources"][0]["original_detail"]["source_components"]
+            [0]["mesh_source_sha256"] = "b".repeat(64).into();
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &cat_path);
-        assert!(Library::new(&root).unwrap().execute(LibraryRequest::Search { query:LibraryQuery::default() }).is_err());
+        assert!(
+            Library::new(&root)
+                .unwrap()
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery::default()
+                })
+                .is_err()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -3591,13 +3981,21 @@ mod tests {
         let mut source = serde_json::json!({"pack_id":"demo.variant-deadbeef",
             "source_file":"normalized/demo/source/Assets/HIVEMIND/Demo/URP/Props/A.prefab",
             "source_components":[{"mesh_source":"Assets/HIVEMIND/Demo/URP/Props/A.fbx","mesh_source_sha256":pin}]});
-        let variation = serde_json::json!({"kind":"converted_pipeline_counterpart","fbx_sha256":pin});
-        assert!(converted_pipeline_counterpart(&owner, &source, &variation, "demo"));
+        let variation =
+            serde_json::json!({"kind":"converted_pipeline_counterpart","fbx_sha256":pin});
+        assert!(converted_pipeline_counterpart(
+            &owner, &source, &variation, "demo"
+        ));
         source["source_components"][0]["mesh_source_sha256"] = "b".repeat(64).into();
-        assert!(!converted_pipeline_counterpart(&owner, &source, &variation, "demo"));
+        assert!(!converted_pipeline_counterpart(
+            &owner, &source, &variation, "demo"
+        ));
         source["source_components"][0]["mesh_source_sha256"] = pin.into();
-        source["source_file"] = "normalized/demo/source/Assets/HIVEMIND/Demo/URP/Props/B.prefab".into();
-        assert!(!converted_pipeline_counterpart(&owner, &source, &variation, "demo"));
+        source["source_file"] =
+            "normalized/demo/source/Assets/HIVEMIND/Demo/URP/Props/B.prefab".into();
+        assert!(!converted_pipeline_counterpart(
+            &owner, &source, &variation, "demo"
+        ));
         assert!(pipeline_asset_key("Assets/Demo/URP/../A.prefab").is_none());
     }
 
@@ -3622,8 +4020,10 @@ mod tests {
         fs::write(pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
 
         let pack_dir = root.join("metadata/rev/demo/one");
-        let mut details: Value = serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
-        let profiles: Value = serde_json::from_slice(&fs::read(pack_dir.join("profiles.v1.json")).unwrap()).unwrap();
+        let mut details: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
+        let profiles: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("profiles.v1.json")).unwrap()).unwrap();
         let cat_path = root.join("normalized/demo/catalog.v1.json");
         let catalog: Value = serde_json::from_slice(&fs::read(&cat_path).unwrap()).unwrap();
         details["assets"][0]["consolidated_sources"] = serde_json::json!([{
@@ -3633,28 +4033,201 @@ mod tests {
         }]);
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &cat_path);
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery { text: old_id.into(), pack: "demo.variant-deadbeef".into(), ..LibraryQuery::default() },
-        }).unwrap() else { panic!() };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: old_id.into(),
+                    pack: "demo.variant-deadbeef".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(page.assets.len(), 1);
         assert_eq!(page.assets[0].id, "demo.arbre-eclaire");
-        let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-            id: old_id.into(), revision: page.revision.clone(),
-        }).unwrap() else { panic!() };
+        let LibraryResponse::Details { detail } = library
+            .execute(LibraryRequest::Details {
+                id: old_id.into(),
+                revision: page.revision.clone(),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(detail.card.id, old_id);
         assert_eq!(detail.card.availability, "source_support");
-        assert!(library.execute(LibraryRequest::Model { id: old_id.into(), revision: page.revision }).is_err());
+        assert!(
+            library
+                .execute(LibraryRequest::Model {
+                    id: old_id.into(),
+                    revision: page.revision
+                })
+                .is_err()
+        );
 
-        details["assets"][0]["consolidated_sources"][0]["retired_id"] = "demo.variant-deadbeef.unrelated".into();
-        details["assets"][0]["consolidated_sources"][0]["original_detail"]["id"] = "demo.variant-deadbeef.unrelated".into();
+        details["assets"][0]["consolidated_sources"][0]["retired_id"] =
+            "demo.variant-deadbeef.unrelated".into();
+        details["assets"][0]["consolidated_sources"][0]["original_detail"]["id"] =
+            "demo.variant-deadbeef.unrelated".into();
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &cat_path);
-        assert!(Library::new(&root).unwrap().execute(LibraryRequest::Search { query:LibraryQuery::default() }).is_err());
+        assert!(
+            Library::new(&root)
+                .unwrap()
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery::default()
+                })
+                .is_err()
+        );
         details["assets"][0]["consolidated_sources"][0]["retired_id"] = old_id.into();
         details["assets"][0]["consolidated_sources"][0]["original_detail"]["id"] = old_id.into();
-        details["assets"][0]["consolidated_sources"][0]["original_detail"]["license"] = "different".into();
+        details["assets"][0]["consolidated_sources"][0]["original_detail"]["license"] =
+            "different".into();
         write_pack_fixture(&root, "demo", &details, &profiles, &catalog, &cat_path);
-        assert!(Library::new(&root).unwrap().execute(LibraryRequest::Search { query:LibraryQuery::default() }).is_err());
+        assert!(
+            Library::new(&root)
+                .unwrap()
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery::default()
+                })
+                .is_err()
+        );
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn attach_lod_alias(root: &Path, old_id: &str, old: Value, owner_id: &str) {
+        let pack_dir = root.join("metadata/rev/demo/one");
+        let cat_path = root.join("normalized/demo/catalog.v1.json");
+        let mut details: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
+        let profiles: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("profiles.v1.json")).unwrap()).unwrap();
+        let catalog: Value = serde_json::from_slice(&fs::read(&cat_path).unwrap()).unwrap();
+        let card = details["assets"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|asset| asset["id"] == owner_id)
+            .unwrap();
+        card["consolidated_sources"] = serde_json::json!([{
+            "retired_id": old_id,
+            "original_detail": old,
+            "source_variation": {"kind":"converted_counterpart"}
+        }]);
+        write_pack_fixture(root, "demo", &details, &profiles, &catalog, &cat_path);
+    }
+
+    #[test]
+    fn converted_owner_accepts_numeric_lod_source_alias_with_its_preview() {
+        let (root, _) = fixture();
+        add_source_support(&root);
+        let pointer_path = root.join(SOURCE_SUPPORT_REGISTRY);
+        let mut pointer: Value = serde_json::from_slice(&fs::read(&pointer_path).unwrap()).unwrap();
+        let source_path = root.join(pointer["path"].as_str().unwrap());
+        let mut catalog: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+        let mut old = catalog["assets"][0].clone();
+        let owner_id = "demo.arbre-eclaire";
+        let old_id = format!("{owner_id}-lod1");
+        old["id"] = old_id.clone().into();
+        old["pack_id"] = "demo".into();
+        let png = b"\x89PNG\r\n\x1a\nlod-preview";
+        fs::create_dir_all(root.join("originals")).unwrap();
+        fs::write(root.join("originals/lod.png"), png).unwrap();
+        old["preview"] = Value::String("originals/lod.png".into());
+        old["preview_sha256"] = Value::String(sha256(png));
+        catalog["assets"] = serde_json::json!([]);
+        let raw = serde_json::to_vec(&catalog).unwrap();
+        let hash = sha256(&raw);
+        fs::write(&source_path, raw).unwrap();
+        pointer["sha256"] = Value::String(hash.clone());
+        pointer["revision"] = Value::String(hash);
+        fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
+        attach_lod_alias(&root, &old_id, old, owner_id);
+        let mut library = Library::new(&root).unwrap();
+        let page = search_page(
+            &mut library,
+            LibraryQuery {
+                text: old_id.clone(),
+                ..LibraryQuery::default()
+            },
+        );
+        assert_eq!(page.matched_assets, 1);
+        assert_eq!(page.assets[0].id, owner_id);
+        let LibraryResponse::Thumbnail { bytes } = library
+            .execute(LibraryRequest::Thumbnail {
+                id: old_id.clone(),
+                revision: page.revision.clone(),
+            })
+            .unwrap()
+        else {
+            panic!("ancienne vignette LOD attendue");
+        };
+        assert_eq!(bytes, png);
+        let LibraryResponse::Details { detail } = library
+            .execute(LibraryRequest::Details {
+                id: old_id,
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!("détails de l’alias LOD attendus");
+        };
+        assert_eq!(detail.card.availability, "source_support");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn converted_owner_accepts_numeric_lod_historical_card() {
+        let (root, _) = fixture();
+        let owner_id = "demo.arbre-eclaire";
+        let old_id = format!("{owner_id}-lod2");
+        let pack_dir = root.join("metadata/rev/demo/one");
+        let details: Value =
+            serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap()).unwrap();
+        let mut old = details["assets"][0].clone();
+        old["id"] = old_id.clone().into();
+        old["consolidated_sources"] = serde_json::json!([]);
+        attach_lod_alias(&root, &old_id, old, owner_id);
+        let mut library = Library::new(&root).unwrap();
+        let page = search_page(
+            &mut library,
+            LibraryQuery {
+                text: old_id,
+                ..LibraryQuery::default()
+            },
+        );
+        assert_eq!(page.matched_assets, 1);
+        assert_eq!(page.assets[0].id, owner_id);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn converted_owner_rejects_unbound_or_foreign_lod_alias() {
+        for retired in [
+            "demo.arbre-eclaire-lodX",
+            "demo.other-arbre-lod1",
+            "demo.arbre-eclaire-extra",
+        ] {
+            let (root, _) = fixture();
+            let pack_dir = root.join("metadata/rev/demo/one");
+            let details: Value =
+                serde_json::from_slice(&fs::read(pack_dir.join("details.v1.json")).unwrap())
+                    .unwrap();
+            let mut old = details["assets"][0].clone();
+            old["id"] = Value::String(retired.into());
+            attach_lod_alias(&root, retired, old, "demo.arbre-eclaire");
+            assert!(
+                Library::new(&root)
+                    .unwrap()
+                    .execute(LibraryRequest::Search {
+                        query: LibraryQuery::default()
+                    })
+                    .is_err(),
+                "alias LOD non lié accepté: {retired}"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
     }
 
     #[test]
@@ -3670,7 +4243,8 @@ mod tests {
         old["id"] = Value::String("demo.source-old".into());
         old["names"]["fr"] = Value::String("Ancienne source".into());
         old["taxonomy"] = serde_json::json!({"family":"legacy-family","type":"legacy-type","subtype":"legacy-subtype"});
-        card["consolidated_sources"] = serde_json::json!([{ "retired_id":"demo.source-old", "original_detail":old }]);
+        card["consolidated_sources"] =
+            serde_json::json!([{ "retired_id":"demo.source-old", "original_detail":old }]);
         let raw = serde_json::to_vec(&catalog).unwrap();
         let hash = sha256(&raw);
         fs::write(&catalog_path, raw).unwrap();
@@ -3678,33 +4252,68 @@ mod tests {
         pointer["sha256"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery { text:"demo.source-old".into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!("search must return a page") };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: "demo.source-old".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!("search must return a page")
+        };
         assert_eq!(page.matched_assets, 1);
         assert_eq!(page.assets[0].id, kept);
         assert!(page.facets.families.contains(&"legacy-family".to_owned()));
         assert!(page.facets.types.contains(&"legacy-type".to_owned()));
         assert!(page.facets.subtypes.contains(&"legacy-subtype".to_owned()));
-        let LibraryResponse::Page { page: filtered } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery { family:"legacy-family".into(), asset_type:"legacy-type".into(), subtype:"legacy-subtype".into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!("legacy filters must return a page") };
+        let LibraryResponse::Page { page: filtered } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    family: "legacy-family".into(),
+                    asset_type: "legacy-type".into(),
+                    subtype: "legacy-subtype".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!("legacy filters must return a page")
+        };
         assert_eq!(filtered.assets.len(), 1);
         assert_eq!(filtered.assets[0].id, kept);
-        let LibraryResponse::Page { page: mixed } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery { family:"legacy-family".into(), asset_type:"helper".into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!("mixed filters must return a page") };
+        let LibraryResponse::Page { page: mixed } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    family: "legacy-family".into(),
+                    asset_type: "helper".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!("mixed filters must return a page")
+        };
         assert_eq!(mixed.matched_assets, 0);
-        let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-            id:"demo.source-old".into(), revision:page.revision,
-        }).unwrap() else { panic!("old source must retain its details") };
+        let LibraryResponse::Details { detail } = library
+            .execute(LibraryRequest::Details {
+                id: "demo.source-old".into(),
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!("old source must retain its details")
+        };
         assert_eq!(detail.card.id, "demo.source-old");
         assert_eq!(detail.card.name, "Ancienne source");
         assert!(detail.model_path.is_none());
-        let error = library.execute(LibraryRequest::ModelReference {
-            asset_id: vault_asset_id("demo.source-old"),
-            sha256: forge_core::bytes_sha256(b"source-fbx"),
-        }).unwrap_err();
+        let error = library
+            .execute(LibraryRequest::ModelReference {
+                asset_id: vault_asset_id("demo.source-old"),
+                sha256: forge_core::bytes_sha256(b"source-fbx"),
+            })
+            .unwrap_err();
         assert_eq!(error, "source conservée non plaçable");
         let _ = fs::remove_dir_all(root);
     }
@@ -3729,43 +4338,83 @@ mod tests {
             "source_variation":{"kind":"lod_thresholds_only"}
         }]);
         let raw = serde_json::to_vec(&catalog).unwrap();
-        let hash = sha256(&raw); fs::write(&catalog_path, raw).unwrap();
-        pointer["revision"] = Value::String(hash.clone()); pointer["sha256"] = Value::String(hash);
+        let hash = sha256(&raw);
+        fs::write(&catalog_path, raw).unwrap();
+        pointer["revision"] = Value::String(hash.clone());
+        pointer["sha256"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query: LibraryQuery { text:"demo.source-lod-old".into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!("search expected") };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: "demo.source-lod-old".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!("search expected")
+        };
         assert!(page.assets.iter().any(|card| card.id == kept));
-        let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-            id:"demo.source-lod-old".into(), revision:page.revision,
-        }).unwrap() else { panic!("old source details expected") };
+        let LibraryResponse::Details { detail } = library
+            .execute(LibraryRequest::Details {
+                id: "demo.source-lod-old".into(),
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!("old source details expected")
+        };
         assert_eq!(detail.details["source_sha256"], sha256(old_bytes));
         for kind in ["lod_collider_only", "pipeline_light_only"] {
-            catalog["assets"][0]["consolidated_sources"][0]["source_variation"] = serde_json::json!({"kind":kind});
+            catalog["assets"][0]["consolidated_sources"][0]["source_variation"] =
+                serde_json::json!({"kind":kind});
             let raw = serde_json::to_vec(&catalog).unwrap();
-            let hash = sha256(&raw); fs::write(&catalog_path, raw).unwrap();
-            pointer["revision"] = Value::String(hash.clone()); pointer["sha256"] = Value::String(hash);
+            let hash = sha256(&raw);
+            fs::write(&catalog_path, raw).unwrap();
+            pointer["revision"] = Value::String(hash.clone());
+            pointer["sha256"] = Value::String(hash);
             fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
             let mut library = Library::new(&root).unwrap();
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:"demo.source-lod-old".into(), ..LibraryQuery::default() }
-            }).unwrap() else { panic!("search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: "demo.source-lod-old".into(),
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == kept));
-            let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-                id:"demo.source-lod-old".into(), revision:page.revision,
-            }).unwrap() else { panic!("old source variation details expected") };
+            let LibraryResponse::Details { detail } = library
+                .execute(LibraryRequest::Details {
+                    id: "demo.source-lod-old".into(),
+                    revision: page.revision,
+                })
+                .unwrap()
+            else {
+                panic!("old source variation details expected")
+            };
             assert_eq!(detail.details["source_sha256"], sha256(old_bytes));
         }
-        catalog["assets"][0]["consolidated_sources"][0]["source_variation"] = serde_json::json!({"kind":"unknown"});
+        catalog["assets"][0]["consolidated_sources"][0]["source_variation"] =
+            serde_json::json!({"kind":"unknown"});
         let raw = serde_json::to_vec(&catalog).unwrap();
-        let hash = sha256(&raw); fs::write(&catalog_path, raw).unwrap();
-        pointer["revision"] = Value::String(hash.clone()); pointer["sha256"] = Value::String(hash);
+        let hash = sha256(&raw);
+        fs::write(&catalog_path, raw).unwrap();
+        pointer["revision"] = Value::String(hash.clone());
+        pointer["sha256"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let mut invalid = Library::new(&root).unwrap();
-        assert!(invalid.execute(LibraryRequest::Search {
-            query: LibraryQuery::default(),
-        }).is_err());
+        assert!(
+            invalid
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery::default(),
+                })
+                .is_err()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -3792,18 +4441,37 @@ mod tests {
             "retired_id":"demo.source-old", "original_detail":old, "preserve_distinct_preview":true
         }]);
         let raw = serde_json::to_vec(&catalog).unwrap();
-        let hash = sha256(&raw); fs::write(&catalog_path, raw).unwrap();
-        pointer["revision"] = Value::String(hash.clone()); pointer["sha256"] = Value::String(hash);
+        let hash = sha256(&raw);
+        fs::write(&catalog_path, raw).unwrap();
+        pointer["revision"] = Value::String(hash.clone());
+        pointer["sha256"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let mut library = Library::new(&root).unwrap();
-        let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-            query:LibraryQuery { text:"demo.source-old".into(), ..LibraryQuery::default() }
-        }).unwrap() else { panic!("search expected") };
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: "demo.source-old".into(),
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!("search expected")
+        };
         assert_eq!(page.assets[0].id, kept);
-        for (id, expected) in [("demo.source-old", old_png.as_slice()), (kept.as_str(), new_png.as_slice())] {
-            let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                id:id.into(), revision:page.revision.clone()
-            }).unwrap() else { panic!("thumbnail expected") };
+        for (id, expected) in [
+            ("demo.source-old", old_png.as_slice()),
+            (kept.as_str(), new_png.as_slice()),
+        ] {
+            let LibraryResponse::Thumbnail { bytes } = library
+                .execute(LibraryRequest::Thumbnail {
+                    id: id.into(),
+                    revision: page.revision.clone(),
+                })
+                .unwrap()
+            else {
+                panic!("thumbnail expected")
+            };
             assert_eq!(bytes, expected);
         }
         let _ = fs::remove_dir_all(root);
@@ -3829,7 +4497,11 @@ mod tests {
         pointer["sha256"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
         let mut library = Library::new(&root).unwrap();
-        let error = library.execute(LibraryRequest::Search { query: LibraryQuery::default() }).unwrap_err();
+        let error = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap_err();
         assert!(error.contains("variante source dupliqué"));
         let _ = fs::remove_dir_all(root);
     }
@@ -4309,46 +4981,94 @@ mod tests {
         let mapping = std::env::var("OPENRPG_MODEL_SOURCE_MAPPING").unwrap();
         let ids = std::env::var("OPENRPG_MODEL_SOURCE_IDS").unwrap();
         let stage = Path::new(&stage);
-        let manifest: Value = serde_json::from_slice(&fs::read(stage.join("stage.json")).unwrap()).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(stage.join("stage.json")).unwrap()).unwrap();
         let mapping: Value = serde_json::from_slice(&fs::read(mapping).unwrap()).unwrap();
         let ids: Vec<String> = serde_json::from_slice(&fs::read(ids).unwrap()).unwrap();
         assert_eq!(manifest["source_count"].as_u64(), Some(ids.len() as u64));
-        let rows: HashMap<_, _> = mapping["rows"].as_array().unwrap().iter()
-            .map(|row| (row["source_id"].as_str().unwrap(), row)).collect();
+        let rows: HashMap<_, _> = mapping["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["source_id"].as_str().unwrap(), row))
+            .collect();
         let mut library = Library::new(Path::new(&root)).unwrap();
         let mut thumbnails = 0;
         for id in &ids {
             let owner = rows[id.as_str()]["model_ids"][0].as_str().unwrap();
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:id.clone(), limit:MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == owner), "{id}");
             assert!(!page.assets.iter().any(|card| card.id == *id), "{id}");
-            let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-                id:id.clone(), revision:page.revision.clone(),
-            }).unwrap() else { panic!("legacy source details expected") };
+            let LibraryResponse::Details { detail } = library
+                .execute(LibraryRequest::Details {
+                    id: id.clone(),
+                    revision: page.revision.clone(),
+                })
+                .unwrap()
+            else {
+                panic!("legacy source details expected")
+            };
             assert_eq!(detail.card.id, *id);
             assert_eq!(detail.card.availability, "source_support");
             assert!(detail.source_path.is_some());
             assert!(detail.model_path.is_none());
             if detail.card.has_thumbnail {
-                let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                    id:id.clone(), revision:page.revision.clone(),
-                }).unwrap() else { panic!("source thumbnail expected") };
+                let LibraryResponse::Thumbnail { bytes } = library
+                    .execute(LibraryRequest::Thumbnail {
+                        id: id.clone(),
+                        revision: page.revision.clone(),
+                    })
+                    .unwrap()
+                else {
+                    panic!("source thumbnail expected")
+                };
                 assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
                 thumbnails += 1;
             }
-            assert!(library.execute(LibraryRequest::Model {
-                id:id.clone(), revision:page.revision.clone(),
-            }).is_err());
-            let LibraryResponse::Details { detail: owner_detail } = library.execute(LibraryRequest::Details {
-                id:owner.to_owned(), revision:page.revision,
-            }).unwrap() else { panic!("converted owner details expected") };
+            assert!(
+                library
+                    .execute(LibraryRequest::Model {
+                        id: id.clone(),
+                        revision: page.revision.clone(),
+                    })
+                    .is_err()
+            );
+            let LibraryResponse::Details {
+                detail: owner_detail,
+            } = library
+                .execute(LibraryRequest::Details {
+                    id: owner.to_owned(),
+                    revision: page.revision,
+                })
+                .unwrap()
+            else {
+                panic!("converted owner details expected")
+            };
             assert!(owner_detail.model_path.is_some());
-            assert!(owner_detail.details["consolidated_sources"].as_array().unwrap().iter()
-                .any(|alias| alias["retired_id"] == id.as_str()));
+            assert!(
+                owner_detail.details["consolidated_sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|alias| alias["retired_id"] == id.as_str())
+            );
         }
-        eprintln!("Verified {} converted-source aliases and {} source previews", ids.len(), thumbnails);
+        eprintln!(
+            "Verified {} converted-source aliases and {} source previews",
+            ids.len(),
+            thumbnails
+        );
     }
 
     #[test]
@@ -4357,7 +5077,8 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SHARED_PREVIEW_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
         let source_raw = fs::read(stage.join("catalog.json")).unwrap();
         assert_eq!(sha256(&source_raw), plan["new_catalog_sha256"]);
         let source: Value = serde_json::from_slice(&source_raw).unwrap();
@@ -4374,54 +5095,120 @@ mod tests {
         assert_eq!(sha256(&details_raw), pin["sha256"]);
         registry["packs"][pack]["files"]["details.v1.json"] = pin["sha256"].clone();
         let details: Value = serde_json::from_slice(&details_raw).unwrap();
-        let old_paths: std::collections::HashSet<_> = plan["rows"].as_array().unwrap().iter()
-            .map(|row| row["old"].as_str().unwrap().to_owned()).collect();
+        let old_paths: std::collections::HashSet<_> = plan["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["old"].as_str().unwrap().to_owned())
+            .collect();
         let mut samples: Vec<(String, String)> = Vec::new();
         for card in source["assets"].as_array().unwrap() {
             let owner = card["id"].as_str().unwrap();
-            if card.get("preview_reconstruction_history").and_then(Value::as_array)
-                .is_some_and(|rows| rows.iter().any(|r| r["original_path"].as_str().is_some_and(|p| old_paths.contains(p)))) {
+            if card
+                .get("preview_reconstruction_history")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r["original_path"]
+                            .as_str()
+                            .is_some_and(|p| old_paths.contains(p))
+                    })
+                })
+            {
                 samples.push((owner.to_owned(), owner.to_owned()));
             }
-            for alias in card.get("consolidated_sources").and_then(Value::as_array).into_iter().flatten() {
-                if alias["original_preview_reconstruction"]["original_path"].as_str().is_some_and(|p| old_paths.contains(p)) {
-                    samples.push((alias["retired_id"].as_str().unwrap().to_owned(), owner.to_owned()));
+            for alias in card
+                .get("consolidated_sources")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if alias["original_preview_reconstruction"]["original_path"]
+                    .as_str()
+                    .is_some_and(|p| old_paths.contains(p))
+                {
+                    samples.push((
+                        alias["retired_id"].as_str().unwrap().to_owned(),
+                        owner.to_owned(),
+                    ));
                 }
             }
-            if samples.len() >= 8 { break; }
+            if samples.len() >= 8 {
+                break;
+            }
         }
         let source_samples = samples.len();
         for card in details["assets"].as_array().unwrap() {
             let owner = card["id"].as_str().unwrap();
-            for alias in card.get("consolidated_sources").and_then(Value::as_array).into_iter().flatten() {
-                if alias["original_preview_reconstruction"]["original_path"].as_str().is_some_and(|p| old_paths.contains(p)) {
-                    samples.push((alias["retired_id"].as_str().unwrap().to_owned(), owner.to_owned()));
+            for alias in card
+                .get("consolidated_sources")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if alias["original_preview_reconstruction"]["original_path"]
+                    .as_str()
+                    .is_some_and(|p| old_paths.contains(p))
+                {
+                    samples.push((
+                        alias["retired_id"].as_str().unwrap().to_owned(),
+                        owner.to_owned(),
+                    ));
                 }
             }
-            if samples.len() >= source_samples + 8 { break; }
+            if samples.len() >= source_samples + 8 {
+                break;
+            }
         }
         assert!(source_samples > 0 && samples.len() > source_samples);
         let revision = "staged-shared-preview-deltas".to_owned();
         let raw = serde_json::to_vec(&registry).unwrap();
-        let mut snapshot = library.build_snapshot(&raw, Some(&source_raw), Some(&support), revision.clone()).unwrap();
+        let mut snapshot = library
+            .build_snapshot(&raw, Some(&source_raw), Some(&support), revision.clone())
+            .unwrap();
         // Keep the real registry pin so execute() does not replace this test-only staged snapshot.
         snapshot.registry_raw = registry_raw;
         library.snapshot = Some(snapshot);
         for (id, owner) in &samples {
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text: id.clone(), limit: MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("search expected")
+            };
             assert!(page.assets.iter().any(|asset| &asset.id == owner), "{id}");
-            let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-                id: id.clone(), revision: revision.clone(),
-            }).unwrap() else { panic!("source detail expected") };
+            let LibraryResponse::Details { detail } = library
+                .execute(LibraryRequest::Details {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                })
+                .unwrap()
+            else {
+                panic!("source detail expected")
+            };
             assert_eq!(&detail.card.id, id);
-            let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                id: id.clone(), revision: revision.clone(),
-            }).unwrap() else { panic!("thumbnail expected") };
+            let LibraryResponse::Thumbnail { bytes } = library
+                .execute(LibraryRequest::Thumbnail {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                })
+                .unwrap()
+            else {
+                panic!("thumbnail expected")
+            };
             assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         }
-        eprintln!("Verified {} staged source and {} model-alias thumbnails", source_samples, samples.len() - source_samples);
+        eprintln!(
+            "Verified {} staged source and {} model-alias thumbnails",
+            source_samples,
+            samples.len() - source_samples
+        );
     }
 
     #[test]
@@ -4430,58 +5217,114 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SOURCE_ALIAS_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
         let raw = fs::read(stage.join("source-support.v1.json")).unwrap();
         assert_eq!(plan["new_catalog_sha256"], sha256(&raw));
         let catalog: Value = serde_json::from_slice(&raw).unwrap();
-        let rows: HashMap<_, _> = catalog["assets"].as_array().unwrap().iter()
-            .map(|row| (row["id"].as_str().unwrap(), row)).collect();
+        let rows: HashMap<_, _> = catalog["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap(), row))
+            .collect();
         let mut library = Library::new(Path::new(&root)).unwrap();
         let registry = library.read_registry().unwrap();
         let support = library.read_source_support_registry().unwrap().unwrap();
         assert_eq!(plan["source_registry_sha256"], sha256(&support));
         assert_eq!(plan["asset_registry_sha256"], sha256(&registry));
         let revision = "staged-source-alias-test".to_owned();
-        library.snapshot = Some(library.build_snapshot(&registry, Some(&raw), Some(&support), revision.clone()).unwrap());
+        library.snapshot = Some(
+            library
+                .build_snapshot(&registry, Some(&raw), Some(&support), revision.clone())
+                .unwrap(),
+        );
         let pairs = plan["pairs"].as_array().unwrap();
         assert!(!pairs.is_empty());
         for pair in pairs {
             let old = pair["hdrp_id"].as_str().unwrap();
             let kept = pair["urp_id"].as_str().unwrap();
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:old.to_owned(), limit:MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("source search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: old.to_owned(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("source search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == kept), "{old}");
             assert!(!page.assets.iter().any(|card| card.id == old), "{old}");
             let owner = rows[kept];
-            let original = owner["consolidated_sources"].as_array().unwrap().iter()
-                .find(|alias| alias["retired_id"] == old).unwrap()["original_detail"].clone();
+            let original = owner["consolidated_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|alias| alias["retired_id"] == old)
+                .unwrap()["original_detail"]
+                .clone();
             if plan["preserve_taxonomy"] == true {
-                let LibraryResponse::Page { page: filtered } = library.execute(LibraryRequest::Search {
-                    query: LibraryQuery { text: old.to_owned(), pack: original["pack_id"].as_str().unwrap().to_owned(),
-                        family: taxonomy(&original, "family"), asset_type: taxonomy(&original, "type"),
-                        subtype: taxonomy(&original, "subtype"), limit: MAX_LIMIT, ..LibraryQuery::default() }
-                }).unwrap() else { panic!("legacy classification search expected") };
-                assert!(filtered.assets.iter().any(|card| card.id == kept), "legacy classification: {old}");
+                let LibraryResponse::Page { page: filtered } = library
+                    .execute(LibraryRequest::Search {
+                        query: LibraryQuery {
+                            text: old.to_owned(),
+                            pack: original["pack_id"].as_str().unwrap().to_owned(),
+                            family: taxonomy(&original, "family"),
+                            asset_type: taxonomy(&original, "type"),
+                            subtype: taxonomy(&original, "subtype"),
+                            limit: MAX_LIMIT,
+                            ..LibraryQuery::default()
+                        },
+                    })
+                    .unwrap()
+                else {
+                    panic!("legacy classification search expected")
+                };
+                assert!(
+                    filtered.assets.iter().any(|card| card.id == kept),
+                    "legacy classification: {old}"
+                );
             }
             for (id, expected) in [(old, &original), (kept, owner)] {
-                let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-                    id:id.to_owned(), revision:revision.clone(),
-                }).unwrap() else { panic!("source details expected") };
+                let LibraryResponse::Details { detail } = library
+                    .execute(LibraryRequest::Details {
+                        id: id.to_owned(),
+                        revision: revision.clone(),
+                    })
+                    .unwrap()
+                else {
+                    panic!("source details expected")
+                };
                 assert_eq!(detail.card.id, id);
                 assert!(detail.source_path.is_some());
                 assert_eq!(&detail.details, expected, "all source metadata: {id}");
-                assert_eq!(detail.details.get("descriptions"), expected.get("descriptions"), "{id}");
+                assert_eq!(
+                    detail.details.get("descriptions"),
+                    expected.get("descriptions"),
+                    "{id}"
+                );
                 assert_eq!(detail.details.get("reason"), expected.get("reason"), "{id}");
                 if detail.card.has_thumbnail {
-                    let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                        id:id.to_owned(), revision:revision.clone(),
-                    }).unwrap() else { panic!("thumbnail expected") };
+                    let LibraryResponse::Thumbnail { bytes } = library
+                        .execute(LibraryRequest::Thumbnail {
+                            id: id.to_owned(),
+                            revision: revision.clone(),
+                        })
+                        .unwrap()
+                    else {
+                        panic!("thumbnail expected")
+                    };
                     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
                 }
             }
         }
-        eprintln!("Verified {} staged source aliases and both original details; Vault unchanged", pairs.len());
+        eprintln!(
+            "Verified {} staged source aliases and both original details; Vault unchanged",
+            pairs.len()
+        );
     }
 
     #[test]
@@ -4490,12 +5333,17 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SOURCE_ALIAS_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
         let raw = fs::read(stage.join("source-support.v1.json")).unwrap();
         assert_eq!(plan["new_catalog_sha256"], sha256(&raw));
         let catalog: Value = serde_json::from_slice(&raw).unwrap();
-        let rows: HashMap<_, _> = catalog["assets"].as_array().unwrap().iter()
-            .map(|row| (row["id"].as_str().unwrap(), row)).collect();
+        let rows: HashMap<_, _> = catalog["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap(), row))
+            .collect();
         let mut library = Library::new(Path::new(&root)).unwrap();
         let registry = library.read_registry().unwrap();
         let support = library.read_source_support_registry().unwrap().unwrap();
@@ -4508,39 +5356,86 @@ mod tests {
             let old = pair["hdrp_id"].as_str().unwrap();
             let kept = pair["urp_id"].as_str().unwrap();
             let owner = rows[kept];
-            let original = owner["consolidated_sources"].as_array().unwrap().iter()
-                .find(|alias| alias["retired_id"] == old).unwrap()["original_detail"].clone();
+            let original = owner["consolidated_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|alias| alias["retired_id"] == old)
+                .unwrap()["original_detail"]
+                .clone();
             if plan["preserve_taxonomy"] == true {
-                let LibraryResponse::Page { page: filtered } = library.execute(LibraryRequest::Search {
-                    query: LibraryQuery { text: old.to_owned(), pack: original["pack_id"].as_str().unwrap().to_owned(),
-                        family: taxonomy(&original, "family"), asset_type: taxonomy(&original, "type"),
-                        subtype: taxonomy(&original, "subtype"), limit: MAX_LIMIT, ..LibraryQuery::default() }
-                }).unwrap() else { panic!("legacy classification search expected") };
-                assert!(filtered.assets.iter().any(|card| card.id == kept), "legacy classification: {old}");
+                let LibraryResponse::Page { page: filtered } = library
+                    .execute(LibraryRequest::Search {
+                        query: LibraryQuery {
+                            text: old.to_owned(),
+                            pack: original["pack_id"].as_str().unwrap().to_owned(),
+                            family: taxonomy(&original, "family"),
+                            asset_type: taxonomy(&original, "type"),
+                            subtype: taxonomy(&original, "subtype"),
+                            limit: MAX_LIMIT,
+                            ..LibraryQuery::default()
+                        },
+                    })
+                    .unwrap()
+                else {
+                    panic!("legacy classification search expected")
+                };
+                assert!(
+                    filtered.assets.iter().any(|card| card.id == kept),
+                    "legacy classification: {old}"
+                );
             }
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:old.to_owned(), limit:MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("source search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: old.to_owned(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("source search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == kept), "{old}");
             assert!(!page.assets.iter().any(|card| card.id == old), "{old}");
             for (id, expected) in [(old, &original), (kept, owner)] {
-                let LibraryResponse::Details { detail } = library.execute(LibraryRequest::Details {
-                    id:id.to_owned(), revision:page.revision.clone(),
-                }).unwrap() else { panic!("source details expected") };
+                let LibraryResponse::Details { detail } = library
+                    .execute(LibraryRequest::Details {
+                        id: id.to_owned(),
+                        revision: page.revision.clone(),
+                    })
+                    .unwrap()
+                else {
+                    panic!("source details expected")
+                };
                 assert_eq!(detail.card.id, id);
                 assert!(detail.source_path.is_some());
                 assert_eq!(&detail.details, expected, "all source metadata: {id}");
-                assert_eq!(detail.details.get("descriptions"), expected.get("descriptions"), "{id}");
+                assert_eq!(
+                    detail.details.get("descriptions"),
+                    expected.get("descriptions"),
+                    "{id}"
+                );
                 assert_eq!(detail.details.get("reason"), expected.get("reason"), "{id}");
                 if let Some(pin) = expected.get("preview_sha256").and_then(Value::as_str) {
-                    let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                        id:id.to_owned(), revision:page.revision.clone(),
-                    }).unwrap() else { panic!("thumbnail expected") };
+                    let LibraryResponse::Thumbnail { bytes } = library
+                        .execute(LibraryRequest::Thumbnail {
+                            id: id.to_owned(),
+                            revision: page.revision.clone(),
+                        })
+                        .unwrap()
+                    else {
+                        panic!("thumbnail expected")
+                    };
                     assert_eq!(sha256(&bytes), pin, "{id}");
                 }
             }
         }
-        eprintln!("Verified {} published source aliases and both pinned thumbnails", pairs.len());
+        eprintln!(
+            "Verified {} published source aliases and both pinned thumbnails",
+            pairs.len()
+        );
     }
 
     #[test]
@@ -4548,20 +5443,34 @@ mod tests {
     fn staged_nested_preview_redirects_preserve_aliases() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
-        let plan: Value = serde_json::from_slice(&fs::read(Path::new(&stage).join("plan.json")).unwrap()).unwrap();
-        assert!(matches!(plan["schema"].as_str(), Some("openrpg.nested-preview-stage.v1" | "openrpg.nested-preview-batch-stage.v1")));
+        let plan: Value =
+            serde_json::from_slice(&fs::read(Path::new(&stage).join("plan.json")).unwrap())
+                .unwrap();
+        assert!(matches!(
+            plan["schema"].as_str(),
+            Some("openrpg.nested-preview-stage.v1" | "openrpg.nested-preview-batch-stage.v1")
+        ));
         let library = Library::new(Path::new(&root)).unwrap();
         let registry = library.read_registry().unwrap();
         let support = library.read_source_support_registry().unwrap().unwrap();
-        let published = std::env::var("OPENRPG_NESTED_PREVIEW_PUBLISHED").ok().as_deref() == Some("1");
-        if !published { assert_eq!(plan["registry_sha256"], sha256(&registry)); }
+        let published = std::env::var("OPENRPG_NESTED_PREVIEW_PUBLISHED")
+            .ok()
+            .as_deref()
+            == Some("1");
+        if !published {
+            assert_eq!(plan["registry_sha256"], sha256(&registry));
+        }
         assert_eq!(plan["source_registry_sha256"], sha256(&support));
         let mut staged: Value = serde_json::from_slice(&registry).unwrap();
         for (pack, pins) in plan["packs"].as_object().unwrap() {
             let revision = required(pins, "revision").unwrap();
             let entry = &mut staged["packs"][pack];
-            if published { assert_eq!(entry["revision"], revision); continue; }
-            entry["path"] = Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
+            if published {
+                assert_eq!(entry["revision"], revision);
+                continue;
+            }
+            entry["path"] =
+                Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
             entry["revision"] = Value::String(revision.to_owned());
             entry["files"] = serde_json::json!({
                 "details.v1.json": required(pins, "details.v1.json").unwrap(),
@@ -4569,18 +5478,35 @@ mod tests {
             });
         }
         let source = library.read_source_support_catalog(Some(&support)).unwrap();
-        let snapshot = library.build_snapshot(&serde_json::to_vec(&staged).unwrap(),
-            source.as_ref().map(|s| s.catalog_raw.as_slice()), Some(&support), "nested-preview-test".to_owned()).unwrap();
+        let snapshot = library
+            .build_snapshot(
+                &serde_json::to_vec(&staged).unwrap(),
+                source.as_ref().map(|s| s.catalog_raw.as_slice()),
+                Some(&support),
+                "nested-preview-test".to_owned(),
+            )
+            .unwrap();
         let ids = plan["preview_ids"].as_array().unwrap();
         for id in ids {
             let id = id.as_str().unwrap();
-            let (_, variant) = find_legacy_alias(&snapshot, vault_asset_id(id)).unwrap().unwrap();
+            let (_, variant) = find_legacy_alias(&snapshot, vault_asset_id(id))
+                .unwrap()
+                .unwrap();
             assert_eq!(variant["original_detail"]["id"], id);
-            let source_catalog = variant["original_detail"]["source_catalog"].as_str().unwrap();
-            let catalog_entry = plan["catalogs"].as_array().unwrap().iter()
-                .find(|entry| entry["new"] == source_catalog).unwrap();
+            let source_catalog = variant["original_detail"]["source_catalog"]
+                .as_str()
+                .unwrap();
+            let catalog_entry = plan["catalogs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["new"] == source_catalog)
+                .unwrap();
             let catalog_bytes = fs::read(Path::new(source_catalog)).unwrap();
-            assert_eq!(sha256(&catalog_bytes), catalog_entry["new_sha256"].as_str().unwrap());
+            assert_eq!(
+                sha256(&catalog_bytes),
+                catalog_entry["new_sha256"].as_str().unwrap()
+            );
             let catalog: Value = serde_json::from_slice(&catalog_bytes).unwrap();
             let assets = catalog["assets"].as_array().unwrap();
             let item = assets.iter().find(|asset| asset["id"] == id).unwrap();
@@ -4599,17 +5525,33 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
         let cross_root = plan["schema"] == "openrpg.cross-root-preview-stage.v1";
         assert!(cross_root || plan["schema"] == "openrpg.model-preview-relink-stage.v1");
         assert_eq!(plan["state"], "prepared_only");
-        let id_field = if cross_root { "preview_ids" } else { "changed_ids" };
-        let ids: BTreeSet<_> = plan[id_field].as_array().unwrap().iter()
-            .map(|v| v.as_str().unwrap().to_owned()).collect();
+        let id_field = if cross_root {
+            "preview_ids"
+        } else {
+            "changed_ids"
+        };
+        let ids: BTreeSet<_> = plan[id_field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
         let mut expected = HashMap::new();
         for pair in plan["candidate_paths"].as_array().unwrap() {
             for id in pair["ids"].as_array().unwrap() {
-                assert!(expected.insert(id.as_str().unwrap().to_owned(), required(pair, "sha256").unwrap().to_owned()).is_none());
+                assert!(
+                    expected
+                        .insert(
+                            id.as_str().unwrap().to_owned(),
+                            required(pair, "sha256").unwrap().to_owned()
+                        )
+                        .is_none()
+                );
             }
         }
         assert_eq!(ids, expected.keys().cloned().collect());
@@ -4622,11 +5564,18 @@ mod tests {
         for (pack, pins) in plan["packs"].as_object().unwrap() {
             let details_raw = fs::read(stage.join(pack).join("details.v1.json")).unwrap();
             let profiles_raw = fs::read(stage.join(pack).join("profiles.v1.json")).unwrap();
-            assert!(same_hash(&details_raw, required(pins,"details.v1.json").unwrap()));
-            assert!(same_hash(&profiles_raw, required(pins,"profiles.v1.json").unwrap()));
+            assert!(same_hash(
+                &details_raw,
+                required(pins, "details.v1.json").unwrap()
+            ));
+            assert!(same_hash(
+                &profiles_raw,
+                required(pins, "profiles.v1.json").unwrap()
+            ));
             let revision = required(pins, "revision").unwrap();
             let entry = &mut staged_registry["packs"][pack];
-            entry["path"] = Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
+            entry["path"] =
+                Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
             entry["revision"] = Value::String(revision.to_owned());
             entry["files"] = serde_json::json!({
                 "details.v1.json":required(pins,"details.v1.json").unwrap(),
@@ -4635,22 +5584,46 @@ mod tests {
         }
         let source = library.read_source_support_catalog(Some(&support)).unwrap();
         let revision = "staged-model-preview-test".to_owned();
-        let mut snapshot = library.build_snapshot(&serde_json::to_vec(&staged_registry).unwrap(),
-            source.as_ref().map(|s| s.catalog_raw.as_slice()), Some(&support), revision.clone()).unwrap();
+        let mut snapshot = library
+            .build_snapshot(
+                &serde_json::to_vec(&staged_registry).unwrap(),
+                source.as_ref().map(|s| s.catalog_raw.as_slice()),
+                Some(&support),
+                revision.clone(),
+            )
+            .unwrap();
         // Keep live registry pins for execute() while testing the synthetic snapshot.
         snapshot.registry_raw = registry.clone();
         library.snapshot = Some(snapshot);
         for (id, pin) in &expected {
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:id.clone(), limit:MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("model search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("model search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == *id), "{id}");
-            let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                id:id.clone(), revision:revision.clone(),
-            }).unwrap() else { panic!("model thumbnail expected") };
+            let LibraryResponse::Thumbnail { bytes } = library
+                .execute(LibraryRequest::Thumbnail {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                })
+                .unwrap()
+            else {
+                panic!("model thumbnail expected")
+            };
             assert_eq!(sha256(&bytes), *pin, "{id}");
         }
-        eprintln!("Verified {} staged model thumbnails and search results; registry unchanged", ids.len());
+        eprintln!(
+            "Verified {} staged model thumbnails and search results; registry unchanged",
+            ids.len()
+        );
     }
 
     #[test]
@@ -4659,7 +5632,8 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
         let mut library = Library::new(Path::new(&root)).unwrap();
         let registry = library.read_registry().unwrap();
         let current: Value = serde_json::from_slice(&registry).unwrap();
@@ -4669,21 +5643,46 @@ mod tests {
         let mut expected = HashMap::new();
         for pair in plan["candidate_paths"].as_array().unwrap() {
             for id in pair["ids"].as_array().unwrap() {
-                assert!(expected.insert(id.as_str().unwrap().to_owned(), required(pair,"sha256").unwrap().to_owned()).is_none());
+                assert!(
+                    expected
+                        .insert(
+                            id.as_str().unwrap().to_owned(),
+                            required(pair, "sha256").unwrap().to_owned()
+                        )
+                        .is_none()
+                );
             }
         }
         assert!(!expected.is_empty());
         for (id, pin) in &expected {
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:id.clone(), limit:MAX_LIMIT, ..LibraryQuery::default() }
-            }).unwrap() else { panic!("model search expected") };
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("model search expected")
+            };
             assert!(page.assets.iter().any(|card| card.id == *id), "{id}");
-            let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                id:id.clone(), revision:page.revision,
-            }).unwrap() else { panic!("model thumbnail expected") };
+            let LibraryResponse::Thumbnail { bytes } = library
+                .execute(LibraryRequest::Thumbnail {
+                    id: id.clone(),
+                    revision: page.revision,
+                })
+                .unwrap()
+            else {
+                panic!("model thumbnail expected")
+            };
             assert_eq!(sha256(&bytes), *pin, "{id}");
         }
-        eprintln!("Verified {} published model thumbnails and search results", expected.len());
+        eprintln!(
+            "Verified {} published model thumbnails and search results",
+            expected.len()
+        );
     }
 
     #[test]
@@ -4692,31 +5691,55 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
-        assert!(matches!(plan["schema"].as_str(), Some("openrpg.model-catalog-redirect-stage.v1" | "openrpg.nested-archive-relink-stage.v1" | "openrpg.viking-fbx-relink-stage.v1")));
-        let ids: BTreeSet<_> = plan["changed_ids"].as_array().unwrap().iter()
-            .map(|v| v.as_str().unwrap().to_owned()).collect();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        assert!(matches!(
+            plan["schema"].as_str(),
+            Some(
+                "openrpg.model-catalog-redirect-stage.v1"
+                    | "openrpg.nested-archive-relink-stage.v1"
+                    | "openrpg.viking-fbx-relink-stage.v1"
+            )
+        ));
+        let ids: BTreeSet<_> = plan["changed_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
         assert!(!ids.is_empty());
         let mut library = Library::new(Path::new(&root)).unwrap();
         let registry = library.read_registry().unwrap();
         let support = library.read_source_support_registry().unwrap().unwrap();
         assert_eq!(plan["registry_sha256"], sha256(&registry));
         assert_eq!(plan["source_registry_sha256"], sha256(&support));
-        library.execute(LibraryRequest::Search { query: LibraryQuery { limit:1, ..LibraryQuery::default() } }).unwrap();
+        library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    limit: 1,
+                    ..LibraryQuery::default()
+                },
+            })
+            .unwrap();
         let original = library.snapshot.as_ref().unwrap();
         let mut expected = HashMap::new();
         for id in &ids {
             let asset = &original.assets[*original.by_id.get(id).unwrap()];
             let card = serde_json::to_value(&asset.card).unwrap();
-            let pin = asset.catalog_asset.get("preview_sha256").and_then(Value::as_str).map(str::to_owned);
+            let pin = asset
+                .catalog_asset
+                .get("preview_sha256")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             assert_eq!(asset.card.has_thumbnail, pin.is_some());
-            expected.insert(id.clone(), (card,pin));
+            expected.insert(id.clone(), (card, pin));
         }
         let mut staged_registry: Value = serde_json::from_slice(&registry).unwrap();
         for (pack, pins) in plan["packs"].as_object().unwrap() {
-            let revision = required(pins,"revision").unwrap();
+            let revision = required(pins, "revision").unwrap();
             let entry = &mut staged_registry["packs"][pack];
-            entry["path"] = Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
+            entry["path"] =
+                Value::String(format!("metadata/asset-import-revisions/{pack}/{revision}"));
             entry["revision"] = Value::String(revision.to_owned());
             entry["files"] = serde_json::json!({
                 "details.v1.json":required(pins,"details.v1.json").unwrap(),
@@ -4725,26 +5748,55 @@ mod tests {
         }
         let source = library.read_source_support_catalog(Some(&support)).unwrap();
         let revision = "staged-model-catalog-redirect-test".to_owned();
-        let mut snapshot = library.build_snapshot(&serde_json::to_vec(&staged_registry).unwrap(),
-            source.as_ref().map(|s| s.catalog_raw.as_slice()),Some(&support),revision.clone()).unwrap();
+        let mut snapshot = library
+            .build_snapshot(
+                &serde_json::to_vec(&staged_registry).unwrap(),
+                source.as_ref().map(|s| s.catalog_raw.as_slice()),
+                Some(&support),
+                revision.clone(),
+            )
+            .unwrap();
         snapshot.registry_raw = registry;
         library.snapshot = Some(snapshot);
         let mut images = 0;
-        for (id,(card,pin)) in &expected {
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:id.clone(),limit:MAX_LIMIT,..LibraryQuery::default() }
-            }).unwrap() else { panic!("search expected") };
-            let found = page.assets.iter().find(|a| a.id == *id).unwrap_or_else(|| panic!("missing {id}"));
-            assert_eq!(&serde_json::to_value(found).unwrap(),card,"{id}");
+        for (id, (card, pin)) in &expected {
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("search expected")
+            };
+            let found = page
+                .assets
+                .iter()
+                .find(|a| a.id == *id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(&serde_json::to_value(found).unwrap(), card, "{id}");
             if let Some(pin) = pin {
-                let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                    id:id.clone(),revision:revision.clone(),
-                }).unwrap() else { panic!("thumbnail expected") };
-                assert_eq!(sha256(&bytes),*pin,"{id}");
+                let LibraryResponse::Thumbnail { bytes } = library
+                    .execute(LibraryRequest::Thumbnail {
+                        id: id.clone(),
+                        revision: revision.clone(),
+                    })
+                    .unwrap()
+                else {
+                    panic!("thumbnail expected")
+                };
+                assert_eq!(sha256(&bytes), *pin, "{id}");
                 images += 1;
             }
         }
-        eprintln!("Verified {} staged catalog redirects and {} thumbnails; registry unchanged",ids.len(),images);
+        eprintln!(
+            "Verified {} staged catalog redirects and {} thumbnails; registry unchanged",
+            ids.len(),
+            images
+        );
     }
 
     #[test]
@@ -4753,10 +5805,22 @@ mod tests {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
         let stage = Path::new(&stage);
-        let plan: Value = serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
-        assert!(matches!(plan["schema"].as_str(), Some("openrpg.model-catalog-redirect-stage.v1" | "openrpg.nested-archive-relink-stage.v1" | "openrpg.viking-fbx-relink-stage.v1")));
-        let ids: BTreeSet<_> = plan["changed_ids"].as_array().unwrap().iter()
-            .map(|v| v.as_str().unwrap().to_owned()).collect();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(stage.join("plan.json")).unwrap()).unwrap();
+        assert!(matches!(
+            plan["schema"].as_str(),
+            Some(
+                "openrpg.model-catalog-redirect-stage.v1"
+                    | "openrpg.nested-archive-relink-stage.v1"
+                    | "openrpg.viking-fbx-relink-stage.v1"
+            )
+        ));
+        let ids: BTreeSet<_> = plan["changed_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
         let mut library = Library::new(Path::new(&root)).unwrap();
         let registry: Value = serde_json::from_slice(&library.read_registry().unwrap()).unwrap();
         for (pack, pins) in plan["packs"].as_object().unwrap() {
@@ -4766,39 +5830,67 @@ mod tests {
         let mut catalogs = HashMap::new();
         for (pack, pins) in plan["packs"].as_object().unwrap() {
             let raw = fs::read(stage.join(pack).join("details.v1.json")).unwrap();
-            assert!(same_hash(&raw,required(pins,"details.v1.json").unwrap()));
+            assert!(same_hash(&raw, required(pins, "details.v1.json").unwrap()));
             let details: Value = serde_json::from_slice(&raw).unwrap();
             for item in details["assets"].as_array().unwrap() {
-                let id = required(item,"id").unwrap();
-                if !ids.contains(id) { continue; }
-                let path = required(item,"source_catalog").unwrap();
+                let id = required(item, "id").unwrap();
+                if !ids.contains(id) {
+                    continue;
+                }
+                let path = required(item, "source_catalog").unwrap();
                 if !catalogs.contains_key(path) {
                     let catalog: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                    catalogs.insert(path.to_owned(),catalog);
+                    catalogs.insert(path.to_owned(), catalog);
                 }
                 let catalog = catalogs.get(path).unwrap();
-                let row = catalog["assets"].as_array().unwrap().iter()
-                    .find(|x| x["id"].as_str()==Some(id)).unwrap();
-                let pin = row.get("preview_sha256").and_then(Value::as_str).map(str::to_owned);
-                assert!(expected.insert(id.to_owned(),pin).is_none());
+                let row = catalog["assets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["id"].as_str() == Some(id))
+                    .unwrap();
+                let pin = row
+                    .get("preview_sha256")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                assert!(expected.insert(id.to_owned(), pin).is_none());
             }
         }
-        assert_eq!(expected.len(),ids.len());
-        let mut images=0;
-        for (id,pin) in &expected {
-            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
-                query: LibraryQuery { text:id.clone(),limit:MAX_LIMIT,..LibraryQuery::default() }
-            }).unwrap() else { panic!("search expected") };
-            assert!(page.assets.iter().any(|card| card.id==*id),"{id}");
-            if let Some(pin)=pin {
-                let LibraryResponse::Thumbnail { bytes } = library.execute(LibraryRequest::Thumbnail {
-                    id:id.clone(),revision:page.revision,
-                }).unwrap() else { panic!("thumbnail expected") };
-                assert_eq!(sha256(&bytes),*pin,"{id}");
-                images+=1;
+        assert_eq!(expected.len(), ids.len());
+        let mut images = 0;
+        for (id, pin) in &expected {
+            let LibraryResponse::Page { page } = library
+                .execute(LibraryRequest::Search {
+                    query: LibraryQuery {
+                        text: id.clone(),
+                        limit: MAX_LIMIT,
+                        ..LibraryQuery::default()
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("search expected")
+            };
+            assert!(page.assets.iter().any(|card| card.id == *id), "{id}");
+            if let Some(pin) = pin {
+                let LibraryResponse::Thumbnail { bytes } = library
+                    .execute(LibraryRequest::Thumbnail {
+                        id: id.clone(),
+                        revision: page.revision,
+                    })
+                    .unwrap()
+                else {
+                    panic!("thumbnail expected")
+                };
+                assert_eq!(sha256(&bytes), *pin, "{id}");
+                images += 1;
             }
         }
-        eprintln!("Verified {} published catalog redirects and {} thumbnails",ids.len(),images);
+        eprintln!(
+            "Verified {} published catalog redirects and {} thumbnails",
+            ids.len(),
+            images
+        );
     }
 
     #[test]

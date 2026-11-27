@@ -27,6 +27,23 @@ pub struct StatePlan {
     pub lod_groups: BTreeMap<usize, Value>,
     pub(crate) renderer_paths: BTreeMap<String, usize>,
 }
+
+impl StatePlan {
+    /// Highest-detail renderer nodes declared by the first LOD group. This is
+    /// used only for a disposable render probe; it never replaces the camera
+    /// driven level selected for the visible scene.
+    #[must_use]
+    pub fn first_lod_level_nodes(&self) -> Option<Vec<usize>> {
+        let group = self.lod_groups.values().next()?;
+        let level = group["levels"].as_array()?.first()?;
+        let paths = level["renderer_node_paths"].as_array()?;
+        let mut nodes = Vec::with_capacity(paths.len());
+        for path in paths {
+            nodes.push(*self.renderer_paths.get(path.as_str()?)?);
+        }
+        Some(nodes)
+    }
+}
 fn boolean(v: &Value, field: &str) -> Result<bool, String> {
     v.get(field)
         .and_then(Value::as_bool)
@@ -183,6 +200,7 @@ impl StatePlan {
                 .parent();
             let original = &self.renderers[&by_entity[&parent]];
             let mut draw = world.entity_mut(*entity);
+            draw.remove::<super::source_graph_lod::SourceLodCulled>();
             draw.insert((
                 original.clone(),
                 if original.enabled && !original.force_rendering_off {

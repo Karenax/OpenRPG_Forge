@@ -5,8 +5,10 @@ use bevy::{
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
 use forge_delivery::module_runtime::LoadedModuleZone;
+use forge_engine::{PlayerRuntimeSnapshot, player_controller::ForgePlayerCharacter};
 
 const CLIPS: [&str; 3] = ["Idle", "Walking_A", "Running_A"];
+const MODEL_YAW: f32 = std::f32::consts::PI;
 
 pub(super) fn models(module: &LoadedModuleZone) -> Vec<String> {
     (1..=forge_gameplay::MAX_COOPERATIVE_PLAYERS)
@@ -32,9 +34,12 @@ pub(super) struct Motion {
 impl Motion {
     pub(super) fn update(&mut self, displacement: Vec3, dt: f32) {
         if dt > 0.0 {
-            let speed = displacement.xz().length() / dt;
-            self.speed += (speed - self.speed) * (1.0 - (-12.0 * dt).exp());
+            self.update_speed(displacement.xz().length() / dt, dt);
         }
+    }
+
+    fn update_speed(&mut self, speed: f32, dt: f32) {
+        self.speed += (speed - self.speed) * (1.0 - (-12.0 * dt).exp());
     }
 
     fn clip(&self) -> usize {
@@ -60,22 +65,74 @@ struct Actor {
     nodes: [AnimationNodeIndex; 3],
 }
 
-pub(super) fn spawn(commands: &mut Commands, root: Entity, assets: &AssetServer, path: &str) {
+#[derive(Component)]
+struct LocalAvatar;
+
+pub(super) fn spawn(
+    commands: &mut Commands,
+    root: Entity,
+    assets: &AssetServer,
+    path: &str,
+) -> Entity {
     commands.entity(root).insert(Motion::default());
     commands
         .spawn((
             Pending(assets.load::<Gltf>(path.to_owned())),
             ChildOf(root),
-            Transform::from_xyz(0.0, -0.90, 0.0)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
+            Transform::from_xyz(0.0, -0.90, 0.0).with_rotation(Quat::from_rotation_y(MODEL_YAW)),
             Visibility::Inherited,
             forge_engine::source_shadows::casters::scene::NativeSkinnedShadowRoot,
         ))
-        .observe(start);
+        .observe(start)
+        .id()
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Update, (load, animate).chain().after(super::project_remote));
+    app.add_systems(
+        Update,
+        (attach_local, load, project_local, animate)
+            .chain()
+            .after(super::project_remote),
+    );
+}
+
+fn attach_local(
+    mut commands: Commands,
+    player: Query<Entity, Added<ForgePlayerCharacter>>,
+    client: Res<super::Client>,
+    assets: Res<AssetServer>,
+) {
+    if let Ok(root) = player.single()
+        && let Some(model) = client.avatar_models.get(client.config.seat)
+    {
+        let avatar = spawn(&mut commands, root, &assets, model);
+        commands.entity(avatar).insert(LocalAvatar);
+    }
+}
+
+fn project_local(
+    client: Res<super::Client>,
+    player: Res<PlayerRuntimeSnapshot>,
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    mut avatar: Query<(&mut Transform, &ChildOf), With<LocalAvatar>>,
+    mut motion: Query<&mut Motion, With<ForgePlayerCharacter>>,
+) {
+    let Ok((mut transform, parent)) = avatar.single_mut() else {
+        return;
+    };
+    let facing = Quat::from_rotation_y(player.camera_yaw_radians + MODEL_YAW);
+    if transform.rotation != facing {
+        transform.rotation = facing;
+    }
+    if let Ok(mut motion) = motion.get_mut(parent.parent()) {
+        let speed = if client.is_admitted() {
+            player.effective_translation.xz().length() / fixed.timestep().as_secs_f32()
+        } else {
+            0.0
+        };
+        motion.update_speed(speed, time.delta_secs());
+    }
 }
 
 fn load(

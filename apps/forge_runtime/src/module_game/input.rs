@@ -23,6 +23,9 @@ pub struct ModuleGameOptions {
     pub expected_package_manifest: Option<ContentHash>,
     pub start_intent: StartIntent,
     pub default_quality: Option<VisualQualityTier>,
+    /// Qualification-only scripted walk through the real player controller.
+    #[cfg(feature = "qualification")]
+    pub walk_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,8 @@ impl ModuleGameOptions {
         let mut expected_package_manifest = None;
         let mut start_intent = StartIntent::Legacy;
         let mut default_quality = None;
+        #[cfg(feature = "qualification")]
+        let mut walk_report = None;
         let mut seen = BTreeSet::new();
         while let Some(flag) = arguments.next() {
             let flag = flag.to_str().ok_or("Module option names must be Unicode")?;
@@ -97,6 +102,8 @@ impl ModuleGameOptions {
                 }
                 "--start-intent" => start_intent = parse_start_intent(&value)?,
                 "--default-quality" => default_quality = Some(parse_quality(&value)?),
+                #[cfg(feature = "qualification")]
+                "--walk-collisions" => walk_report = Some(PathBuf::from(value)),
                 "--frames" => {
                     let frames = value
                         .to_str()
@@ -127,6 +134,8 @@ impl ModuleGameOptions {
             expected_package_manifest,
             start_intent,
             default_quality,
+            #[cfg(feature = "qualification")]
+            walk_report,
         };
         for path in [&options.cache_root, &options.save_root]
             .into_iter()
@@ -147,6 +156,18 @@ impl ModuleGameOptions {
         }
         if options.capture.is_some() && options.exit_after_frames.is_none() {
             return Err("--capture requires an explicit --frames limit".into());
+        }
+        #[cfg(feature = "qualification")]
+        if let Some(path) = &options.walk_report
+            && (!path.is_absolute()
+                || path.components().any(|part| {
+                    matches!(
+                        part,
+                        std::path::Component::CurDir | std::path::Component::ParentDir
+                    )
+                }))
+        {
+            return Err("Module walk report path must be absolute and normalized".into());
         }
         if options.expected_package_manifest.is_some() && options.expected_zone.is_none() {
             return Err("A package manifest pin requires the reviewed zone pin pair".into());

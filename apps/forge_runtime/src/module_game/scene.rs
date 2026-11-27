@@ -341,6 +341,10 @@ pub fn run(
         temporal_dry,
     )?;
     install_player_input(&mut app);
+    #[cfg(feature = "qualification")]
+    if let Some(report) = options.walk_report.clone() {
+        super::player_walk::install(&mut app, report);
+    }
     if let Some(client) = cooperative {
         client.install(&mut app);
     }
@@ -833,7 +837,7 @@ pub(super) fn cancel_blocked_player_input(
             .is_some_and(|ui| ui.is_open() || keys.just_pressed(KeyCode::KeyG))
         || cooperative
             .as_ref()
-            .is_some_and(|client| client.blocks_story_movement(&keys))
+            .is_some_and(|client| client.blocks_player_movement(&keys))
     {
         focus.0 = false;
         pending.cancel_input();
@@ -881,6 +885,7 @@ fn pointer_capture(
     keys: Res<ButtonInput<KeyCode>>,
     ui: Option<Res<NativeGameplayUi>>,
     graphics: Option<Res<super::graphics::GraphicsUi>>,
+    cooperative: Option<Res<super::cooperative::client::Client>>,
     mut focus: ResMut<PlayerInputFocus>,
     mut control_requested: Local<bool>,
     mut pending: ResMut<PendingPlayerControlCommand>,
@@ -912,6 +917,7 @@ fn pointer_capture(
     let blocked = !window.focused
         || keys.just_pressed(KeyCode::Escape)
         || ui_open
+        || cooperative.as_ref().is_some_and(|client| !client.is_admitted())
         || keys.just_pressed(KeyCode::F2);
     let clicked = mouse.just_pressed(MouseButton::Left);
     if blocked {

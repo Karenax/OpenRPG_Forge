@@ -382,7 +382,11 @@ fn box_expectation(
         kind: OwnedSourceColliderKind::Box,
         expected_enabled: shape.enabled,
         expected_trigger: shape.is_trigger,
-        local_transform: Transform::from_translation(shape.center),
+        local_transform: Transform {
+            translation: shape.center,
+            rotation: shape.rotation,
+            ..Transform::default()
+        },
         contact: Some(policy.clone()),
         mesh: None,
         source_shape: None,

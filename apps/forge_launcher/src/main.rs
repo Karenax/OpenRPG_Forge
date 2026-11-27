@@ -197,7 +197,7 @@ fn execute_state_command(command: LauncherCommand, state: &LauncherState) -> Lau
         ),
         LauncherCommand::GameStatus { launch_id } => play::game_status(&state.game, launch_id),
         command @ (LauncherCommand::CooperativeStatus { .. }
-        | LauncherCommand::HostLocalCooperative
+        | LauncherCommand::HostLocalCooperative { .. }
         | LauncherCommand::HostNetworkCooperative { .. }
         | LauncherCommand::HostCooperativeParty { .. }
         | LauncherCommand::HostInternetCooperative { .. }
@@ -239,22 +239,24 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     host.observe_status(player_count.unwrap_or(TWO_PLAYERS))
                 })
             }
-            LauncherCommand::HostLocalCooperative => with_cooperative(state, |host| {
-                host.start_host(id, profile, None, None, TWO_PLAYERS, None)
+            LauncherCommand::HostLocalCooperative { code } => with_cooperative(state, |host| {
+                host.start_host(id, profile, None, None, TWO_PLAYERS, None, code.as_deref())
             }),
-            LauncherCommand::HostNetworkCooperative { address } => {
+            LauncherCommand::HostNetworkCooperative { address, code } => {
                 with_cooperative(state, |host| {
-                    host.start_host(id, profile, Some(&address), None, TWO_PLAYERS, None)
+                    host.start_host(id, profile, Some(&address), None, TWO_PLAYERS, None, code.as_deref())
                 })
             }
             LauncherCommand::HostCooperativeParty {
                 address,
+                code,
                 player_count,
             } => with_cooperative(state, |host| {
-                host.start_host(id, profile, address.as_deref(), None, player_count, None)
+                host.start_host(id, profile, address.as_deref(), None, player_count, None, code.as_deref())
             }),
             LauncherCommand::HostInternetCooperative {
                 address,
+                code,
                 internet,
                 player_count,
             } => with_cooperative(state, |host| {
@@ -265,10 +267,12 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     Some(&internet),
                     player_count,
                     None,
+                    code.as_deref(),
                 )
             }),
             LauncherCommand::RecoverCooperative {
                 address,
+                code,
                 internet,
                 player_count,
                 recovery,
@@ -280,14 +284,15 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     internet.as_ref(),
                     player_count.unwrap_or(TWO_PLAYERS),
                     Some(recovery),
+                    code.as_deref(),
                 )
             }),
             LauncherCommand::PlayLocalCooperative => with_cooperative(state, |host| {
                 host.reattach(id, profile)?;
                 host.play_host(&state.game, id, profile)
             }),
-            LauncherCommand::JoinLocalCooperative { invitation } => {
-                cooperative::join(&state.game, id, profile, &invitation)
+            LauncherCommand::JoinLocalCooperative { invitation, code } => {
+                cooperative::join(&state.game, id, profile, &invitation, code.as_deref())
             }
             LauncherCommand::ReplaceCooperativeInvitation { seat } => {
                 with_cooperative(state, |host| {

@@ -5,7 +5,10 @@ use super::{
 };
 use quinn::{
     Connection, Endpoint, RecvStream, SendStream, TransportConfig,
-    rustls::{RootCertStore, pki_types::PrivatePkcs8KeyDer},
+    rustls::{
+        self, RootCertStore,
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+    },
 };
 use std::{
     fmt::Write,
@@ -143,7 +146,80 @@ async fn serve(endpoint: Endpoint, ready: mpsc::Sender<Link>, stopped: oneshot::
 
 pub(super) struct Client(quinn::ClientConfig);
 
+#[derive(Debug)]
+struct PinnedCertificate {
+    pin: [u8; 16],
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if forge_core::bytes_sha256(certificate.as_ref()).as_bytes()[..16] != self.pin {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            certificate,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            certificate,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 impl Client {
+    pub(super) fn with_pin(pin: [u8; 16]) -> io::Result<Self> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(io::Error::other)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate { pin, provider }))
+            .with_no_client_auth();
+        let tls =
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(io::Error::other)?;
+        let mut config = quinn::ClientConfig::new(Arc::new(tls));
+        config.transport_config(transport(false));
+        Ok(Self(config))
+    }
+
     pub(super) fn new(encoded: &str) -> io::Result<Self> {
         if encoded.is_empty()
             || encoded.len() > 4096
@@ -404,6 +480,43 @@ mod tests {
             (!frames.is_empty()).then_some(frames)
         });
         assert_eq!(frames, [b"refused".to_vec()]);
+    }
+
+    #[test]
+    fn invitation_pin_authenticates_the_same_certificate_on_quic() {
+        let (mut server, certificate) = Listener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let certificate = (0..certificate.len())
+            .step_by(2)
+            .map(|offset| u8::from_str_radix(&certificate[offset..offset + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        let hash = forge_core::bytes_sha256(&certificate);
+        let pin: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
+        let mut incorrect = pin;
+        incorrect[0] ^= 1;
+        let mut rejected = Client::with_pin(incorrect)
+            .unwrap()
+            .connect(server.local_addr())
+            .unwrap();
+        until(|| match rejected.try_recv() {
+            Err(mpsc::error::TryRecvError::Disconnected) => Some(()),
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Ok(_) => panic!("Mismatched certificate was accepted"),
+        });
+        assert!(server.accept().unwrap().is_none());
+        let mut attempt = Client::with_pin(pin)
+            .unwrap()
+            .connect(server.local_addr())
+            .unwrap();
+        let mut client = until(|| attempt.try_recv().ok());
+        client.queue(b"test".to_vec()).unwrap();
+        let mut peer = until(|| server.accept().unwrap());
+        assert_eq!(
+            until(|| {
+                let frames = peer.drain().unwrap();
+                (!frames.is_empty()).then_some(frames)
+            }),
+            [b"test".to_vec()]
+        );
     }
 
     #[test]

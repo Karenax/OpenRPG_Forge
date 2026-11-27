@@ -10,6 +10,8 @@ pub mod input;
 mod lights;
 mod manual;
 mod output;
+#[cfg(feature = "qualification")]
+mod player_walk;
 mod scene;
 mod source_terrain;
 mod species;

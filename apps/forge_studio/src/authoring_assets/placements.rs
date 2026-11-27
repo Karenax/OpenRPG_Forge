@@ -464,6 +464,7 @@ async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepare
         .collect();
     let (assets, source_keys, mut total) = prepare_geometry(&placements, epoch).await?;
     ensure_preparation(epoch, module_scope)?;
+    let budget = placement_budget_bytes();
     let mut physics = BTreeMap::new();
     let mut particles = BTreeMap::new();
     let mut physics_cache = BTreeMap::new();
@@ -484,7 +485,7 @@ async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepare
                 Clone::clone(payload)
             } else {
                 let payload = physics_for_placement(module_scope, placement, pin).await?;
-                account_companion_bytes(&mut total, payload.wire.len())?;
+                account_companion_bytes(&mut total, payload.wire.len(), budget)?;
                 physics_cache.insert(key, payload.clone());
                 payload
             };
@@ -504,7 +505,7 @@ async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepare
                 Clone::clone(payload)
             } else {
                 let payload = particles_for_placement(module_scope, placement, pin).await?;
-                account_companion_bytes(&mut total, payload.wire.len())?;
+                account_companion_bytes(&mut total, payload.wire.len(), budget)?;
                 particle_cache.insert(key, payload.clone());
                 payload
             };
@@ -592,14 +593,65 @@ async fn particles_for_placement(
     }
 }
 
-fn account_companion_bytes(total: &mut usize, bytes: usize) -> Result<(), String> {
+/// The 256 MiB ceiling is a per-file import limit. Applying it to the sum of
+/// expanded source-graph carriers rejects a normal multi-object placement even
+/// though the Vault stores those textures once in shared packs. Measure the
+/// browser's remaining heap instead, keep half for the renderer and GPU, and
+/// cap it to preserve a wasm32 address-space reserve.
+fn placement_budget_bytes() -> usize {
+    const FALLBACK: usize = 256 * 1024 * 1024;
+    const HALF_HEAP_CAP: usize = 2 * 1024 * 1024 * 1024;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(window) = web_sys::window() else {
+            return FALLBACK;
+        };
+        let Some(performance) = window.performance() else {
+            return FALLBACK;
+        };
+        let Ok(memory) = js_sys::Reflect::get(
+            performance.as_ref(),
+            &wasm_bindgen::JsValue::from_str("memory"),
+        ) else {
+            return FALLBACK;
+        };
+        let read = |key: &str| {
+            js_sys::Reflect::get(&memory, &wasm_bindgen::JsValue::from_str(key))
+                .ok()
+                .and_then(|value| value.as_f64())
+                .filter(|value| value.is_finite() && *value >= 0.)
+                .map(|value| value as usize)
+        };
+        let (Some(limit), Some(used)) = (read("jsHeapSizeLimit"), read("usedJSHeapSize")) else {
+            return FALLBACK;
+        };
+        return limit
+            .saturating_sub(used)
+            .saturating_div(2)
+            .min(HALF_HEAP_CAP);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        FALLBACK
+    }
+}
+
+fn account_companion_bytes(total: &mut usize, bytes: usize, budget: usize) -> Result<(), String> {
     *total = total
         .checked_add(bytes)
-        .ok_or("Budget de fichiers placements et effets dépassé (256 Mio)")?;
-    if *total > 256 * 1024 * 1024 {
-        return Err("Budget de fichiers placements et effets dépassé (256 Mio)".into());
+        .ok_or_else(|| budget_message(*total, budget))?;
+    if *total > budget {
+        return Err(budget_message(*total, budget));
     }
     Ok(())
+}
+
+fn budget_message(total: usize, budget: usize) -> String {
+    format!(
+        "Budget de placements dépassé : {} Mio mesurés pour {} Mio disponibles. Libérez des objets ou réduisez le lot.",
+        total.div_ceil(1024 * 1024),
+        budget.div_ceil(1024 * 1024)
+    )
 }
 
 struct Object {
@@ -1069,22 +1121,17 @@ fn qualify(
                     Some(DrawStatus::Refused(reason)) => {
                         return Err(format!("Rendu du placement source refusé : {reason}"));
                     }
-                    Some(DrawStatus::Drawn(parts)) if object.frame.is_none() => {
-                        object.frame = super::preview::configure_layout(
-                            object.root,
-                            &object.name,
-                            super::preview::SceneLayout::AutonomousScene,
-                            parts.iter().copied(),
-                            nodes,
-                            commands,
-                        )?;
-                        if object.frame.is_some() {
-                            object.parts.clone_from(parts);
-                            for &entity in parts {
-                                commands
-                                    .entity(entity)
-                                    .insert(selection::PlacementPart(object.id));
-                            }
+                    Some(DrawStatus::Drawn {
+                        parts,
+                        pivot,
+                        distance,
+                    }) if object.frame.is_none() => {
+                        object.frame = Some((*pivot, *distance));
+                        object.parts.clone_from(parts);
+                        for &entity in parts {
+                            commands
+                                .entity(entity)
+                                .insert(selection::PlacementPart(object.id));
                         }
                     }
                     _ => {}
@@ -1298,6 +1345,7 @@ async fn prepare_geometry(
     epoch: u64,
 ) -> Result<(PreparedAssets, BTreeSet<AssetKey>, usize), String> {
     let resident = RESIDENT.with(|slot| slot.borrow().clone());
+    let budget = placement_budget_bytes();
     let mut catalog = None;
     let mut assets = BTreeMap::new();
     let mut total = 0;
@@ -1361,8 +1409,8 @@ async fn prepare_geometry(
             total += bytes.len();
             assets.insert(key, (name, bytes, layout, kind));
         }
-        if total > 256 * 1024 * 1024 {
-            return Err("Budget de fichiers placements dépassé (256 Mio)".into());
+        if total > budget {
+            return Err(budget_message(total, budget));
         }
     }
     Ok((assets, source_keys, total))

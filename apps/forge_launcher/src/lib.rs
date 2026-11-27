@@ -129,21 +129,27 @@ pub enum LauncherCommand {
     CooperativeStatus {
         player_count: Option<usize>,
     },
-    HostLocalCooperative,
+    HostLocalCooperative {
+        code: Option<String>,
+    },
     HostNetworkCooperative {
         address: String,
+        code: Option<String>,
     },
     HostCooperativeParty {
         address: Option<String>,
+        code: Option<String>,
         player_count: usize,
     },
     HostInternetCooperative {
         address: String,
+        code: Option<String>,
         internet: CooperativeInternet,
         player_count: usize,
     },
     RecoverCooperative {
         address: Option<String>,
+        code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         internet: Option<CooperativeInternet>,
         player_count: Option<usize>,
@@ -152,6 +158,7 @@ pub enum LauncherCommand {
     PlayLocalCooperative,
     JoinLocalCooperative {
         invitation: String,
+        code: Option<String>,
     },
     ReplaceCooperativeInvitation {
         seat: usize,
@@ -291,6 +298,8 @@ pub enum LauncherResponse {
         invitation: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guest_invitations: Vec<String>,
+        #[serde(default)]
+        custom_code: bool,
         #[serde(default)]
         can_replace_invitation: bool,
         #[serde(default)]

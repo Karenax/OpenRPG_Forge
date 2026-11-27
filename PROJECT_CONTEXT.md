@@ -121,6 +121,18 @@ et observé le chevalier et le mage dans les fenêtres réciproques.
 L’invité a repris sa place et son mage après relance. La partie sur deux
 accès Internet reste à essayer avec ce kit.
 
+**Essai LAN du 25 novembre 2026.** Le même kit a admis puis reconnecté
+un invité depuis un deuxième PC après ouverture ciblée de l’UDP entrant
+dans le pare-feu de l’hôte. Le code du client et du lanceur distingue
+désormais l’ouverture de la carte de l’admission par le serveur.
+[Suivi de la Gate 8](docs/evidence/gate8/GATE8_PROGRESS_20261118.md#lot-80--admission-de-tidewater-sur-deux-pc-du-même-réseau).
+
+**Kit Windows 1.0.3.** Le dossier `Tidewater-a-partager-code-libre-20261125`
+dans la même campagne contient l’installateur du lanceur à code libre.
+L’hôte partage une adresse courte par place et choisit le code de la
+partie. Le modèle 3D est aussi visible dans la vue de son propre joueur.
+[Qualification du kit](docs/evidence/gate8/GATE8_PROGRESS_20261118.md#lot-81--adresse-dinvitation-courte-et-code-choisi-par-lhôte).
+
 Au village de Tidewater, le jeu exporté avec l'étal, les 83 poissons et
 Joe animé a rejoué la pose du lecteur 012 à 2560 × 1440. La correction
 du routage des ombres a ramené les entrées directionnelles Bevy de 9 426

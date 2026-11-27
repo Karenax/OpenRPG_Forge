@@ -3185,3 +3185,58 @@ sur les deux intervalles comparés. Il conserve les horodatages utilisés
 et les empreintes des traces. Les timestamps synthétiques confirment
 le calcul pour deux cadences différentes. Le test du chemin de
 lancement a vérifié le port, le modèle et la durée transmis au pilote.
+
+## Lot 80 — Admission de Tidewater sur deux PC du même réseau
+
+Le 25 novembre, le kit privé ouvrait la scène de l’invité avec
+`Coopération · 0/4` et `Connexion…`. Le PC hôte répondait au ping et le
+processus du serveur détenait le port UDP annoncé par l’invitation. La
+poignée de main QUIC expirait depuis le deuxième PC. Après ajout par le
+propriétaire d’une règle entrante UDP limitée au port de l’essai, au
+processus serveur et au sous-réseau du profil privé, la poignée de
+main a abouti. Le même kit a alors rejoint la partie depuis son
+lanceur et affiché `1/4 · Partie rejointe`. Un appui sur R a fait
+repasser l’invité par la reconnexion jusqu’à son retour à la même place.
+
+Le client coopératif chargeait la carte et acceptait les commandes
+locales pendant l’attente. Le correctif suspend les déplacements et
+les interactions jusqu’à la réception d’un état qui confirme la place
+du joueur. Une perte de connexion suspend à nouveau les commandes.
+Le lanceur distingue le bouton solo et demande de consulter l’état
+réseau dans le jeu. Le test JavaScript du lanceur passe.
+
+Cette recette LAN vérifie l’admission et la reconnexion de l’invité.
+Le propriétaire a ensuite confirmé que la partie fonctionnait et que
+les autres joueurs voyaient le modèle 3D de son personnage. Dans sa
+propre vue, le contrôleur montrait encore sa capsule bleue. Le client
+fait désormais afficher à la place le modèle animé de sa propre
+place, en reprenant la vitesse effective du contrôleur pour la
+locomotion. La mesure des délais de déplacement à l’écran et la
+recette sur deux accès Internet restent à effectuer.
+
+## Lot 81 — Adresse d’invitation courte et code choisi par l’hôte
+
+L’hôte choisit le code de la partie dans Multijoueur. Le lanceur laisse
+saisir des mots, chiffres, caractères accentués, signes et espaces.
+Un code vide reste possible. Le lanceur produit une adresse distincte
+par place. L’invité saisit l’adresse et le code séparément. Les
+invitations historiques restent lisibles par le nouveau lanceur.
+
+L’adresse compacte porte la place, l’empreinte du certificat de session
+et une clé de place aléatoire masquée par le code. Sur le réseau, le
+client vérifie l’empreinte TLS avant d’envoyer la clé au serveur. Le
+renouvellement ou la déconnexion d’une place remplace sa clé et son
+adresse. Le code choisi pour la partie reste utilisable avec la
+nouvelle adresse. La compatibilité du jeu et l’état des places restent
+vérifiés par le serveur.
+
+Le kit Windows 1.0.3 a été assemblé et installé dans un profil d’essai.
+Les 32 tests Rust du lanceur et le scénario JavaScript passent. Deux
+clients graphiques installés ont été admis par le même serveur via
+l’adresse IPv4 du réseau local. Les essais séparés avec une clé de
+place erronée et une empreinte de serveur incorrecte n’ont reçu aucune
+admission. Le chevalier et le mage étaient visibles dans les deux vues,
+y compris le personnage contrôlé par chaque client. Le reçu
+`tidewater-code-libre-20261125.json` associe le test aux empreintes du
+runtime et du module. Cet essai utilise deux clients sur un seul PC
+et ne mesure ni la latence à l’écran ni un trajet Internet.

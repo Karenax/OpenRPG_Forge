@@ -213,6 +213,16 @@ boucle locale directe puis avec le profil nominal. Lire
 `.build/tmp/gate8-lot70-trace-20261120/scheduled-calibration.json` pour
 connaître son état.
 
+**Tidewater sur deux PC en LAN, 25 novembre.** Le test du kit privé a
+confirmé que la fenêtre de l’invité pouvait s’ouvrir sans admission.
+Le port UDP écoutait sur l’hôte. Une règle entrante ciblée sur ce port,
+le processus serveur et le profil privé a rétabli la réponse QUIC.
+Depuis le lanceur, l’invité a alors rejoint la partie et repris sa place
+avec R. Le correctif du runtime attend l’admission avant d’accepter les
+commandes du joueur. Vérifier que les deux fenêtres affichent au moins
+deux joueurs connectés avant de tester la réplication du mouvement.
+[Résultat de l’essai LAN](evidence/gate8/GATE8_PROGRESS_20261118.md#lot-80--admission-de-tidewater-sur-deux-pc-du-même-réseau).
+
 **Gate 9 planifiée, non ouverte — 7 novembre.** Tidewater doit être un jeu créé
 avec Studio, reposant sur des capacités génériques de l'éditeur et du moteur,
 reproductibles dans d'autres jeux. L'inventaire et les critères R9-01 à R9-06
