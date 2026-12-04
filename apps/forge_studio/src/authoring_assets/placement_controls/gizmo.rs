@@ -77,7 +77,7 @@ pub(super) fn GizmoControls(
             if let Err(error) = arm(state, id, Mode::Scale, PlacementSnap::default(), on_command) { on_command.run(Err(error)); }
         }>"Échelle · X / Y / Z"</button>
         <p>"Glisser une poignée cubique : échelle relative sur cet axe local, pivot et rotation conservés. Une longueur de poignée ajoute 100 % à l’échelle de départ. Échelle nulle/négative refusée, aucun miroir. Relâcher puis Appliquer ; Échap annule."</p>
-        <output id="forge-placement-gizmo-diagnostic" aria-live="off" style="display:none">"{\"schema\":\"forge-placement-gizmo-diagnostic\",\"version\":1,\"state\":\"idle\"}"</output>
+        <output id="forge-placement-gizmo-diagnostic" aria-live="off">"{\"schema\":\"forge-placement-gizmo-diagnostic\",\"version\":1,\"state\":\"idle\"}"</output>
         </div>
     }
 }

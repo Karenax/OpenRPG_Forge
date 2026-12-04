@@ -70,6 +70,7 @@ maintenance notes identifying the actual deltas and historical qualifications.
 | GLib 0.18.5 with upstream VariantStrIter backport | [MIT](third_party/glib-0.18.5/LICENSE) | [Backport notice](third_party/glib-variant-iter-NOTICE.md) |
 | Tachys 0.2.18 with upstream keyed-list change | [MIT](third_party/tachys-0.2.18/LICENSE) | [Backport notice](third_party/tachys-keyed-list-NOTICE.md) |
 | Leptos macro 0.8.17 with direct case checks | [MIT](third_party/leptos_macro-0.8.17/LICENSE) | [Source notice](third_party/leptos-macro-case-NOTICE.md) |
+| rstar 0.12.2 and 0.13.0 with heapless 0.9.4 | [0.12.2 MIT](third_party/rstar-0.12.2/LICENSE-MIT), [0.12.2 Apache-2.0](third_party/rstar-0.12.2/LICENSE-APACHE), [0.13.0 MIT](third_party/rstar-0.13.0/LICENSE-MIT), [0.13.0 Apache-2.0](third_party/rstar-0.13.0/LICENSE-APACHE) | Source and manifest change recorded in repository ADR-0065. |
 
 This source notice is not a complete inventory of a distribution. Gate 7 still
 requires notices collected from the actual Windows/Linux application graphs,
@@ -153,3 +154,123 @@ file-level provenance review and the corresponding complete licence texts.
 
 Evidence: `docs/security/CADLE_LICENSE_AUDIT.md` and
 `docs/evidence/cadle-dependency-audit.json`.
+
+
+## Fonts for native game menus
+
+### Noto Sans
+
+The unmodified Noto Sans Regular font is embedded in the native game UI. [Noto Sans v2.015 release](https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSans-v2.015).
+Upstream file NotoSans/hinted/ttf/NotoSans-Regular.ttf. SHA-256 478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823.
+
+### Fira Mono
+
+The native game UI embeds the unmodified Fira Mono Medium 3.206 as a fallback
+when Bevy cannot register Noto Sans. Upstream file `ttf/FiraMono-Medium.ttf` from
+commit `b6edc9e79c720c8151c553d22706bd24c3ef4d93`.
+SHA-256 5f9173ce3d05fadef74c7eed06570d54e4f75bd0cd9860726fb2987a7f848292.
+[Fira Mono 3.206 release](https://github.com/mozilla/Fira/releases/tag/4.106).
+
+Bevy 0.19.1 separately embeds its `bevy_text/src/FiraMono-subset.ttf` as the
+engine default font. SHA-256 45131c5e913a5c7b4311101303e3c320a97b93a27a64b7262b533ee0d31ae03c.
+[Fira upstream license](https://github.com/mozilla/Fira/blob/b6edc9e79c720c8151c553d22706bd24c3ef4d93/LICENSE).
+
+The upstream copyright notices and the license for both fonts follow.
+
+~~~text
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+Digitized data copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A.
+with Reserved Font Name < Fira >
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+~~~

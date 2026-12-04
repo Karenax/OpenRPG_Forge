@@ -23,7 +23,7 @@ pub(super) fn DensityInspector(inspection: Memo<Option<DensityInspection>>) -> i
                 <p>{format!("Effective : {}", mask(value.effective_mask.as_ref()))}</p>
                 <p>"Les valeurs décrivent le masque spatial, pas le nombre d’arbres. Les autres règles de placement restent actives."</p>
                 <details><summary>"Provenance et identités"</summary>
-                    <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{serde_json::to_string_pretty(&value).unwrap_or_default()}</pre>
+                    <pre class="forge-diagnostic-output">{serde_json::to_string_pretty(&value).unwrap_or_default()}</pre>
                 </details>
             })}
         </section>

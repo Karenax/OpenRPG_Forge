@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const css = await readFile(new URL('../apps/forge_studio/src/authoring_gold.css', import.meta.url), 'utf8');
-const rules = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+const importCss = await readFile(new URL('../apps/forge_studio/src/asset_import.css', import.meta.url), 'utf8');
+const rules = [...`${css}\n${importCss}`.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]+)\}/g)];
 function declarations(selector) {
   const matches = rules.filter(([,selectors]) => selectors.trim() === selector || selectors.split(',').some(s => s.trim() === selector));
   assert.ok(matches.length, `Missing explicit state: ${selector}`);
@@ -54,6 +55,34 @@ function contrast(a,b) {
   const x=luminance(a), y=luminance(b);
   return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);
 }
+
+test('import action text stays legible when hovered', () => {
+  const idle = declarations('.asset-import-panel button');
+  const hover = declarations('.authoring-shell .asset-import-panel button:hover:not(:disabled)');
+  const foreground = (hover.match(/(?:^|;)color:(#[a-f0-9]+)(?:;|$)/i)
+    ?? idle.match(/(?:^|;)color:(#[a-f0-9]+)(?:;|$)/i))?.[1];
+  const backdrop = hover.match(/(?:^|;)background:(#[a-f0-9]+)(?:;|$)/i)?.[1];
+  assert.ok(foreground && backdrop, 'Expected opaque colours for the hovered import action');
+  assert.ok(contrast(foreground, backdrop) >= 4.5, `${foreground} on ${backdrop}`);
+});
+
+test('secondary text and gold grip contrast on light Studio surfaces', () => {
+  const palette = declarations('.authoring-shell');
+  const token = name => palette.match(new RegExp(`(?:^|;)${name}:(#[0-9a-f]{6})(?:;|$)`, 'i'))?.[1];
+  const header = declarations('.forge-panel-header').match(/background:linear-gradient\(([^)]+)\)/)?.[1];
+  const stops = header?.match(/#[a-f0-9]{6}/gi);
+  assert.ok(stops?.length === 2);
+  assert.match(declarations('.forge-panel-grip span'), /color:var\(--gold-ink\)/);
+  for (const [ink, surfaces] of [
+    [token('--muted'), [token('--well'), token('--panel')]],
+    [token('--gold-ink'), [token('--panel'), ...stops]],
+  ]) {
+    assert.ok(ink && surfaces.every(Boolean));
+    for (const surface of surfaces) {
+      assert.ok(contrast(ink, surface) >= 4.5, `${ink} on ${surface}`);
+    }
+  }
+});
 
 test('dock keyboard focus contrasts with both dark dock endpoints',()=>{
   const foreground=declarations('.authoring-tools .authoring-main-tabs button:focus-visible').match(/outline-color\s*:\s*(#[a-f0-9]+)/i)?.[1];

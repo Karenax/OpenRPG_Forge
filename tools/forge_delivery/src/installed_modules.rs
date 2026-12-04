@@ -20,6 +20,7 @@ pub use recovery::{
 
 /// Trusted optional startup default; older module runtimes ignore it.
 pub const GAME_DEFAULT_DISPLAY_MODE_ENV: &str = "FORGE_GAME_DEFAULT_DISPLAY_MODE";
+pub const GAME_PLAYER_MOVEMENT_ENV: &str = "FORGE_GAME_PLAYER_MOVEMENT";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,6 +237,12 @@ pub fn plan(root: &Path, selection: ModuleSelection) -> Result<ModuleLaunchPlan>
                 .map_err(|error| error.to_string())?;
         let display = display.as_str().ok_or("Invalid default display mode")?;
         environment.insert(GAME_DEFAULT_DISPLAY_MODE_ENV.into(), display.into());
+        if let Some(movement) = application.game().configuration().player_movement {
+            environment.insert(
+                GAME_PLAYER_MOVEMENT_ENV.into(),
+                serde_json::to_string(&movement).map_err(|error| error.to_string())?,
+            );
+        }
     }
     Ok(ModuleLaunchPlan {
         selection,

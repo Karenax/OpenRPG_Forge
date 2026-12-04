@@ -4,7 +4,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (Test-Path -LiteralPath $ScratchRoot) { throw 'Fresh scratch root required' }
 $fixtureRoot = [IO.Path]::GetFullPath($ScratchRoot)
-if (-not $fixtureRoot.StartsWith([IO.Path]::GetFullPath('E:/OpenRPG_Forge/.build/tmp').TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+$temporaryRoot = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) '.build/tmp'))
+$temporaryPrefix = $temporaryRoot + [IO.Path]::DirectorySeparatorChar
+if (-not $fixtureRoot.StartsWith($temporaryPrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Worker fixture must stay under shared temporary storage'
 }
 # Check every existing ancestor before creating a fixture; never traverse a junction.
@@ -19,11 +21,12 @@ while ($ancestor) {
     $ancestor = $parent
 }
 $repo = Join-Path $fixtureRoot 'repo'
-$paths = @('scripts','crates/forge_navigation/src','third_party/rerecast-0.4.0/src','apps/forge_studio','.cargo')
+$paths = @('scripts','crates/forge_navigation/src','third_party/rerecast-0.4.0/src','third_party/rstar-0.12.2/src','apps/forge_studio','.cargo')
 foreach ($name in $paths) { $null = New-Item -ItemType Directory -Path (Join-Path $repo $name) -Force }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Build-NavigationWorker.ps1') -Destination (Join-Path $repo 'scripts/Build-NavigationWorker.ps1')
 foreach ($name in @('Cargo.toml','Cargo.lock','crates/forge_navigation/Cargo.toml','crates/forge_navigation/build.rs',
         'crates/forge_navigation/src/lib.rs','third_party/rerecast-0.4.0/Cargo.toml','third_party/rerecast-0.4.0/src/lib.rs',
+        'third_party/rstar-0.12.2/Cargo.toml','third_party/rstar-0.12.2/src/lib.rs',
         'apps/forge_studio/forge-navigation-worker.js','.cargo/config.toml')) {
     'inert fixture' | Set-Content -LiteralPath (Join-Path $repo $name) -Encoding utf8
 }

@@ -63,17 +63,16 @@ where
     request.validate()?;
     let plan = host.game_export_plan(request.project_id, request.expected_workspace_hash)?;
     let (kit, kit_hash) = load_kit()?;
-    if request.local_cooperative && !kit.supports_local_cooperation() {
+    let capacity = plan
+        .game
+        .configuration()
+        .max_cooperative_places
+        .map(usize::from)
+        .or_else(|| request.local_cooperative.then_some(2));
+    if capacity.is_some() && !kit.supports_local_cooperation() {
         return Err("Cette version du Studio ne peut pas exporter la coopération locale.".into());
     }
-    let (scope, module_rights) = if request.redistributable {
-        if !kit.supports_redistribution() {
-            return Err("Cette version du Studio permet l’export de jeux à usage privé.".into());
-        }
-        (Rights::Redistributable, ModuleRights::Redistributable)
-    } else {
-        (Rights::PrivateLocalOnly, ModuleRights::PrivateLocalOnly)
-    };
+    let (scope, module_rights) = export_rights(&kit, request.redistributable)?;
     let presentation = load_presentation(plan.game.configuration())?;
     manifest::safe_chain(output_root)?;
     fs::create_dir_all(output_root).map_err(|error| error.to_string())?;
@@ -93,17 +92,8 @@ where
                 request.expected_workspace_hash,
             )?;
             choose_primary(&mut snapshot)?;
-            if request.local_cooperative && selection.module_id == entry.module_id {
-                let zone = snapshot
-                    .zones
-                    .iter()
-                    .find(|zone| zone.area_id == entry.area_id)
-                    .ok_or("La zone de départ manque dans le module exporté.")?;
-                let archive = ZoneEditSession::from_archive_bytes(&zone.bytes)?;
-                forge_delivery::module_runtime::prepare_local_cooperative_session(
-                    archive.head(),
-                    zone.head_hash,
-                )?;
+            if let Some(places) = capacity.filter(|_| selection.module_id == entry.module_id) {
+                validate_cooperative_entry(&snapshot, entry.area_id, places)?;
             }
             let metadata = ExportMetadata {
                 name: selection.name.clone(),
@@ -126,7 +116,7 @@ where
             presentation.as_ref(),
             GameBuildOptions {
                 rights: scope,
-                local_cooperative: request.local_cooperative,
+                local_cooperative: capacity.is_some(),
             },
         )?;
         if candidate.kit_manifest_sha256 != kit_hash {
@@ -168,6 +158,39 @@ where
             scratch.display()
         )),
     }
+}
+
+fn export_rights(
+    kit: &VerifiedGameKit,
+    redistributable: bool,
+) -> Result<(Rights, ModuleRights), String> {
+    if redistributable {
+        if !kit.supports_redistribution() {
+            return Err("Cette version du Studio permet l’export de jeux à usage privé.".into());
+        }
+        Ok((Rights::Redistributable, ModuleRights::Redistributable))
+    } else {
+        Ok((Rights::PrivateLocalOnly, ModuleRights::PrivateLocalOnly))
+    }
+}
+
+fn validate_cooperative_entry(
+    snapshot: &ModuleExportSnapshot,
+    area_id: forge_core::AreaId,
+    places: usize,
+) -> Result<(), String> {
+    let zone = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.area_id == area_id)
+        .ok_or("La zone de départ manque dans le module exporté.")?;
+    let archive = ZoneEditSession::from_archive_bytes(&zone.bytes)?;
+    forge_delivery::module_runtime::prepare_cooperative_party(
+        archive.head(),
+        zone.head_hash,
+        places,
+    )?;
+    Ok(())
 }
 
 fn choose_primary(snapshot: &mut ModuleExportSnapshot) -> Result<(), String> {

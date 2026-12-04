@@ -150,6 +150,7 @@ fn native_save_is_separate_and_resume_requires_an_explicit_request() {
     let mut first = PreparedNativeGameplay::from_archive(&archive, &root, None)
         .unwrap()
         .unwrap();
+    assert!(!first.storage.has_saved_checkpoint());
     first
         .runtime
         .session
@@ -157,11 +158,13 @@ fn native_save_is_separate_and_resume_requires_an_explicit_request() {
         .unwrap();
     let bytes = first.runtime.session().save_bytes().unwrap();
     first.storage.save(&bytes).unwrap();
+    assert!(first.storage.has_saved_checkpoint());
     drop(first);
     let mut fresh = PreparedNativeGameplay::from_archive(&archive, &root, None)
         .unwrap()
         .unwrap();
     assert!(!fresh.resumed);
+    assert!(fresh.storage.has_saved_checkpoint());
     assert_eq!(
         fresh.runtime.session().state().actors[&document.player].position,
         document.actors[0].position

@@ -43,6 +43,21 @@ async fn execute_launcher_command(
     if let LauncherCommand::Window { action } = &command {
         return Ok(execute_window_action(&window, *action));
     }
+    #[cfg(all(windows, feature = "standalone"))]
+    if let LauncherCommand::BrowseInstallFolder { .. } = &command {
+        if state.uninstaller.is_some() || state.startup_error.is_some() {
+            return Ok(LauncherResponse::Rejected {
+                reason: "La sélection du dossier est réservée à l’installation.".into(),
+            });
+        }
+        let start = installer::browse_start(&state.installer)?;
+        let destination = installer::browse_folder(&window, start)
+            .await?
+            .as_deref()
+            .map(|selected| installer::remember_folder(&state.installer, selected))
+            .transpose()?;
+        return Ok(LauncherResponse::InstallFolderSelected { destination });
+    }
     // Inventory and admission hash installed files; keep this work off the UI thread.
     let state = Arc::clone(state.inner());
     let response =
@@ -125,6 +140,9 @@ fn execute_state_command(command: LauncherCommand, state: &LauncherState) -> Lau
             play::game_view(state.expected_game, state.expected_user_root.as_deref())
         }
         LauncherCommand::InstallerStatus => installer::status(&state.installer),
+        LauncherCommand::BrowseInstallFolder { .. } => LauncherResponse::Rejected {
+            reason: "Le sélecteur de dossiers est indisponible.".into(),
+        },
         LauncherCommand::PrepareInstall { destination } => {
             installer::prepare(&state.installer, &destination)
         }
@@ -240,25 +258,54 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                 })
             }
             LauncherCommand::HostLocalCooperative { code } => with_cooperative(state, |host| {
-                host.start_host(id, profile, None, None, TWO_PLAYERS, None, code.as_deref())
+                host.start_host(
+                    id,
+                    profile,
+                    None,
+                    None,
+                    TWO_PLAYERS,
+                    None,
+                    code.as_deref(),
+                    false,
+                )
             }),
             LauncherCommand::HostNetworkCooperative { address, code } => {
                 with_cooperative(state, |host| {
-                    host.start_host(id, profile, Some(&address), None, TWO_PLAYERS, None, code.as_deref())
+                    host.start_host(
+                        id,
+                        profile,
+                        Some(&address),
+                        None,
+                        TWO_PLAYERS,
+                        None,
+                        code.as_deref(),
+                        false,
+                    )
                 })
             }
             LauncherCommand::HostCooperativeParty {
                 address,
                 code,
                 player_count,
+                new_campaign,
             } => with_cooperative(state, |host| {
-                host.start_host(id, profile, address.as_deref(), None, player_count, None, code.as_deref())
+                host.start_host(
+                    id,
+                    profile,
+                    address.as_deref(),
+                    None,
+                    player_count,
+                    None,
+                    code.as_deref(),
+                    new_campaign,
+                )
             }),
             LauncherCommand::HostInternetCooperative {
                 address,
                 code,
                 internet,
                 player_count,
+                new_campaign,
             } => with_cooperative(state, |host| {
                 host.start_host(
                     id,
@@ -268,6 +315,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     player_count,
                     None,
                     code.as_deref(),
+                    new_campaign,
                 )
             }),
             LauncherCommand::RecoverCooperative {
@@ -285,6 +333,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     player_count.unwrap_or(TWO_PLAYERS),
                     Some(recovery),
                     code.as_deref(),
+                    false,
                 )
             }),
             LauncherCommand::PlayLocalCooperative => with_cooperative(state, |host| {
@@ -374,7 +423,21 @@ fn embedded_frontend_profile(context: &tauri::Context<tauri::Wry>) -> Option<&'s
             .get(&name.into())
             .is_some_and(|bytes| !bytes.is_empty())
     };
-    if !html.contains("src=\"desktop.js\"") || !has("desktop.js") || !has("styles.css") {
+    let referenced_script = |name: &str| {
+        assets.get(&name.into()).is_some_and(|script| {
+            forge_launcher_frontend::has_embedded_script_reference(html, name, &script)
+        })
+    };
+    let codex_ready = |name: &str| {
+        assets.get(&name.into()).is_some_and(|script| {
+            forge_launcher_frontend::has_codex_payloads(
+                &script,
+                has,
+                cfg!(not(feature = "standalone")),
+            )
+        })
+    };
+    if !referenced_script("desktop.js") || !has("styles.css") {
         return None;
     }
     #[cfg(feature = "standalone")]
@@ -388,6 +451,7 @@ fn embedded_frontend_profile(context: &tauri::Context<tauri::Wry>) -> Option<&'s
             && !has("app.js")
             && !has("aube.js")
             && !has("assets/aube.png")
+            && (!html.contains("href=\"#guide\" hidden") || codex_ready("desktop.js"))
         {
             return Some("standalone");
         }
@@ -395,9 +459,11 @@ fn embedded_frontend_profile(context: &tauri::Context<tauri::Wry>) -> Option<&'s
     #[cfg(not(feature = "standalone"))]
     {
         if html.contains("<title>OpenRPG Forge — L’Aube des royaumes</title>")
-            && has("content.js")
+            && codex_ready("content.js")
+            && !has("assets/aube.png")
             && has("app.js")
-            && has("aube.js")
+            && has("codex-core.js")
+            && referenced_script("aube.js")
         {
             return Some("aube");
         }
@@ -485,6 +551,17 @@ fn main() {
         println!(
             "{}",
             forge_delivery::manifest::COOPERATIVE_LAUNCHER_CONTRACT
+        );
+        return;
+    }
+    #[cfg(feature = "standalone")]
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-cooperative-capacity")) {
+        if !embedded_frontend_ready(&context) {
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            forge_delivery::manifest::COOPERATIVE_CAPACITY_CONTRACT
         );
         return;
     }

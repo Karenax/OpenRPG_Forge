@@ -257,6 +257,7 @@ fn receiver(world: &mut World) -> Result<Receiver, Error> {
         cloud_shadow: image(world, 1, TextureViewDimension::D2),
         domain: Vec4::new(-8.0, -8.0, 16.0, 0.0),
         terrain: false,
+        vegetation: false,
     })
 }
 

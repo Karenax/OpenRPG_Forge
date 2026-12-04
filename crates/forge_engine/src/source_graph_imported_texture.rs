@@ -243,6 +243,41 @@ mod tests {
         metadata.storage_sha256 = bytes_sha256(&truncated);
         assert!(prepare_source_graph_imported_texture(&truncated, &metadata).is_err());
     }
+
+    #[test]
+    fn rgb8_storage_expands_to_rgba8_without_changing_rgb() {
+        let (_, mut metadata) = fixture();
+        let data: Vec<u8> = (0..63).collect();
+        metadata.width = 4;
+        metadata.height = 4;
+        metadata.format = SourceGraphImportedTextureFormat::Rgb8Unorm;
+        metadata.storage_sha256 = bytes_sha256(&data);
+        metadata.mips = [(4, 4, 0, 48), (2, 2, 48, 12), (1, 1, 60, 3)]
+            .map(|(width, height, offset, bytes)| SourceGraphImportedMip {
+                width,
+                height,
+                offset,
+                bytes,
+                sha256: bytes_sha256(&data[offset..offset + bytes]),
+            })
+            .to_vec();
+
+        let prepared = prepare_source_graph_imported_texture(&data, &metadata).unwrap();
+        let expected: Vec<u8> = data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect();
+        assert!(!prepared.requires_texture_compression_bc);
+        assert_eq!(
+            prepared.image().texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
+        assert_eq!(prepared.image().texture_descriptor.mip_level_count, 3);
+        assert_eq!(prepared.image().data.as_deref(), Some(expected.as_slice()));
+    }
+
     #[test]
     fn altered_blocks_missing_mips_offsets_and_trailing_bytes_refuse() {
         let (mut data, mut metadata) = fixture();

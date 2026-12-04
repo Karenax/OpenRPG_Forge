@@ -57,8 +57,8 @@ def inventory(vault):
 
 
 if __name__ == '__main__':
-    vault = Path(r'F:\OpenRPG_AssetVault')
-    out = Path(r'E:\OpenRPG_Forge\.build\asset-conversion\model-revision-storage-20261115.json')
+    vault = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+    out = (Path(__file__).resolve().parents[2] / '.build/asset-conversion/model-revision-storage-20261115.json')
     result = inventory(vault)
     with out.open('x', encoding='utf8') as stream:
         json.dump(result, stream, indent=2)

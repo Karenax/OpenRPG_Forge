@@ -12,6 +12,10 @@ fn app() -> App {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The regression verifies publication and rollback on the same streamed world."
+)]
 fn quality_replaces_coarse_and_distant_meshes_atomically_and_preserves_full_shapes() {
     let mut app = app();
     app.add_plugins(TransformPlugin).insert_resource(

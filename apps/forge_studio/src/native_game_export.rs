@@ -46,7 +46,8 @@ pub(super) fn execute(request: &GameExportRequest) -> Result<GameExportResult, S
                     return Ok(None);
                 }
                 super::with_asset_imports(|store| {
-                    let snapshot = store.export_module_snapshot(&pins, &[], request.redistributable)?;
+                    let snapshot =
+                        store.export_module_snapshot(&pins, &[], request.redistributable)?;
                     Ok(Some(
                         forge_delivery::game_presentation::PresentationBundle {
                             catalog: snapshot.catalog,
@@ -267,6 +268,8 @@ mod gate7_headless_export {
             version: GAME_CONFIGURATION_VERSION,
             title: "Jeu de qualification".into(),
             summary: "Première révision de qualification".into(),
+            max_cooperative_places: None,
+            player_movement: None,
             icon: None,
             logo: None,
             background: None,

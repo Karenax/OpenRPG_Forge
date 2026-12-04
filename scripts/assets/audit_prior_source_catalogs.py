@@ -97,8 +97,8 @@ def audit(vault, inventory):
 
 
 if __name__ == '__main__':
-    vault = Path(r'F:\OpenRPG_AssetVault')
-    work = Path(r'E:\OpenRPG_Forge\.build\asset-conversion')
+    vault = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+    work = (Path(__file__).resolve().parents[2] / '.build/asset-conversion')
     inventory = json.loads((work / 'prior-source-catalogs-inventory-20261115.json').read_bytes())
     result = audit(vault, inventory)
     output = work / 'prior-source-catalogs-active-audit-20261115.json'

@@ -10,6 +10,7 @@ use forge_project::{
     authoring::playtest::PlaytestSnapshot, zone_authoring::session::ZoneEditSession,
 };
 use std::path::Path;
+use std::sync::OnceLock;
 
 mod graphics;
 mod observations;
@@ -20,6 +21,42 @@ mod storage;
 pub use graphics::{NativeGraphicsCommand, NativeGraphicsStatus};
 #[cfg(test)]
 mod tests;
+
+/// Load the shared native UI font into this game's asset collection.
+#[must_use]
+pub fn native_ui_font(fonts: &mut Assets<Font>) -> FontSource {
+    static UI_FONT: OnceLock<(Handle<Font>, Font)> = OnceLock::new();
+    let (handle, font) = UI_FONT.get_or_init(|| {
+        choose_native_ui_font(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
+    });
+    if let Err(error) = fonts.get_or_insert_with(handle.id(), || font.clone()) {
+        tracing::warn!(%error, "Could not insert the bundled game UI font");
+        return FontSource::default();
+    }
+    FontSource::Handle(handle.clone())
+}
+
+fn choose_native_ui_font(primary: &[u8]) -> (Handle<Font>, Font) {
+    const NOTO_SANS: Handle<Font> =
+        bevy::asset::uuid_handle!("478c558e-a716-533c-960c-03438f628dfa");
+    const FIRA_MONO: Handle<Font> =
+        bevy::asset::uuid_handle!("5f9173ce-3d05-5ade-b74c-7eed06570d54");
+    let font = Font::from_bytes(primary.to_vec());
+    // Font::from_bytes stores the data. Registration checks that Bevy can read it.
+    let mut font_context = bevy::text::FontCx::default();
+    if font_context
+        .collection
+        .register_fonts(font.data.clone(), None)
+        .is_empty()
+    {
+        tracing::warn!("Using the bundled Fira Mono game UI font");
+        let fallback =
+            Font::from_bytes(include_bytes!("../assets/fonts/FiraMono-Medium.ttf").to_vec());
+        (FIRA_MONO, fallback)
+    } else {
+        (NOTO_SANS, font)
+    }
+}
 
 /// Inputs to normal native commands, also usable by bounded qualification harnesses.
 #[derive(Message, Clone, Debug, PartialEq)]
@@ -209,9 +246,9 @@ impl PreparedNativeGameplay {
             )?;
         }
         let feedback = if self.resumed {
-            "Sauvegarde reprise. G : actions et dialogue · F5 : sauvegarder."
+            "Sauvegarde reprise."
         } else {
-            "Nouvelle partie. G : actions et dialogue · F5 : sauvegarder · F9 : demander une reprise."
+            "Nouvelle partie."
         };
         app.insert_resource(self.runtime)
             .insert_resource(self.storage)

@@ -886,8 +886,6 @@ mod authoring_gameplay;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_gameplay_visuals;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
-mod authoring_imported_quality_observation;
-#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_index_page;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_lighting;
@@ -908,11 +906,7 @@ mod authoring_physics_request;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_placement_reuse;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-mod authoring_playtest;
-#[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_playtest_controls;
-#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
-mod authoring_playtest_sources;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_projection_diagnostics;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
@@ -951,11 +945,7 @@ mod mcp_ui;
 mod workspace_controls;
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-mod authoring_immersion;
-#[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_input;
-#[cfg(all(target_arch = "wasm32", feature = "web"))]
-mod authoring_temporal;
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_brush;
@@ -968,6 +958,8 @@ mod authoring_preview;
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_camera;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+mod authoring_camera_distance;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_compass;
 
@@ -1436,6 +1428,7 @@ mod web {
                 data-forge-mode=scene_mode_label
                 data-forge-scene=selected_scene.query_value()
             >
+                <a class="studio-skip-link" href="#studio-proof-viewport">"Aller à la vue 3D"</a>
                 <header class="topbar">
                     <div>
                         <span class="eyebrow">"OPENRPG FORGE · RUST"</span>
@@ -1504,15 +1497,16 @@ mod web {
                     </div>
                 </header>
                 <section class="workspace">
-                    <aside class="panel hierarchy" aria-label="Hiérarchie de scène">
-                        <h2>"Hiérarchie"</h2>
-                        {hierarchy.into_iter().map(|entity| {
+                    <aside class="panel hierarchy" aria-labelledby="studio-scene-elements">
+                        <h2 id="studio-scene-elements">"Éléments de la scène"</h2>
+                        <ul class="studio-scene-elements" role="list">{hierarchy.into_iter().map(|entity| {
                             let entity_id = entity.id;
                             let entity_name = entity.name;
                             let glyph = entity.glyph;
                             view! {
-                                <button
+                                <li><button type="button"
                                     class:selected=move || selected.get() == entity_id
+                                    aria-current=move || (selected.get() == entity_id).to_string()
                                     on:click=move |_| {
                                         let interaction_started_ms = performance_now();
                                         set_selected.set(entity_id);
@@ -1530,11 +1524,11 @@ mod web {
                                             set_telemetry,
                                         );
                                     }
-                                >{glyph} " " {entity_name}</button>
+                                ><span aria-hidden="true">{glyph} " "</span>{entity_name}</button></li>
                             }
-                        }).collect_view()}
+                        }).collect_view()}</ul>
                     </aside>
-                    <section class="viewport-panel" aria-label="Viewport 3D">
+                    <section class="viewport-panel" id="studio-proof-viewport" tabindex="-1" aria-label="Vue 3D">
                         <div class="viewport-toolbar">
                             <span>"Perspective"</span>
                             <span id="studio-viewport-resolution">{move || telemetry.get().viewport.resolution_summary()}</span>
@@ -1607,7 +1601,7 @@ mod web {
                     </section>
                     <aside class="panel inspector" aria-label="Inspecteur">
                         <h2>"Inspecteur"</h2>
-                        <label>"NodeId"<output>{move || selected.get().to_string()}</output></label>
+                        <label>"Identifiant de l’élément"<output>{move || selected.get().to_string()}</output></label>
                         <label>"Mode"<output>{scene_mode_label}</output></label>
                         <label>"Scène"<output>{scene_name}</output></label>
                         <label>"Sources"<output>{scene_source_label}</output></label>

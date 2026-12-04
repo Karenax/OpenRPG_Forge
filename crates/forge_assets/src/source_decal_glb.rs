@@ -318,7 +318,7 @@ mod tests {
         let mut bin = Vec::<u8>::new();
         let mut views = Vec::<Value>::new();
         let mut add = |data: &[u8]| {
-            while bin.len() % 4 != 0 {
+            while !bin.len().is_multiple_of(4) {
                 bin.push(0);
             }
             let idx = views.len();
@@ -339,27 +339,26 @@ mod tests {
         if invalid_mip_layout {
             mips[0]["bytes"] = json!(15);
         }
-        drop(add);
         let logical = bin.len();
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let meta_sha = meta["sha256"].clone();
         let contract = json!({"schema_version":1,"status":"SOURCE_DBUFFER_SYNTHETIC_REFERENCE_VERIFIED_NOT_RUNTIME_READY","runtime_verified":false,"full_import":false,"surface_wgsl":surface,"textures":[{"png":png,"source_meta":meta,"source_meta_sha256":meta_sha,"imported_storage":{"format":"bc3_rgba_unorm_srgb","width":4,"height":4,"storage":storage,"capture":capture,"mips":mips}}],"dbuffer_reference":{"schema_version":1,"programs":{"generation":generation,"color_composition":color,"normal_composition":normal}}});
         let doc = json!({"asset":{"version":"2.0"},"extensionsUsed":[SOURCE_DECAL_EXTENSION],"extensionsRequired":[SOURCE_DECAL_EXTENSION],"buffers":[{"byteLength":logical}],"bufferViews":views,"materials":[{"extensions":{(SOURCE_DECAL_EXTENSION):contract}}]});
         let mut j = serde_json::to_vec(&doc).unwrap();
-        while j.len() % 4 != 0 {
+        while !j.len().is_multiple_of(4) {
             j.push(b' ');
         }
         let total = 28 + j.len() + bin.len();
         let mut raw = Vec::new();
         raw.extend_from_slice(b"glTF");
         raw.extend_from_slice(&2u32.to_le_bytes());
-        raw.extend_from_slice(&(total as u32).to_le_bytes());
-        raw.extend_from_slice(&(j.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(total).unwrap().to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(j.len()).unwrap().to_le_bytes());
         raw.extend_from_slice(b"JSON");
         raw.extend_from_slice(&j);
-        raw.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(bin.len()).unwrap().to_le_bytes());
         raw.extend_from_slice(b"BIN\0");
         raw.extend_from_slice(&bin);
         raw

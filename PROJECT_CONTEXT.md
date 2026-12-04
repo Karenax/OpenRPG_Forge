@@ -4027,11 +4027,10 @@ Chaque sous-système important fournit :
 
 ### 16.1 Code
 
-L’intention est de conserver pour le code propre au projet la licence
-**PolyForm Noncommercial 1.0.0**, comme la ligne historique, sauf décision explicite du propriétaire.
-La licence doit être ajoutée avant la première distribution de code. Toute distribution exige aussi
-les notices tierces agrégées ; les fichiers substantiellement dérivés de Cadle restent identifiés MIT
-avec leur copyright et ne sont jamais présentés comme PolyForm uniquement.
+Le propriétaire a choisi la [licence MIT](LICENSE.md) pour le code original de la branche `Rust`.
+La revue des notices du livrable reprendra lors de la mise sur le marché. Les composants et contenus
+tiers conservent leurs licences, mentions et conditions propres. Les fichiers substantiellement
+dérivés de Cadle restent identifiés MIT avec leur copyright.
 
 Les dépendances doivent avoir des licences compatibles avec la distribution prévue. Bevy est
 MIT/Apache-2.0 et Rapier Apache-2.0 ; leurs notices doivent être agrégées dans les distributions.

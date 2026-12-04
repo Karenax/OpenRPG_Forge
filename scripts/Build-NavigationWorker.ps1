@@ -17,9 +17,10 @@ $outputRoot = [IO.Path]::GetFullPath($Output)
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 function Get-NavigationSourceInputs {
     $sourceInputs = @('Cargo.toml','Cargo.lock','crates/forge_navigation/Cargo.toml','crates/forge_navigation/build.rs',
-        'third_party/rerecast-0.4.0/Cargo.toml','apps/forge_studio/forge-navigation-worker.js')
+        'third_party/rerecast-0.4.0/Cargo.toml','third_party/rstar-0.12.2/Cargo.toml',
+        'apps/forge_studio/forge-navigation-worker.js')
     if ($Configuration -eq 'release') { $sourceInputs += '.cargo/config.toml' }
-    foreach ($sourceDirectory in @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src')) {
+    foreach ($sourceDirectory in @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src','third_party/rstar-0.12.2/src')) {
         $sourceInputs += @(Get-ChildItem -LiteralPath (Join-Path $repository $sourceDirectory) -Recurse -File | ForEach-Object {
             [IO.Path]::GetRelativePath($repository,$_.FullName).Replace('\','/')
         })

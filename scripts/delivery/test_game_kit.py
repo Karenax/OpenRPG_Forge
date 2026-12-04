@@ -90,7 +90,8 @@ class GameKitTests(unittest.TestCase):
         self.save_proofs()
         self.graph=self.root/'graph.json';write(self.graph,{'scopes':[{'name':'launcher-standalone','target':kit.TARGET,
             'graphs':{'all_nondev':{'exit_code':0}}}]})
-        self.ids={'path+file:///repo#forge_launcher_prototype','registry+https://example#dependency'}
+        launcher_package=(self.repo/'apps/forge_launcher').as_uri()
+        self.ids={f'path+{launcher_package}#forge_launcher_prototype','registry+https://example#dependency'}
         self.notices=self.make_notices()
         src_name='licenses/native-media/NOTICE.txt';src_bytes=b'fixture native dependency sources'
         self.application=application_sources.PreparedSources(((src_name,src_bytes),),
@@ -181,6 +182,22 @@ class GameKitTests(unittest.TestCase):
         self.assertEqual(kit.inventory(output/'game-export-kit'),manifest['files'])
         self.assertFalse(proof['runtime_verified'] or proof['installation_verified'] or proof['distribution_qualified'])
         self.assertTrue((output/'game-kit-assembly-receipt.json').is_file())
+
+    def test_accepts_launcher_frontend_in_checkout_shared_temp(self):
+        frontend = self.repo / '.build/tmp/standalone-frontend'
+        shutil.copytree(self.frontend, frontend)
+        config = json.dumps(kit.standalone_tauri_config(frontend, self.repo))
+        self.launcher_proof.update(
+            frontend=str(frontend), frontend_builder_output=str(frontend),
+            tauri_config_sha256=hashlib.sha256(config.encode()).hexdigest(),
+        )
+        self.launcher_proof['build_environment'].update(
+            TAURI_CONFIG=config, FORGE_LAUNCHER_DIST=str(frontend),
+            FORGE_LAUNCHER_TEMP_ROOT=str(frontend.parent),
+        )
+        self.save_proofs()
+        self.assemble()
+        self.assertTrue((self.args.output / 'game-kit-assembly-receipt.json').is_file())
 
     def test_cooperative_capability_requires_the_matching_launcher_and_runtime(self):
         self.launcher.write_bytes(self.launcher_bytes + b'FORGE_LAUNCHER_LOCAL_COOPERATIVE_V1')
@@ -518,6 +535,22 @@ class GameKitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'stale notices'):self.assemble()
         self.assertFalse(self.args.output.exists())
 
+    def test_windows_assembly_refuses_an_unstaged_project_notice_reference(self):
+        project = self.notices.project_notice + b' [Decision](docs/ADR/example.md).'
+        self.project_notice.write_bytes(project)
+        self.source['working_tree_files']['THIRD_PARTY_NOTICES.md'] = build_delivery.digest(self.project_notice)
+        write(self.source_path, self.source)
+        for proof in (self.launcher_proof, self.runtime_proof):
+            proof['source_manifest_sha256'] = build_delivery.digest(self.source_path)
+        self.save_proofs()
+        self.notice_prepare.return_value = runtime_notices.PreparedNotices(
+            self.notices.files, project, self.notices.project_links, self.notices.receipt)
+
+        with self.assertRaisesRegex(ValueError, 'Project notice reference is absent from the kit'):
+            self.assemble()
+        self.assertFalse(self.args.output.exists())
+        self.assertEqual(list(self.root.glob('.forge-game-kit-*')), [])
+
     def test_real_notice_validator_is_wired_into_staging(self):
         fixture = test_runtime_notices.RuntimeNoticeCandidateTests('test_refuses_missing_inputs_and_unpinned_entries')
         fixture.setUp()
@@ -585,6 +618,13 @@ class GameKitTests(unittest.TestCase):
         self.assertFalse(proof['runtime_notices']['distribution_qualified'])
         self.assertEqual((self.args.output/'game-export-kit/licenses/THIRD_PARTY_NOTICES.md').read_bytes(),
                          fixture.project.read_bytes())
+        staged_index=self.args.output/'game-export-kit'/runtime_notices.PREFIX/'INDEX.json'
+        staged_data=staged_index.read_bytes()
+        self.assertIn(b'path+workspace:apps/forge_launcher#forge_launcher_prototype', staged_data)
+        self.assertNotIn(b'path+file:', staged_data)
+        self.assertEqual(proof['runtime_notices']['base_index_sha256'], base_hash)
+        self.assertEqual(proof['runtime_notices']['portable_index_sha256']['INDEX.json'],
+                         runtime_notices.sha(staged_data))
 
     def test_source_change_during_staging_is_refused_and_cleaned(self):
         changed={**self.source,'files':{**self.source['files'],'apps/forge_runtime/Cargo.toml':{'sha256':'c'*64,'bytes':1}}}

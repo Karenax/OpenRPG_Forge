@@ -37,6 +37,12 @@ pub fn run(
     cooperative: Option<super::cooperative::client::Client>,
 ) -> Result<(), String> {
     let is_cooperative = cooperative.is_some();
+    #[cfg(feature = "qualification")]
+    if is_cooperative
+        && (options.walk_support_plan.is_some() || options.walk_support_report.is_some())
+    {
+        return Err("Walk-support qualification requires a single-player module scene".into());
+    }
     let environment = super::environment::prepare(&loaded)?;
     let manual = super::manual::prepare(&loaded, source_graph_qualification)?;
     let temporal_dry = super::temporal::prepare_dry(
@@ -91,7 +97,8 @@ pub fn run(
         .transpose()?;
     let mut profile = forge_world::embedded_visual_valley_player_controller_profile()
         .map_err(|error| error.to_string())?;
-    forge_engine::amphibious_player::configure_player_profile(&mut profile);
+    let motion = super::motion_profile()?;
+    forge_engine::amphibious_player::configure_player_profile_with_motion(&mut profile, motion);
     forge_engine::player_controller::configure_source_camera_look(&mut profile);
     if is_cooperative {
         super::cooperative::configure_motion_start(&mut profile, "client")?;
@@ -144,11 +151,14 @@ pub fn run(
             water.prepare_resident_scene(plan, [f64::from(spawn.x), f64::from(spawn.z)])
         })
         .transpose()?;
-    super::output::prepare(
-        &options.save_root,
-        options.capture.as_deref(),
-        &loaded.package_root,
-    )?;
+    #[cfg(feature = "qualification")]
+    let runtime_output = options
+        .walk_support_report
+        .as_deref()
+        .or(options.capture.as_deref());
+    #[cfg(not(feature = "qualification"))]
+    let runtime_output = options.capture.as_deref();
+    super::output::prepare(&options.save_root, runtime_output, &loaded.package_root)?;
     let local_lights = super::lights::prepare(&loaded, &manual.accepted())?;
     let source_terrain =
         source_terrain.map(|terrain| terrain.with_source_local_lights(local_lights.is_some()));
@@ -324,7 +334,9 @@ pub fn run(
     };
     if !is_cooperative {
         app.add_plugins((
-            locomotion.with_first_person(false),
+            locomotion
+                .with_motion_profile(motion.validate().map_err(|error| error.to_string())?)
+                .with_first_person(false),
             forge_engine::amphibious_player::ladder_prompt::LadderPromptPlugin,
         ));
     }
@@ -344,6 +356,13 @@ pub fn run(
     #[cfg(feature = "qualification")]
     if let Some(report) = options.walk_report.clone() {
         super::player_walk::install(&mut app, report);
+    }
+    #[cfg(feature = "qualification")]
+    if let (Some(plan), Some(report)) = (
+        options.walk_support_plan.clone(),
+        options.walk_support_report.clone(),
+    ) {
+        super::player_support_walk::install(&mut app, plan, report, &loaded.package_root)?;
     }
     if let Some(client) = cooperative {
         client.install(&mut app);
@@ -917,7 +936,9 @@ fn pointer_capture(
     let blocked = !window.focused
         || keys.just_pressed(KeyCode::Escape)
         || ui_open
-        || cooperative.as_ref().is_some_and(|client| !client.is_admitted())
+        || cooperative
+            .as_ref()
+            .is_some_and(|client| !client.is_admitted())
         || keys.just_pressed(KeyCode::F2);
     let clicked = mouse.just_pressed(MouseButton::Left);
     if blocked {

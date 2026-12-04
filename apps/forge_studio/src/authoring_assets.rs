@@ -351,7 +351,7 @@ pub(super) fn AssetBrowserControls(
             <imported_buildings::LibraryControls/>
             <details><summary>"Fiche de l’objet du catalogue"</summary>
             {move || catalog::imported().into_iter().find(|entry| entry.id == selected.get()).map(|entry| view! {
-                <section aria-label="Fiche asset" style="overflow-wrap:anywhere">
+                <section aria-label="Fiche asset" class="forge-wrap-content">
                     <h3>{entry.label}</h3><p>{entry.provenance}</p>
                     <p>{format!("Asset : {} · SHA-256 de la référence : {}", entry.reference.0, entry.reference.1)}</p>
                     <p>"Ressources importées vérifiées en mémoire. Utilisez Placer / manipuler pour préparer un aperçu sur le terrain puis Appliquer."</p>
@@ -360,7 +360,7 @@ pub(super) fn AssetBrowserControls(
             {move || browser.get().and_then(|catalog| {
                 let report = catalog.report();
                 report.assets.iter().find(|asset| asset.id == selected.get()).map(|asset| view! {
-                    <section aria-label="Fiche asset" style="overflow-wrap:anywhere">
+                    <section aria-label="Fiche asset" class="forge-wrap-content">
                         <h3>{asset.id.clone()}</h3>
                         <p>{format!("{} · kit {} r{}", category_label(&asset.kind), report.asset_kit_id, report.asset_kit_revision)}</p>
                         <p>{format!("Provenance déclarée : {} · licence : {}", report.provenance.source_kind, report.provenance.license)}</p>

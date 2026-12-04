@@ -56,7 +56,7 @@ thread_local! {
 #[component]
 pub(crate) fn HandlesHud() -> impl IntoView {
     view! {
-        <svg id="forge-selection-handles" class="selection-handles" style="display:none"
+        <svg id="forge-selection-handles" class="selection-handles" data-hidden="true"
              aria-label="Repère de déplacement : axes X Y Z et plans XY XZ YZ">
             <g class="handle-axis"><line id="handle-axis-x"/><polygon id="handle-arrow-x"/><text id="handle-label-x">"X"</text></g>
             <g class="handle-axis"><line id="handle-axis-y"/><polygon id="handle-arrow-y"/><text id="handle-label-y">"Y"</text></g>
@@ -76,12 +76,7 @@ pub(super) fn clear() {
     SCREEN.with(|s| s.borrow_mut().take());
     LAST_SVG.with(|s| s.borrow_mut().clear());
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-        set(
-            &document,
-            "forge-selection-handles",
-            "style",
-            "display:none",
-        );
+        set(&document, "forge-selection-handles", "data-hidden", "true");
     }
 }
 fn cross(a: Vec2, b: Vec2) -> f32 {
@@ -240,12 +235,7 @@ fn render_svg(
     axes: &[(Axis, Vec2)],
     planes: &[(Plane, [Vec2; 4])],
 ) {
-    set(
-        document,
-        "forge-selection-handles",
-        "style",
-        "display:block",
-    );
+    set(document, "forge-selection-handles", "data-hidden", "false");
     set(
         document,
         "forge-selection-handles",
@@ -269,8 +259,8 @@ fn render_svg(
             set(
                 document,
                 &format!("handle-{prefix}-{name}"),
-                "style",
-                "display:none",
+                "data-hidden",
+                "true",
             );
         }
     }
@@ -278,22 +268,32 @@ fn render_svg(
         set(
             document,
             &format!("handle-plane-{name}"),
-            "style",
-            "display:none",
+            "data-hidden",
+            "true",
         );
         set(
             document,
             &format!("handle-plane-label-{name}"),
-            "style",
-            "display:none",
+            "data-hidden",
+            "true",
         );
     }
     render_axes(document, center, axes);
     for (plane, quad) in planes {
         let name = plane.name();
         let label = quad.iter().copied().sum::<Vec2>() / 4.0;
-        set(document, &format!("handle-plane-{name}"), "style", "");
-        set(document, &format!("handle-plane-label-{name}"), "style", "");
+        set(
+            document,
+            &format!("handle-plane-{name}"),
+            "data-hidden",
+            "false",
+        );
+        set(
+            document,
+            &format!("handle-plane-label-{name}"),
+            "data-hidden",
+            "false",
+        );
         set(
             document,
             &format!("handle-plane-{name}"),
@@ -325,7 +325,12 @@ fn render_axes(document: &web_sys::Document, center: Vec2, axes: &[(Axis, Vec2)]
         let v = (*tip - center).normalize_or_zero();
         let perpendicular = Vec2::new(-v.y, v.x);
         for prefix in ["axis", "arrow", "label"] {
-            set(document, &format!("handle-{prefix}-{name}"), "style", "");
+            set(
+                document,
+                &format!("handle-{prefix}-{name}"),
+                "data-hidden",
+                "false",
+            );
         }
         let base = *tip - v * 13.0;
         let label = *tip + v * 13.0;

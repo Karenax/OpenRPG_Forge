@@ -102,7 +102,7 @@ def publish(vault,stage,importer,verifier,work_root):
     vault=Path(vault).absolute();storage.confined(vault,vault)
     stage=Path(stage)
     if not stage.is_absolute():stage=vault/stage
-    env=dict(os.environ,OPENRPG_ASSET_VAULT=str(vault),OPENRPG_FORGE_ROOT=str(Path(__file__).resolve().parents[3]))
+    env=dict(os.environ,OPENRPG_ASSET_VAULT=str(vault),OPENRPG_FORGE_ROOT=str(Path(__file__).resolve().parents[2]))
     command=[sys.executable,str(importer/'asset_import.py'),'--vault',str(vault),'apply','--stage',str(stage)]
     with contextlib.ExitStack() as handles:
         for name in ('plan.json', 'details.v1.json', 'profiles.v1.json'):
@@ -153,13 +153,13 @@ def optimize_published(vault,stage,verifier,work_root,applied):
 
 def main():
     repository=Path(__file__).resolve().parents[2]
-    workspace=repository.parent
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--vault',type=Path,default=Path(os.environ.get('OPENRPG_ASSET_VAULT','F:/OpenRPG_AssetVault')))
+    vault_default = os.environ.get('OPENRPG_ASSET_VAULT')
+    p.add_argument('--vault', type=Path, default=vault_default, required=not vault_default)
     p.add_argument('--stage',type=Path,required=True)
     p.add_argument('--importer-scripts',type=Path,default=Path(os.environ.get('OPENRPG_IMPORTER_SCRIPTS',str(Path.home()/'.codex/skills/openrpg-import-assets/scripts'))))
-    p.add_argument('--verify-cli',type=Path,default=workspace/'.build/cargo-target/release/examples/vault_storage.exe')
-    p.add_argument('--work-root',type=Path,default=workspace/'.build/tmp')
+    p.add_argument('--verify-cli',type=Path,default=repository/'.build/cargo-target/release/examples/vault_storage.exe')
+    p.add_argument('--work-root',type=Path,default=repository/'.build/tmp')
     args=p.parse_args()
     print(json.dumps(publish(args.vault,args.stage,args.importer_scripts,args.verify_cli,args.work_root),ensure_ascii=False))
 

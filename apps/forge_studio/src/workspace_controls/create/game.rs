@@ -5,7 +5,7 @@ use forge_project::{
     authoring::workspace::WorkspaceHostState,
     workspace::{
         ProjectEntry,
-        launcher::{DisplayMode, GameLocation},
+        launcher::{DisplayMode, GameLocation, PlayerMovement},
     },
 };
 use leptos::prelude::*;
@@ -93,6 +93,7 @@ pub(super) fn GameControls(
             <Show when=move || form.get().is_some()>
                 <GameIdentityControls form=form/>
                 <GameContentsControls state=state selected=selected form=form/>
+                <PlayerMovementControls form=form/>
                 <PlayerDefaultsControls form=form/>
                 <Show when=conflict><p role="alert">"La configuration a changé depuis son ouverture. Abandonnez les saisies pour la recharger."</p></Show>
                 <Show when=move || !error.get().is_empty()><p role="alert">{move || error.get()}</p></Show>
@@ -112,6 +113,44 @@ pub(super) fn GameControls(
                 </Show>
             </Show>
         </details>
+    }
+}
+
+#[component]
+fn PlayerMovementControls(form: RwSignal<Option<GameForm>>) -> impl IntoView {
+    let movement = move || {
+        form.get()
+            .and_then(|draft| draft.fields.player_movement)
+            .unwrap_or_default()
+    };
+    let update = move |change: fn(&mut PlayerMovement, u8), value: String| {
+        if let Ok(value) = value.parse::<u8>() {
+            form.update(|draft| {
+                if let Some(draft) = draft {
+                    let mut movement = draft.fields.player_movement.unwrap_or_default();
+                    change(&mut movement, value);
+                    draft.fields.player_movement =
+                        (movement != PlayerMovement::default()).then_some(movement);
+                }
+            });
+        }
+    };
+    view! {
+        <fieldset>
+            <legend>"Déplacement du personnage"</legend>
+            <label>"Vitesse de course"
+                <select prop:value=move || movement().sprint_speed.to_string()
+                    on:change=move |event| update(|movement, value| movement.sprint_speed = value, event_target_value(&event))>
+                    {(1..=PlayerMovement::MAX_MULTIPLIER).map(|value| view! { <option value=value.to_string()>{format!("×{value}")}</option> }).collect_view()}
+                </select>
+            </label>
+            <label>"Hauteur de saut"
+                <select prop:value=move || movement().jump_height.to_string()
+                    on:change=move |event| update(|movement, value| movement.jump_height = value, event_target_value(&event))>
+                    {(1..=PlayerMovement::MAX_MULTIPLIER).map(|value| view! { <option value=value.to_string()>{format!("×{value}")}</option> }).collect_view()}
+                </select>
+            </label>
+        </fieldset>
     }
 }
 
@@ -271,6 +310,16 @@ fn GameIdentityControls(form: RwSignal<Option<GameForm>>) -> impl IntoView {
                 <label>"Résumé"
                     <textarea rows="3" maxlength="4096" prop:value=move || form.get().map_or_else(String::new, |form| form.fields.summary)
                         on:input=move |event| form.update(|draft| if let Some(draft) = draft { draft.fields.summary = event_target_value(&event); })></textarea>
+                </label>
+                <label>"Places maximales en multijoueur"
+                    <select prop:value=move || form.get().and_then(|draft| draft.fields.max_cooperative_places).map_or_else(String::new, |value| value.to_string())
+                        on:change=move |event| form.update(|draft| if let Some(draft) = draft {
+                            draft.fields.max_cooperative_places = event_target_value(&event).parse().ok();
+                        })>
+                        <option value="">"Désactivé"</option>
+                        {(forge_project::workspace::launcher::MIN_COOPERATIVE_PLACES..=forge_project::workspace::launcher::MAX_COOPERATIVE_PLACES)
+                            .map(|places| view! { <option value=places.to_string()>{places}</option> }).collect_view()}
+                    </select>
                 </label>
                 <super::game_visuals::GameVisuals form=form/>
     }

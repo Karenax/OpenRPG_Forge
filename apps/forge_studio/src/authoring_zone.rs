@@ -410,7 +410,7 @@ fn begin_reviewed(
         busy.set(false);
         match result {
             Ok(crate::StudioResponse::Authoring { state: closed }) => {
-                super::authoring_viewport::observe(None, None);
+                super::authoring_viewport::observe(None);
                 state.set(Some(*closed));
                 on_command.run(Ok(AuthoringRequest::BeginZoneMigration {
                     proposal: Box::new(proposal),

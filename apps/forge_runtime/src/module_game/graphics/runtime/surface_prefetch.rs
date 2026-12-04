@@ -1,6 +1,8 @@
 //! Bounded preparation of future source terrain and water without scene publication.
 use super::super::{Publication, ScopeRevision, owner, prepared_owner};
-use super::{InventoryKey, State, family, identity, inventory_sources_hash, scope_token, signature_family};
+use super::{
+    InventoryKey, State, family, identity, inventory_sources_hash, scope_token, signature_family,
+};
 use bevy::{diagnostic::FrameCount, pbr::Material, prelude::*};
 use forge_core::{EntityId, canonical_json_sha256};
 use forge_engine::{

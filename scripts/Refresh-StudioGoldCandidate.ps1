@@ -16,10 +16,11 @@ foreach ($key in @('CARGO_TARGET_DIR','CARGO_INCREMENTAL','RUSTFLAGS','TEMP','TM
     $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
 try {
-    $env:CARGO_TARGET_DIR = 'E:\OpenRPG_Forge\.build\cargo-target'
+    $env:CARGO_TARGET_DIR = (Join-Path $repository '.build/cargo-target')
     $env:CARGO_INCREMENTAL = '0'
     $env:RUSTFLAGS = '-C debuginfo=0'
-    $env:TEMP = 'E:\OpenRPG_Forge\.build\cargo-temp'
+    $env:TEMP = (Join-Path $repository '.build/tmp')
+    $null = New-Item -ItemType Directory -Force -Path $env:TEMP
     $env:TMP = $env:TEMP
     $env:CARGO_NET_OFFLINE = 'true'
     $frontend = Join-Path $review 'web'

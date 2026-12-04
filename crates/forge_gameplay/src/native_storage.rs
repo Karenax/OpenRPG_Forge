@@ -1,6 +1,9 @@
 //! Native user-data storage. Authored archives are never storage destinations.
 use crate::{GameSession, GameplayDocument};
-use forge_core::{AreaId, ContentHash, ModuleId, document_store::DocumentStore};
+use forge_core::{
+    AreaId, ContentHash, ModuleId,
+    document_store::{DocumentStore, StoreError},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -65,6 +68,12 @@ pub struct GameStorage {
     request_hash: Option<ContentHash>,
 }
 impl GameStorage {
+    /// Whether this open slot has a committed checkpoint.
+    #[must_use]
+    pub const fn has_saved_checkpoint(&self) -> bool {
+        self.stored_hash.is_some()
+    }
+
     /// Copy an exact, validated save into an empty slot, preserving its bytes.
     /// A retry of the same copy returns the same hash.
     pub fn import_exact_save(
@@ -285,7 +294,7 @@ impl GameStorage {
     pub fn save_with_diagnostic(
         &mut self,
         bytes: &[u8],
-        invalid_envelope: impl FnOnce(&serde_json::Error),
+        mut report_failure: impl FnMut(&(dyn std::error::Error + 'static)),
     ) -> Result<(), String> {
         // Reject wrong dispatch before touching any committed or staging file.
         // Use the same 4 MiB bound as the canonical game save and DocumentStore.
@@ -293,7 +302,7 @@ impl GameStorage {
             return Err("La sauvegarde dépasse la limite de 4 Mio. Gardez la partie ouverte et consultez les diagnostics.".into());
         }
         let owner: SaveOwner = serde_json::from_slice(bytes).map_err(|error| {
-            invalid_envelope(&error);
+            report_failure(&error);
             "La sauvegarde ne peut pas être lue. Gardez la partie ouverte et consultez les diagnostics.".to_owned()
         })?;
         if owner.module_id != self.module || owner.area_id != self.area {
@@ -302,11 +311,14 @@ impl GameStorage {
         if read_request(&self.directory.join("resume.json"))?.is_some() {
             return Err("Une reprise est déjà demandée. Fermez puis relancez le jeu avant une autre sauvegarde.".into());
         }
-        self.stored_hash = Some(
-            self.store
-                .save(self.stored_hash, bytes)
-                .map_err(|e| e.to_string())?,
-        );
+        self.stored_hash = Some(self.store.save(self.stored_hash, bytes).map_err(|error| {
+            report_failure(&error);
+            if matches!(error, StoreError::Io(_)) {
+                "La partie n’a pas été sauvegardée. Gardez-la ouverte et réessayez.".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?);
         Ok(())
     }
     pub fn request_resume(

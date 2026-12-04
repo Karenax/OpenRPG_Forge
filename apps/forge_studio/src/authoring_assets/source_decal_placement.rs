@@ -71,11 +71,11 @@ fn update(world: &mut World, mut prep: Local<Prep>) {
         })
         .collect::<Vec<_>>();
     requests.sort_by_key(|r| r.0);
-    if let Some((key, result)) = RESULT.with(|slot| slot.borrow_mut().take()) {
-        if prep.pending == Some(key) {
-            prep.pending = None;
-            prep.loaded.insert(key, result);
-        }
+    if let Some((key, result)) = RESULT.with(|slot| slot.borrow_mut().take())
+        && prep.pending == Some(key)
+    {
+        prep.pending = None;
+        prep.loaded.insert(key, result);
     }
     prep.loaded
         .retain(|key, _| requests.iter().any(|request| &request.1 == key));
@@ -91,17 +91,8 @@ fn update(world: &mut World, mut prep: Local<Prep>) {
             world.get_resource::<RenderQueue>().cloned(),
         )
     {
-        let pin = *pin;
-        let bytes = bytes.clone();
-        prep.pending = Some(pin);
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = if forge_core::bytes_sha256(&bytes) == pin {
-                SourceDecalRaster::prepare(&device, &queue, &bytes).await
-            } else {
-                Err("La toile ne correspond pas au fichier de la carte".into())
-            };
-            RESULT.with(|slot| slot.replace(Some((pin, result))));
-        });
+        prep.pending = Some(*pin);
+        wasm_bindgen_futures::spawn_local(prepare_raster(*pin, bytes.clone(), device, queue));
     }
     let mut draws = Vec::new();
     for &(_, pin, entity, _, pose, visible) in &requests {
@@ -115,16 +106,7 @@ fn update(world: &mut World, mut prep: Local<Prep>) {
             _ => {}
         }
     }
-    let mut cameras = world.query_filtered::<(Entity, &Camera), (
-        forge_engine::source_sky::preview::SceneCameraFilter,
-        Without<forge_engine::ForgePlayerCamera>,
-    )>();
-    let cameras = cameras
-        .iter(world)
-        .filter(|(_, c)| c.is_active)
-        .map(|(entity, _)| entity)
-        .collect::<Vec<_>>();
-    let [camera] = cameras.as_slice() else {
+    let Some(camera) = active_camera(world) else {
         release_camera(world);
         return;
     };
@@ -133,7 +115,7 @@ fn update(world: &mut World, mut prep: Local<Prep>) {
     let receivers = receivers.iter(world).map(|handle| handle.0.id()).collect();
     let expected = draws.len();
     let result = world.resource_scope(|world, mut map: Mut<Map>| {
-        map.0.reconcile(world, *camera, &receivers, draws)
+        map.0.reconcile(world, camera, &receivers, draws)
     });
     let error = match result {
         Ok(SourceDecalViewStatus::Encoded(count)) if count == expected && count != 0 => {
@@ -161,4 +143,23 @@ fn update(world: &mut World, mut prep: Local<Prep>) {
                 .insert(Status::Refused(error.clone()));
         }
     }
+}
+
+fn active_camera(world: &mut World) -> Option<Entity> {
+    let mut query = world.query_filtered::<(Entity, &Camera), (
+        forge_engine::source_sky::preview::SceneCameraFilter,
+        Without<forge_engine::ForgePlayerCamera>,
+    )>();
+    let mut active = query.iter(world).filter(|(_, camera)| camera.is_active);
+    let (camera, _) = active.next()?;
+    active.next().is_none().then_some(camera)
+}
+
+async fn prepare_raster(pin: Pin, bytes: Arc<[u8]>, device: RenderDevice, queue: RenderQueue) {
+    let result = if forge_core::bytes_sha256(&bytes) == pin {
+        SourceDecalRaster::prepare(&device, &queue, &bytes).await
+    } else {
+        Err("La toile ne correspond pas au fichier de la carte".into())
+    };
+    RESULT.with(|slot| slot.replace(Some((pin, result))));
 }

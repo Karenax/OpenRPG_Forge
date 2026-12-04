@@ -77,6 +77,7 @@ pub fn search(library: &mut Library, query: &AssetQuery) -> Result<AssetSearchPa
         matched: page.matched_assets,
         offset: page.offset,
         assets,
+        search_coverage: page.search_coverage,
     })
 }
 

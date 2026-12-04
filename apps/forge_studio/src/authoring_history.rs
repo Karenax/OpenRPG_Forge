@@ -83,8 +83,8 @@ pub(super) fn HistoryControls(state: RwSignal<Option<AuthoringState>>) -> impl I
                 </Show>
                 <ol>{move || page.get().map(|p| p.entries.into_iter().map(|entry| view! {
                     <li><p>{label(&entry)}</p><p>{audit_label(&entry.audit)}</p><details><summary>"Identité de la commande"</summary>
-                        <p style="overflow-wrap:anywhere">{format!("{} · {}", entry.command_id, entry.resulting_hash)}</p>
-                        <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{serde_json::to_string_pretty(&entry.change).unwrap_or_default()}</pre>
+                        <p class="forge-wrap-content">{format!("{} · {}", entry.command_id, entry.resulting_hash)}</p>
+                        <pre class="forge-diagnostic-output">{serde_json::to_string_pretty(&entry.change).unwrap_or_default()}</pre>
                     </details></li>
                 }).collect_view())}</ol>
                 <button disabled=move || busy.get() || offset.get() == 0

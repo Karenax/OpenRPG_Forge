@@ -318,7 +318,7 @@ extern "C" {
     fn navigation_clock() -> Result<f64, wasm_bindgen::JsValue>;
 }
 
-/// Optional observation export. The old export and canonical BuiltTile remain unchanged.
+/// Builds a navigation tile and reports the time spent generating it.
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn generate_navigation_tile_with_timing(

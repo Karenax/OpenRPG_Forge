@@ -78,6 +78,19 @@ pub(crate) fn install(
         );
     Ok(())
 }
+fn camera_signature(world: &World) -> Option<serde_json::Value> {
+    let (_, camera) = crate::authoring_imported_terrain::shadow_source(world)?;
+    let transform = world.get::<GlobalTransform>(camera)?;
+    let Projection::Perspective(projection) = world.get::<Projection>(camera)? else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "world_from_view": transform.to_matrix().to_cols_array(),
+        "projection": [projection.fov, projection.aspect_ratio, projection.near, projection.far],
+        "fixed_tick": world.get_resource::<forge_engine::PlayerRuntimeSnapshot>().map(|player| player.fixed_tick),
+    }))
+}
+
 fn snapshot(world: &World, camera: Entity) -> Result<(Key, CascadeView), String> {
     let transform = world
         .get::<GlobalTransform>(camera)
@@ -155,9 +168,6 @@ fn update(world: &mut World) {
     if !crate::authoring_viewport::can_project_sources() || !world.contains_resource::<Receiver>() {
         return;
     }
-    let held = crate::authoring_immersion::held(world);
-    forge_engine::source_shadows::receiver::observe_while_held(world, held);
-    forge_engine::source_refraction_capture::observe_while_held(world, held);
     let Some((_, camera)) = crate::authoring_imported_terrain::shadow_source(world) else {
         return;
     };
@@ -169,29 +179,6 @@ fn update(world: &mut World) {
         }
     };
     world.resource_scope(|world, mut state: Mut<State>| {
-        if held {
-            // A final ocean packet can adjust the floating camera after pause.
-            // Drain its actual pose into the existing shadow generation without
-            // advancing wind or accepting edits during the frozen comparison.
-            let drained = forge_engine::source_ocean::live_clock(world)
-                .is_some_and(|clock| clock.snapshot().quiescent);
-            let can_submit = world
-                .get_resource::<graph::animation::State>()
-                .is_some_and(graph::animation::State::can_submit);
-            let moved = state.committed.as_ref().is_some_and(|committed| {
-                committed.source == key.source && committed.pose != key.pose
-            });
-            if drained && can_submit && moved && state.pending.is_none() {
-                if let Err(error) = animate(world, &mut state, view) {
-                    crate::authoring_viewport::report(format!(
-                        "Drain des ombres impossible : {error}"
-                    ));
-                } else {
-                    state.committed = Some(key);
-                }
-            }
-            return;
-        }
         if let Some((pending, target)) = &state.pending {
             if pending.source != key.source {
                 // Deleted/replaced objects and terrain must never publish an obsolete pass.
@@ -311,8 +298,8 @@ fn publish_diagnostics(world: &mut World) {
         "layer_mask": statistics.last_mask,
         "plant_lighting_refreshes": crate::authoring_imported_plants::lighting_refresh_count(world),
         "plant_caster_selection": crate::authoring_imported_plants::shadow_selection_observation(world),
-        "comparison_hold": crate::authoring_immersion::held(world),
-        "camera_signature": crate::authoring_immersion::camera_signature(world),
+        "comparison_hold": false,
+        "camera_signature": camera_signature(world),
         "ocean_clock": forge_engine::source_ocean::live_clock(world).map(|clock| {
             let clock = clock.snapshot();
             serde_json::json!({"paused": clock.paused, "quiescent": clock.quiescent,
@@ -478,18 +465,13 @@ fn animate(world: &mut World, state: &mut State, view: CascadeView) -> Result<()
         .previous_time
         .map_or(0.0, |previous| (now - previous).min(0.1));
     let mut clock = state.clock.clone();
-    let pose = if crate::authoring_immersion::held(world) {
-        clock.pose()
-    } else {
-        // Visible leaves and their shadow deformation must use the same
-        // imported-scene wind as the source materials and pier pendulums.
-        let wind = world
-            .resource::<forge_engine::source_wind::WindFrame>()
-            .wind();
-        clock
-            .advance(dt, wind.direction, wind.speed)
-            .map_err(str::to_owned)?
-    };
+    // Keep shadow deformation aligned with visible leaves and pier pendulums.
+    let wind = world
+        .resource::<forge_engine::source_wind::WindFrame>()
+        .wind();
+    let pose = clock
+        .advance(dt, wind.direction, wind.speed)
+        .map_err(str::to_owned)?;
     let frame_index = u8::try_from(pose.index % 64).expect("six frame bits");
     let motion = graph::animation::Motion {
         main_camera: view.world_from_view.w_axis.as_vec4().truncate().extend(0.0),

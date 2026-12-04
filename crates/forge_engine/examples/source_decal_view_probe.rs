@@ -146,6 +146,17 @@ fn snapshot(app: &App, readers: &[Entity; 3]) -> Option<([Vec<u8>; 3], [u64; 3])
     ))
 }
 
+fn has_expected_coverage(current: &[Vec<u8>; 3], expect_draw: bool) -> bool {
+    let mut colors = current[0].as_chunks::<4>().0.iter();
+    let mut normals = current[1].as_chunks::<4>().0.iter();
+    if expect_draw {
+        colors.any(|pixel| pixel[3] != 255) && normals.any(|pixel| pixel[3] != 255)
+    } else {
+        colors.all(|pixel| *pixel == [0, 0, 0, 255])
+            && normals.all(|pixel| *pixel == [128, 128, 128, 255])
+    }
+}
+
 fn wait(
     app: &mut App,
     readers: &[Entity; 3],
@@ -181,17 +192,8 @@ fn wait(
                     && gray[0].abs_diff(gray[1]) <= 2
                     && gray[1].abs_diff(gray[2]) <= 2
             });
-            let coverage = if expect_draw {
-                current[0].chunks_exact(4).any(|p| p[3] != 255)
-                    && current[1].chunks_exact(4).any(|p| p[3] != 255)
-            } else {
-                current[0].chunks_exact(4).all(|p| p == [0, 0, 0, 255])
-                    && current[1]
-                        .chunks_exact(4)
-                        .all(|p| p == [128, 128, 128, 255])
-            };
             if rendered_receiver
-                && coverage
+                && has_expected_coverage(&current, expect_draw)
                 && expected.is_none_or(|reference| {
                     if expect_draw {
                         current[2] != reference[2]
@@ -281,13 +283,15 @@ fn test(
     let mut blocker_leaks = 0;
     let mut changed_outside = 0;
     for (index, (((color, normal), lit), base)) in observed[0]
-        .chunks_exact(4)
-        .zip(observed[1].chunks_exact(4))
-        .zip(observed[2].chunks_exact(4))
-        .zip(baseline[2].chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(observed[1].as_chunks::<4>().0)
+        .zip(observed[2].as_chunks::<4>().0)
+        .zip(baseline[2].as_chunks::<4>().0)
         .enumerate()
     {
-        let in_blocker = index as u32 % SIZE > SIZE / 2 + 2;
+        let in_blocker = u32::try_from(index)? % SIZE > SIZE / 2 + 2;
         let affected = color[3] != 255 || normal[3] != 255;
         colors += usize::from(color[3] != 255);
         normals += usize::from(normal[3] != 255);

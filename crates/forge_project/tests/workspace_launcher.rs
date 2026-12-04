@@ -65,6 +65,8 @@ fn game(module: ModuleId, area: AreaId, title: &str) -> GameConfiguration {
         version: GAME_CONFIGURATION_VERSION,
         title: title.into(),
         summary: "Une aventure créée dans ce projet.".into(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: Some(PresentationAsset {
             asset_id: AssetId::deterministic(format!("icon/{title}")),
             content_hash: ContentHash::from_bytes([3; 32]),
@@ -88,6 +90,35 @@ fn game(module: ModuleId, area: AreaId, title: &str) -> GameConfiguration {
             subtitles: true,
         },
     }
+}
+
+#[test]
+fn movement_round_trips_and_legacy_games_keep_the_standard_values() {
+    use forge_project::workspace::launcher::PlayerMovement;
+    let mut config = game(
+        ModuleId::deterministic("movement"),
+        AreaId::deterministic("start"),
+        "Tidewater",
+    );
+    let legacy = serde_json::to_value(&config).unwrap();
+    assert!(legacy.get("player_movement").is_none());
+    let restored: GameConfiguration = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        restored.player_movement.unwrap_or_default(),
+        PlayerMovement::default()
+    );
+    config.player_movement = Some(PlayerMovement {
+        sprint_speed: 2,
+        jump_height: 4,
+    });
+    config.validate_shape().unwrap();
+    assert_eq!(
+        serde_json::from_value::<GameConfiguration>(serde_json::to_value(&config).unwrap())
+            .unwrap(),
+        config
+    );
+    config.player_movement.as_mut().unwrap().jump_height = 0;
+    assert!(config.validate_shape().is_err());
 }
 
 #[test]

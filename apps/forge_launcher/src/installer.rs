@@ -7,9 +7,52 @@ use std::{
     sync::Mutex,
 };
 
+#[cfg(all(windows, feature = "standalone"))]
+mod folder_dialog;
+#[cfg(all(windows, feature = "standalone"))]
+pub(super) use folder_dialog::browse_folder;
+
+#[cfg(all(windows, feature = "standalone"))]
+pub(super) fn browse_start(state: &Mutex<Installer>) -> Result<String, String> {
+    let state = state
+        .lock()
+        .map_err(|_| "Installation temporairement indisponible.")?;
+    let candidate = state
+        .reviewed
+        .as_ref()
+        .filter(|_| !state.completed)
+        .ok_or("La sélection du dossier est réservée à l’installation.")?;
+    let default = forge_delivery::launch::default_game_root(candidate.game_id)?;
+    Ok(state
+        .selected_folder
+        .as_deref()
+        .unwrap_or(&default)
+        .to_string_lossy()
+        .into_owned())
+}
+
+#[cfg(all(windows, feature = "standalone"))]
+pub(super) fn remember_folder(state: &Mutex<Installer>, selected: &str) -> Result<String, String> {
+    let path = forge_delivery::manifest::normalized_directory(Path::new(selected))?;
+    let value = path
+        .to_str()
+        .ok_or("Dossier d’installation non pris en charge.")?;
+    let mut state = state
+        .lock()
+        .map_err(|_| "Installation temporairement indisponible.")?;
+    if state.reviewed.is_none() || state.completed {
+        return Err("L’installation a changé. Vérifiez à nouveau les fichiers du jeu.".into());
+    }
+    let value = value.to_owned();
+    state.selected_folder = Some(path);
+    state.prepared = None;
+    Ok(value)
+}
+
 #[derive(Default)]
 pub(super) struct Installer {
     reviewed: Option<CandidateInspection>,
+    selected_folder: Option<PathBuf>,
     prepared: Option<CandidateInstall>,
     completed: bool,
 }
@@ -121,6 +164,7 @@ pub(super) fn status(state: &Mutex<Installer>) -> LauncherResponse {
         let candidate = game_builder::inspect_candidate(&source, &executable)?;
         let destination = forge_delivery::launch::default_game_root(candidate.game_id)?;
         let response = LauncherResponse::InstallerReady {
+            browse_supported: cfg!(all(windows, feature = "standalone")),
             title: candidate.title.clone(),
             destination: destination
                 .to_str()
@@ -131,6 +175,7 @@ pub(super) fn status(state: &Mutex<Installer>) -> LauncherResponse {
             .lock()
             .map_err(|_| "Installation temporairement indisponible.")?;
         state.reviewed = Some(candidate);
+        state.selected_folder = None;
         state.prepared = None;
         state.completed = false;
         Ok(response)
@@ -150,6 +195,15 @@ pub(super) fn prepare(state: &Mutex<Installer>, destination: &str) -> LauncherRe
         let mut state = state
             .lock()
             .map_err(|_| "Installation temporairement indisponible.")?;
+        let candidate = state
+            .reviewed
+            .as_ref()
+            .ok_or("Vérifiez les fichiers du jeu.")?;
+        let default = forge_delivery::launch::default_game_root(candidate.game_id)?;
+        let path = Path::new(destination);
+        if path != default && state.selected_folder.as_deref() != Some(path) {
+            return Err("Choisissez le dossier d’installation avec Parcourir.".into());
+        }
         state.prepared = None;
         state.completed = false;
         let plan = game_builder::prepare_candidate_install(&source, &executable, Path::new(destination))

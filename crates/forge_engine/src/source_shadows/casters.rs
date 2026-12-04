@@ -173,12 +173,12 @@ fn write_changed_matrix(
     device: &RenderDevice,
     queue: &RenderQueue,
 ) -> bool {
-    if uniform.get().to_cols_array().map(f32::to_bits) != matrix.to_cols_array().map(f32::to_bits) {
+    if uniform.get().to_cols_array().map(f32::to_bits) == matrix.to_cols_array().map(f32::to_bits) {
+        false
+    } else {
         uniform.set(matrix);
         uniform.write_buffer(device, queue);
         true
-    } else {
-        false
     }
 }
 

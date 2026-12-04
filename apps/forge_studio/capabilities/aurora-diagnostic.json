@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "aurora-diagnostic",
+  "description": "The main Studio window may run the read-only Aurora diagnostic in its workspace.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["allow-run-aurora-gameplay"]
+}

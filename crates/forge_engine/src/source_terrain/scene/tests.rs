@@ -118,6 +118,10 @@ fn data_only_reference_profile_prepares_real_scene_and_other_domains_fail_closed
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The terrain fixture shares one rectangular domain across all its surface checks."
+)]
 fn rectangular_scene_preparation_keeps_matching_domain_edits_and_normal_dimensions() {
     use bevy::render::storage::ShaderBuffer;
 

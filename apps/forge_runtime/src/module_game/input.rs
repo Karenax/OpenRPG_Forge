@@ -26,6 +26,12 @@ pub struct ModuleGameOptions {
     /// Qualification-only scripted walk through the real player controller.
     #[cfg(feature = "qualification")]
     pub walk_report: Option<PathBuf>,
+    /// Qualification-only target-support traversal plan.
+    #[cfg(feature = "qualification")]
+    pub walk_support_plan: Option<PathBuf>,
+    /// Qualification-only target-support traversal report.
+    #[cfg(feature = "qualification")]
+    pub walk_support_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +70,8 @@ impl ModuleGameOptions {
         let mut default_quality = None;
         #[cfg(feature = "qualification")]
         let mut walk_report = None;
+        #[cfg(feature = "qualification")]
+        let (mut walk_support_plan, mut walk_support_report) = (None, None);
         let mut seen = BTreeSet::new();
         while let Some(flag) = arguments.next() {
             let flag = flag.to_str().ok_or("Module option names must be Unicode")?;
@@ -104,17 +112,11 @@ impl ModuleGameOptions {
                 "--default-quality" => default_quality = Some(parse_quality(&value)?),
                 #[cfg(feature = "qualification")]
                 "--walk-collisions" => walk_report = Some(PathBuf::from(value)),
-                "--frames" => {
-                    let frames = value
-                        .to_str()
-                        .ok_or("Invalid module frame limit")?
-                        .parse::<u32>()
-                        .map_err(|error| error.to_string())?;
-                    if !(1..=60_000).contains(&frames) {
-                        return Err("Module frame limit must be between 1 and 60000".into());
-                    }
-                    exit_after_frames = Some(frames);
-                }
+                #[cfg(feature = "qualification")]
+                "--walk-support-plan" => walk_support_plan = Some(PathBuf::from(value)),
+                #[cfg(feature = "qualification")]
+                "--walk-support-report" => walk_support_report = Some(PathBuf::from(value)),
+                "--frames" => exit_after_frames = Some(parse_frame_limit(&value)?),
                 _ => return Err(format!("Unknown module option: {flag}")),
             }
         }
@@ -136,10 +138,19 @@ impl ModuleGameOptions {
             default_quality,
             #[cfg(feature = "qualification")]
             walk_report,
+            #[cfg(feature = "qualification")]
+            walk_support_plan,
+            #[cfg(feature = "qualification")]
+            walk_support_report,
         };
-        for path in [&options.cache_root, &options.save_root]
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for path in [&self.cache_root, &self.save_root]
             .into_iter()
-            .chain(options.capture.iter())
+            .chain(self.capture.iter())
         {
             if !path.is_absolute()
                 || path.components().any(|part| {
@@ -154,11 +165,11 @@ impl ModuleGameOptions {
                 );
             }
         }
-        if options.capture.is_some() && options.exit_after_frames.is_none() {
+        if self.capture.is_some() && self.exit_after_frames.is_none() {
             return Err("--capture requires an explicit --frames limit".into());
         }
         #[cfg(feature = "qualification")]
-        if let Some(path) = &options.walk_report
+        if let Some(path) = &self.walk_report
             && (!path.is_absolute()
                 || path.components().any(|part| {
                     matches!(
@@ -169,11 +180,71 @@ impl ModuleGameOptions {
         {
             return Err("Module walk report path must be absolute and normalized".into());
         }
-        if options.expected_package_manifest.is_some() && options.expected_zone.is_none() {
+        #[cfg(feature = "qualification")]
+        match (&self.walk_support_plan, &self.walk_support_report) {
+            (None, None) => {}
+            (Some(plan), Some(report)) => {
+                for (label, path) in [("plan", plan), ("report", report)] {
+                    if !path.is_absolute()
+                        || path.components().any(|part| {
+                            matches!(
+                                part,
+                                std::path::Component::CurDir | std::path::Component::ParentDir
+                            )
+                        })
+                    {
+                        return Err(format!(
+                            "Module walk-support {label} path must be absolute and normalized"
+                        ));
+                    }
+                }
+                if plan == report {
+                    return Err("Module walk-support plan and report paths must differ".into());
+                }
+                if self.walk_report.is_some() {
+                    return Err(
+                        "--walk-support-plan cannot be combined with --walk-collisions".into(),
+                    );
+                }
+                if self.capture.is_some() || self.exit_after_frames.is_some() {
+                    return Err(
+                        "Walk-support qualification owns completion; --capture and --frames are not allowed"
+                            .into(),
+                    );
+                }
+                if self.expected_zone.is_none() || self.expected_package_manifest.is_none() {
+                    return Err(
+                        "Walk-support qualification requires zone and package-manifest pins".into(),
+                    );
+                }
+                if !matches!(self.start_intent, StartIntent::Fresh) {
+                    return Err("Walk-support qualification requires --start-intent fresh".into());
+                }
+            }
+            _ => {
+                return Err(
+                    "--walk-support-plan and --walk-support-report must be supplied together"
+                        .into(),
+                );
+            }
+        }
+        if self.expected_package_manifest.is_some() && self.expected_zone.is_none() {
             return Err("A package manifest pin requires the reviewed zone pin pair".into());
         }
-        Ok(options)
+        Ok(())
     }
+}
+
+fn parse_frame_limit(value: &OsStr) -> Result<u32, String> {
+    let frames = value
+        .to_str()
+        .ok_or("Invalid module frame limit")?
+        .parse::<u32>()
+        .map_err(|error| error.to_string())?;
+    if !(1..=60_000).contains(&frames) {
+        return Err("Module frame limit must be between 1 and 60000".into());
+    }
+    Ok(frames)
 }
 
 fn parse_resize_part(flag: &str, value: &OsStr) -> Result<u32, String> {
@@ -234,4 +305,126 @@ fn parse_hash(value: &OsString, label: &str) -> Result<ContentHash, String> {
         .ok_or_else(|| format!("Invalid {label}"))?
         .parse::<ContentHash>()
         .map_err(|error| format!("Invalid {label}: {error}"))
+}
+
+#[cfg(all(test, feature = "qualification"))]
+mod tests {
+    use super::*;
+
+    fn qualification_args(extra: &[&str]) -> Vec<OsString> {
+        let zone = AreaId::deterministic("walk-support-test-zone").to_string();
+        let head = forge_core::bytes_sha256(b"walk-support-test-head").to_string();
+        let archive = forge_core::bytes_sha256(b"walk-support-test-archive").to_string();
+        let manifest = forge_core::bytes_sha256(b"walk-support-test-manifest").to_string();
+        [
+            "--module",
+            r"H:\fixture\module",
+            "--zone",
+            zone.as_str(),
+            "--cache",
+            r"H:\fixture\cache",
+            "--save-root",
+            r"H:\fixture\saves",
+            "--expected-head",
+            head.as_str(),
+            "--expected-archive-sha256",
+            archive.as_str(),
+            "--expected-package-manifest-sha256",
+            manifest.as_str(),
+            "--start-intent",
+            "fresh",
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(OsString::from)
+        .collect()
+    }
+
+    fn remove_option(arguments: &mut Vec<OsString>, flag: &str) {
+        if let Some(index) = arguments
+            .iter()
+            .position(|value| value.as_os_str() == OsStr::new(flag))
+        {
+            arguments.drain(index..=index + 1);
+        }
+    }
+
+    #[test]
+    fn walk_support_requires_a_plan_and_report_pair() {
+        let error = ModuleGameOptions::parse(qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+        ]))
+        .expect_err("a support plan without its report path must be rejected");
+        assert!(error.contains("must be supplied together"), "{error}");
+    }
+
+    #[test]
+    fn walk_support_requires_pins_fresh_start_and_owns_completion() {
+        let options = ModuleGameOptions::parse(qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-report.json",
+        ]))
+        .expect("a pinned fresh support traversal must parse");
+        assert!(options.walk_support_plan.is_some());
+        assert!(options.walk_support_report.is_some());
+
+        let mut unpinned = qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-report.json",
+        ]);
+        remove_option(&mut unpinned, "--expected-package-manifest-sha256");
+        let error = ModuleGameOptions::parse(unpinned)
+            .expect_err("support qualification requires immutable package pins");
+        assert!(
+            error.contains("requires zone and package-manifest pins"),
+            "{error}"
+        );
+
+        let mut legacy_start = qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-report.json",
+        ]);
+        remove_option(&mut legacy_start, "--start-intent");
+        let error = ModuleGameOptions::parse(legacy_start)
+            .expect_err("support qualification requires an explicit fresh start");
+        assert!(error.contains("requires --start-intent fresh"), "{error}");
+
+        let error = ModuleGameOptions::parse(qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-plan.json",
+        ]))
+        .expect_err("plan input and report output must be distinct");
+        assert!(error.contains("paths must differ"), "{error}");
+
+        let error = ModuleGameOptions::parse(qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-report.json",
+            "--frames",
+            "60",
+        ]))
+        .expect_err("a frame limit must not race the probe completion");
+        assert!(error.contains("--frames are not allowed"), "{error}");
+
+        let error = ModuleGameOptions::parse(qualification_args(&[
+            "--walk-support-plan",
+            r"H:\fixture\walk-plan.json",
+            "--walk-support-report",
+            r"H:\fixture\walk-report.json",
+            "--walk-collisions",
+            r"H:\fixture\collision-report.json",
+        ]))
+        .expect_err("obstacle and traversable support probes must stay separate");
+        assert!(error.contains("cannot be combined"), "{error}");
+    }
 }

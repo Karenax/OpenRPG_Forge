@@ -1,5 +1,7 @@
 //! Invitations for one live authority. The simulation never waits on administration.
 
+use super::authority::valid_player_count;
+use forge_gameplay::MAX_COOPERATIVE_PLAYERS;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{
@@ -43,7 +45,7 @@ pub struct LiveInvitations(Arc<Control>);
 
 struct Control {
     table: RwLock<Table>,
-    admissions: [AtomicU64; 4],
+    admissions: [AtomicU64; MAX_COOPERATIVE_PLAYERS],
     supports_disconnect: bool,
 }
 
@@ -69,7 +71,7 @@ impl LiveInvitations {
         lifetime: Duration,
         supports_disconnect: bool,
     ) -> Result<Self, String> {
-        if !matches!(keys.len(), 2 | 4)
+        if !valid_player_count(keys.len())
             || lifetime.is_zero()
             || lifetime > Duration::from_secs(MAX_LIFETIME_SECONDS)
             || !keys
@@ -90,7 +92,7 @@ impl LiveInvitations {
             .collect();
         Ok(Self(Arc::new(Control {
             table: RwLock::new(Table { items, lifetime }),
-            admissions: [const { AtomicU64::new(0) }; 4],
+            admissions: [const { AtomicU64::new(0) }; MAX_COOPERATIVE_PLAYERS],
             supports_disconnect,
         })))
     }

@@ -26,43 +26,7 @@ pub(super) fn receipts(world: &World, context: Entity) -> Result<Vec<SourceRecei
     let colliders = world
         .get::<RapierContextColliders>(context)
         .ok_or("missing Rapier collider context")?;
-    let mut sources = Vec::new();
-    // Match the unfiltered world scan for pending colliders, including entities
-    // excluded by Bevy's default query filters, without walking visual entities.
-    let ecs_colliders = world
-        .components()
-        .component_id::<Collider>()
-        .into_iter()
-        .flat_map(|id| {
-            world
-                .archetypes()
-                .iter()
-                .filter(move |archetype| archetype.contains(id))
-                .flat_map(bevy::ecs::archetype::Archetype::entities)
-        });
-    let installed = colliders.entity2collider();
-    for entry in ecs_colliders {
-        let entity = entry.id();
-        if installed.contains_key(&entity)
-            || excluded(world, entity)
-            || world.get::<Sensor>(entity).is_some()
-            || world.get::<ColliderDisabled>(entity).is_some()
-        {
-            continue;
-        }
-        let shape = world
-            .get::<Collider>(entity)
-            .ok_or("pending navigation collider absent")?;
-        let global =
-            current_global(world, entity).ok_or("navigation source hierarchy not ready")?;
-        let (min, max) = pending_bounds(shape, global)?;
-        sources.push(SourceReceipt {
-            min: min.to_array(),
-            max: max.to_array(),
-            stamp: None,
-            error: Some("navigation waits for a newly authored collider in Rapier".into()),
-        });
-    }
+    let mut sources = pending_receipts(world, colliders)?;
     let mut entries: Vec<_> = colliders.entity2collider().iter().collect();
     entries.sort_by_key(|(entity, _)| entity.to_bits());
     for (&entity, &handle) in entries {
@@ -130,6 +94,50 @@ pub(super) fn receipts(world: &World, context: Entity) -> Result<Vec<SourceRecei
             max: max.to_array(),
             stamp: Some(receipt.finish()),
             error: None,
+        });
+    }
+    Ok(sources)
+}
+
+fn pending_receipts(
+    world: &World,
+    colliders: &RapierContextColliders,
+) -> Result<Vec<SourceReceipt>, String> {
+    let mut sources = Vec::new();
+    // Match the unfiltered world scan for pending colliders, including entities
+    // excluded by Bevy's default query filters, without walking visual entities.
+    let ecs_colliders = world
+        .components()
+        .component_id::<Collider>()
+        .into_iter()
+        .flat_map(|id| {
+            world
+                .archetypes()
+                .iter()
+                .filter(move |archetype| archetype.contains(id))
+                .flat_map(bevy::ecs::archetype::Archetype::entities)
+        });
+    let installed = colliders.entity2collider();
+    for entry in ecs_colliders {
+        let entity = entry.id();
+        if installed.contains_key(&entity)
+            || excluded(world, entity)
+            || world.get::<Sensor>(entity).is_some()
+            || world.get::<ColliderDisabled>(entity).is_some()
+        {
+            continue;
+        }
+        let shape = world
+            .get::<Collider>(entity)
+            .ok_or("pending navigation collider absent")?;
+        let global =
+            current_global(world, entity).ok_or("navigation source hierarchy not ready")?;
+        let (min, max) = pending_bounds(shape, global)?;
+        sources.push(SourceReceipt {
+            min: min.to_array(),
+            max: max.to_array(),
+            stamp: None,
+            error: Some("navigation waits for a newly authored collider in Rapier".into()),
         });
     }
     Ok(sources)

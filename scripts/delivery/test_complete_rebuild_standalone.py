@@ -48,6 +48,7 @@ class StandaloneStageTests(unittest.TestCase):
             frontend_assets=None, previous_build=None, validated_gate3_evidence=None, cargo_home=self.cargo_home,
             temp_dir=self.temp_dir, launcher_frontend=self.frontend, launcher_jobs=2, node='node')
         self.commands = []
+        self.capture_source = rebuild.shared_source_inputs
         self.fake_validator = SimpleNamespace(working_tree_changes=lambda before, after: [])
         self.patches = contextlib.ExitStack(); self.addCleanup(self.patches.close)
         self.patches.enter_context(mock.patch.object(rebuild, '__file__', str(self.script)))
@@ -84,6 +85,25 @@ class StandaloneStageTests(unittest.TestCase):
     def fake_verify(self, path):
         return {'executable_sha256':game_kit.build_delivery.digest(path), 'command':'--verify-distributable',
                 'exit_code':0, 'marker':game_kit.STANDALONE}
+
+    def test_reference_output_is_recorded_without_invalidating_standalone_sources(self):
+        reference = self.reference_frontend / 'index.html'
+        names = [path.relative_to(self.repo).as_posix() for path in (reference, self.script)]
+
+        def inventories():
+            files = {name: rebuild.sha(self.repo / name) for name in names}
+            return files, files
+
+        validator = SimpleNamespace(source_inventories=inventories, SOURCE_SCOPE_EXCLUSIONS=())
+        with mock.patch.object(rebuild, 'gate3_validator', return_value=validator), \
+             mock.patch.object(rebuild, 'git_paths', return_value=names):
+            before = self.capture_source(self.repo)
+            reference.write_text('regenerated reference frontend', encoding='utf-8')
+            after = self.capture_source(self.repo)
+            self.assertTrue(rebuild.source_inputs_equal(before, after))
+            self.assertNotEqual(before['working_tree_files'][names[0]], after['working_tree_files'][names[0]])
+            self.script.write_text('changed build script', encoding='utf-8')
+            self.assertFalse(rebuild.source_inputs_equal(before, self.capture_source(self.repo)))
 
     def test_stage_receipt_is_accepted_by_the_game_kit_validator(self):
         manifest_hash = game_kit.build_delivery.digest(self.source_manifest)

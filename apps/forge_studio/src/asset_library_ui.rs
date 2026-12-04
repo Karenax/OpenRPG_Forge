@@ -5,6 +5,8 @@ use crate::asset_library_protocol::{
 use leptos::prelude::*;
 use wasm_bindgen::JsValue;
 
+const LIBRARY_PAGE_SIZE: usize = 24;
+
 pub(super) fn requested() -> bool {
     web_sys::window()
         .and_then(|w| w.location().search().ok())
@@ -23,8 +25,12 @@ pub(super) fn LibraryWorkspace() -> impl IntoView {
             let _ = window.location().set_search("?authoring=1");
         }
     });
-    view! { <style>{include_str!("asset_library.css")}</style>
-    <main class="asset-library-standalone"><LibraryPageView close=close/></main> }
+    view! {
+        <main class="asset-library-standalone">
+            <a class="studio-skip-link" href="#studio-library-results">"Aller aux résultats"</a>
+            <LibraryPageView close=close/>
+        </main>
+    }
 }
 
 pub(crate) async fn read(request: &LibraryRequest) -> Result<LibraryResponse, String> {
@@ -48,6 +54,7 @@ pub(crate) async fn read(request: &LibraryRequest) -> Result<LibraryResponse, St
 #[component]
 pub(super) fn LibraryLauncher() -> impl IntoView {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
+    let trigger = NodeRef::<leptos::html::Button>::new();
     let open = RwSignal::new(false);
     let close = Callback::new(move |()| {
         if let Some(dialog) = dialog.get() {
@@ -56,24 +63,36 @@ pub(super) fn LibraryLauncher() -> impl IntoView {
         open.set(false);
     });
     view! {
-        <style>{include_str!("asset_library.css")}</style>
-        <button class="asset-library-launch" title="Rechercher dans les packs importés" on:click=move |_| {
+        <button node_ref=trigger class="asset-library-launch" title="Rechercher dans les packs importés" on:click=move |_| {
             if let Some(dialog) = dialog.get() && dialog.show_modal().is_ok() {
                 open.set(true);
             }
         }>"Bibliothèque d’assets"</button>
         <dialog node_ref=dialog class="asset-library-dialog" aria-label="Recherche d’assets"
-            on:close=move |_| open.set(false)
+            on:close=move |_| {
+                open.set(false);
+                if let Some(trigger) = trigger.get() {
+                    let _ = trigger.focus();
+                }
+            }
             on:keydown=move |event| event.stop_propagation()
             on:mousedown=move |event| event.stop_propagation()
             on:mouseup=move |event| event.stop_propagation()>
-            <Show when=move || open.get()><LibraryPageView close=close/></Show>
+            <Show when=move || open.get()><LibraryPageView close=close modal=true/></Show>
         </dialog>
     }
 }
 
 #[component]
-fn LibraryPageView(close: Callback<()>) -> impl IntoView {
+fn LibraryPageView(close: Callback<()>, #[prop(optional)] modal: bool) -> impl IntoView {
+    let heading = NodeRef::<leptos::html::H1>::new();
+    if modal {
+        Effect::new(move |_| {
+            if let Some(heading) = heading.get() {
+                let _ = heading.focus();
+            }
+        });
+    }
     let draft = RwSignal::new(String::new());
     let text = RwSignal::new(String::new());
     let pack = RwSignal::new(String::new());
@@ -90,6 +109,14 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
     let page = RwSignal::new(None::<LibraryPage>);
     let page_epoch = RwSignal::new(0_u64);
     let busy = RwSignal::new(false);
+    let previous_blocked = move || busy.get() || offset.get() == 0;
+    let next_blocked = move || {
+        busy.get()
+            || page.with(|page| {
+                page.as_ref()
+                    .is_none_or(|page| page.offset + page.assets.len() >= page.matched_assets)
+            })
+    };
     let error = RwSignal::new(String::new());
     let selected = RwSignal::new(String::new());
     let detail = RwSignal::new(None::<LibraryDetail>);
@@ -121,7 +148,7 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
             status: status.get(),
             sort: sort.get(),
             offset: offset.get(),
-            limit: 24,
+            limit: LIBRARY_PAGE_SIZE,
             refresh: requested_reload != loaded_reload.get_untracked(),
         };
         loaded_reload.set(requested_reload);
@@ -129,8 +156,9 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
         generation.set(ticket);
         busy.set(true);
         error.set(String::new());
-        selected.set(String::new());
         detail.set(None);
+        detail_error.set(String::new());
+        detail_busy.set(false);
         wasm_bindgen_futures::spawn_local(async move {
             let result = read(&LibraryRequest::Search { query }).await;
             if generation.try_get_untracked() != Some(ticket) {
@@ -139,14 +167,22 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
             busy.set(false);
             match result {
                 Ok(LibraryResponse::Page { page: value }) => {
+                    let still_visible = selected.with_untracked(|id| {
+                        id.is_empty() || value.assets.iter().any(|asset| &asset.id == id)
+                    });
+                    if !still_visible {
+                        selected.set(String::new());
+                    }
                     page.set(Some(value));
                     page_epoch.set(ticket);
                 }
                 Ok(_) => {
+                    selected.set(String::new());
                     page.set(None);
                     error.set("Réponse de recherche inattendue".into());
                 }
                 Err(reason) => {
+                    selected.set(String::new());
                     page.set(None);
                     error.set(reason);
                 }
@@ -155,9 +191,10 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
     });
     Effect::new(move |_| {
         let id = selected.get();
+        let epoch = page_epoch.get();
         detail.set(None);
         detail_error.set(String::new());
-        if id.is_empty() {
+        if id.is_empty() || epoch != generation.get_untracked() {
             detail_busy.set(false);
             return;
         }
@@ -165,7 +202,6 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
             return;
         };
         detail_busy.set(true);
-        let request_generation = generation.get_untracked();
         wasm_bindgen_futures::spawn_local(async move {
             let result = read(&LibraryRequest::Details {
                 id: id.clone(),
@@ -173,7 +209,7 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
             })
             .await;
             if selected.try_get_untracked().as_ref() != Some(&id)
-                || generation.try_get_untracked() != Some(request_generation)
+                || generation.try_get_untracked() != Some(epoch)
             {
                 return;
             }
@@ -200,11 +236,11 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
     view! {
         <section class="asset-library-page">
             <header class="asset-library-header"><div><p class="asset-eyebrow">"VOTRE COLLECTION LOCALE"</p>
-                <h1>"Bibliothèque d’assets"</h1><p>"Trouvez un objet, examinez ses dimensions et consultez sa provenance."</p></div>
+                <h1 node_ref=heading tabindex="-1">"Bibliothèque d’assets"</h1><p>"Trouvez un objet, examinez ses dimensions et consultez sa provenance."</p></div>
                 <button class="asset-library-close" on:click=move |_| close.run(())>"Fermer ×"</button></header>
             <form class="asset-library-search" on:submit=move |event| { event.prevent_default(); text.set(draft.get_untracked()); }>
                 <label for="asset-search">"Nom, description, identifiant ou mot-clé"</label>
-                <div><input id="asset-search" type="search" autofocus maxlength="256" placeholder="Ex. arbre, épée, chaise, hôpital…"
+                <div><input id="asset-search" type="search" maxlength="256" placeholder="Ex. arbre, épée, chaise, hôpital…"
                     prop:value=move || draft.get() on:input=move |event| draft.set(event_target_value(&event))/>
                     <button type="submit" disabled=move || busy.get()>"Rechercher"</button>
                     <button type="button" on:click=move |_| reload.update(|n| *n=n.wrapping_add(1)) disabled=move || busy.get()>"Actualiser"</button></div>
@@ -221,20 +257,25 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
                         <option value="needs_review">"À compléter / vérifier"</option><option value="runtime_qualified">"Qualifié dans le moteur"</option>
                     </select></label>
                     <label>"Trier par"<select prop:value=move ||sort.get() on:change=move |e|sort.set(event_target_value(&e))>
-                        <option value="">"Nom A → Z"</option><option value="triangles">"Nombre de triangles"</option><option value="height">"Hauteur"</option>
+                        <option value="">"Pertinence"</option><option value="name">"Nom A → Z"</option><option value="triangles">"Nombre de triangles"</option><option value="height">"Hauteur"</option>
                     </select></label>
                     <button on:click=reset>"Réinitialiser les filtres"</button>
                     <p class="asset-library-note">"Les variantes et niveaux de détail peuvent apparaître séparément. La recherche couvre les assets déjà indexés."</p>
                     <details><summary>"Emplacement de la collection"</summary><p class="asset-path">{move ||page.get().map(|p|p.vault_path).unwrap_or_default()}</p></details>
                 </aside>
-                <section class="asset-library-results" aria-label="Résultats de recherche" aria-busy=move ||busy.get().to_string()>
+                <section class="asset-library-results" id="studio-library-results" tabindex="-1" aria-label="Résultats de recherche" aria-busy=move ||busy.get().to_string()>
                     <div class="asset-results-heading"><h2>{move || page.get().map_or_else(||"Collection".into(), |p|format!("{} résultats",p.matched_assets))}</h2>
                         <span>{move ||page.get().map(|p|format!("sur {} assets indexés",p.total_assets)).unwrap_or_default()}</span></div>
                     <Show when=move ||busy.get()><p role="status">"Recherche dans votre bibliothèque…"</p></Show>
                     <Show when=move ||!error.get().is_empty()><p class="asset-error" role="alert">{move ||error.get()}</p></Show>
-                    <Show when=move ||!busy.get() && page.get().is_some_and(|p|p.matched_assets==0)>
-                        <div class="asset-empty"><h3>"Aucun asset ne correspond"</h3><p>"Essayez un autre mot ou retirez un filtre."</p></div>
+                    <Show when=move ||!busy.get() && page.get().is_some_and(|p|p.matched_assets==0 && !matches!(p.search_coverage, Some(crate::asset_library_protocol::SearchCoverage::Indexing | crate::asset_library_protocol::SearchCoverage::LexicalOnly)))>
+                        <div class="asset-empty"><h3>"Aucun résultat"</h3><p>"Essayez une autre description ou retirez un filtre."</p></div>
                     </Show>
+                    {move || (!busy.get()).then(|| page.get().and_then(|p| match p.search_coverage {
+                        Some(crate::asset_library_protocol::SearchCoverage::Indexing) => Some("Index sémantique en préparation. Seuls les résultats par mots-clés sont affichés. Actualisez pour réessayer."),
+                        Some(crate::asset_library_protocol::SearchCoverage::LexicalOnly) => Some("Recherche sémantique indisponible. Seuls les résultats par mots-clés sont affichés."),
+                        _ => None,
+                    })).flatten().map(|message| view! {<p role="status">{message}</p>})}
                     <div class="asset-library-grid">
                     <For each=move || page.get().map(|p|p.assets.into_iter().map(|a|(a,p.revision.clone(),page_epoch.get())).collect::<Vec<_>>()).unwrap_or_default()
                         key=|(a,revision,epoch)|(a.id.clone(),revision.clone(),*epoch) children=move |(asset,revision,_)| {
@@ -263,10 +304,20 @@ fn LibraryPageView(close: Callback<()>) -> impl IntoView {
                         }/>
                     </div>
                     <nav class="asset-pagination" aria-label="Pages de résultats">
-                        <button disabled=move ||busy.get() || offset.get()==0 on:click=move |_|offset.update(|n|*n=n.saturating_sub(24))>"← Précédente"</button>
-                        <span>{move ||page.get().map(|p|if p.matched_assets==0 {"0 résultat".into()}else{format!("{}–{} / {}",p.offset+1,(p.offset+p.assets.len()).min(p.matched_assets),p.matched_assets)}).unwrap_or_default()}</span>
-                        <button disabled=move ||busy.get() || page.get().is_none_or(|p|p.offset+p.assets.len()>=p.matched_assets)
-                            on:click=move |_|offset.update(|n|*n+=24)>"Suivante →"</button>
+                        // Keep the initiating button focused while the result list is replaced.
+                        <button type="button" aria-disabled=move || previous_blocked().to_string() on:click=move |_| {
+                            if !previous_blocked() {
+                                busy.set(true);
+                                offset.update(|n| *n = n.saturating_sub(LIBRARY_PAGE_SIZE));
+                            }
+                        }>"← Précédente"</button>
+                        <span aria-live="polite" aria-atomic="true">{move ||page.get().map(|p|if p.matched_assets==0 {"0 résultat".into()}else{format!("{}–{} / {}",p.offset+1,(p.offset+p.assets.len()).min(p.matched_assets),p.matched_assets)}).unwrap_or_default()}</span>
+                        <button type="button" aria-disabled=move || next_blocked().to_string() on:click=move |_| {
+                            if !next_blocked() {
+                                busy.set(true);
+                                offset.update(|n| *n += LIBRARY_PAGE_SIZE);
+                            }
+                        }>"Suivante →"</button>
                     </nav>
                 </section>
                 <aside class="asset-library-inspector" aria-label="Fiche de l’asset sélectionné">

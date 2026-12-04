@@ -156,10 +156,10 @@ mod tests {
     fn metadata(b: &Value) -> SourceGraphPngMetadata {
         SourceGraphPngMetadata {
             source_sha256: ContentHash::parse(b["original_png_sha256"].as_str().unwrap()).unwrap(),
-            width: b["source_png_width"].as_u64().unwrap() as u32,
-            height: b["source_png_height"].as_u64().unwrap() as u32,
-            bit_depth: b["source_png_bit_depth"].as_u64().unwrap() as u8,
-            color_type: b["source_png_color_type"].as_u64().unwrap() as u8,
+            width: u32::try_from(b["source_png_width"].as_u64().unwrap()).unwrap(),
+            height: u32::try_from(b["source_png_height"].as_u64().unwrap()).unwrap(),
+            bit_depth: u8::try_from(b["source_png_bit_depth"].as_u64().unwrap()).unwrap(),
+            color_type: u8::try_from(b["source_png_color_type"].as_u64().unwrap()).unwrap(),
             is_srgb: b["serialized_srgb_texture"].as_u64().unwrap() == 1,
         }
     }
@@ -226,22 +226,27 @@ mod tests {
             let linear = prepared.image().data.as_ref().unwrap();
             let raw = original.data.as_ref().unwrap();
             let mut transferred = 0;
-            for (base, pixel) in raw.chunks_exact(8).zip(linear.chunks_exact(16)) {
+            for (base, pixel) in raw
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(linear.as_chunks::<16>().0)
+            {
                 for c in 0..4 {
-                    let source = u16::from_le_bytes([base[2 * c], base[2 * c + 1]]);
+                    let source = f32::from(u16::from_le_bytes([base[2 * c], base[2 * c + 1]]));
                     let value = f32::from_le_bytes(pixel[4 * c..4 * c + 4].try_into().unwrap());
                     assert!(value.is_finite() && (0.0..=1.0).contains(&value));
                     if c == 3 {
-                        assert_eq!((value * 65535.0).round() as u16, source);
+                        assert!(((value * 65_535.0).round() - source).abs() < 0.5);
                     } else {
                         let nonlinear = if value <= 0.003_130_8 {
                             12.92 * value
                         } else {
                             1.055 * value.powf(1.0 / 2.4) - 0.055
                         };
-                        let recovered = (nonlinear * 65535.0).round() as i32;
-                        assert!((recovered - source as i32).abs() <= 1);
-                        if (value - source as f32 / 65535.0).abs() > 1e-4 {
+                        let recovered = (nonlinear * 65_535.0).round();
+                        assert!((recovered - source).abs() <= 1.0);
+                        if (value - source / 65_535.0).abs() > 1e-4 {
                             transferred += 1;
                         }
                     }

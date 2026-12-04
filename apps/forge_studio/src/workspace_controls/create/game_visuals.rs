@@ -167,7 +167,7 @@ fn ImagePreview(pin: PresentationAsset, label: &'static str) -> impl IntoView {
         }
     });
     view! {
-        <Show when=move ||!url.get().is_empty()><img src=move ||url.get() alt=format!("Aperçu : {label}") style="display:block;max-width:100%;max-height:140px;object-fit:contain"/></Show>
+        <Show when=move ||!url.get().is_empty()><img src=move ||url.get() alt=format!("Aperçu : {label}") class="forge-game-image-preview"/></Show>
         <Show when=move ||!error.get().is_empty()><span role="alert">{move ||error.get()}</span></Show>
     }
 }

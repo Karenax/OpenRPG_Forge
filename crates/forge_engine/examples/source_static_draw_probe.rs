@@ -96,6 +96,10 @@ struct Model {
     sha256: String,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The probe verifies the draw and its provenance against one prepared input."
+)]
 fn check(
     app: &mut App,
     model: &Model,
@@ -278,13 +282,17 @@ fn verify_receiver(app: &mut App, probe: &draw::Probe, parts: &[Entity]) -> Resu
             }
             if active && pixels != baseline {
                 let changed = pixels
-                    .chunks_exact(4)
-                    .zip(baseline.chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(baseline.as_chunks::<4>().0)
                     .filter(|(new, old)| new != old)
                     .count();
                 let coverage_matches = pixels
-                    .chunks_exact(4)
-                    .zip(baseline.chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(baseline.as_chunks::<4>().0)
                     .all(|(new, old)| new[3] == old[3] && (old[3] != 0 || new == old));
                 if changed > 0 && coverage_matches {
                     eprintln!(
@@ -312,6 +320,10 @@ fn verify_receiver(app: &mut App, probe: &draw::Probe, parts: &[Entity]) -> Resu
     wait(app, false)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The probe compares authored decals and draw data against the same placement identities."
+)]
 fn verify_placed_decals(
     app: &mut App,
     probe: &draw::Probe,
@@ -376,7 +388,11 @@ fn verify_placed_decals(
                 return Ok(0);
             }
             if count != 0 && pixels != baseline {
-                let changes = pixels.chunks_exact(4).zip(baseline.chunks_exact(4));
+                let changes = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(baseline.as_chunks::<4>().0);
                 if changes
                     .clone()
                     .all(|(new, old)| new[3] == old[3] && (old[3] != 0 || new == old))
@@ -443,7 +459,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !receiver_probe
             || manifest.models.is_empty()
             || input.models.is_empty()
-            || input.models.len() % manifest.models.len() != 0
+            || !input.models.len().is_multiple_of(manifest.models.len())
         {
             return Err("Decal fixtures must divide evenly among the pinned receivers".into());
         }

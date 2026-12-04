@@ -1,5 +1,5 @@
 //! Map authored waveform frequency onto the shared source clock and gust transport.
-use crate::source_wind::vegetation::Clock;
+use crate::source_wind::vegetation::{Clock, LIVE_PLANT_MOTION_RATE};
 use bevy::{math::DVec4, prelude::*};
 
 /// Prepare a candidate only. The host commits its clock after the GPU-facing
@@ -19,8 +19,11 @@ pub(crate) fn advance(
         return Err("Invalid authored wind frequency or scene delta".into());
     }
     let mut candidate = clock.clone();
-    let pose = candidate.advance(delta_seconds.min(0.1), direction, speed)?;
-    let phase = candidate.time_seconds() * std::f64::consts::TAU * frequency_hz;
+    let pose = candidate.advance_live(delta_seconds.min(0.1), direction, speed)?;
+    let phase = candidate.time_seconds()
+        * std::f64::consts::TAU
+        * frequency_hz
+        * f64::from(LIVE_PLANT_MOTION_RATE);
     let wind = DVec4::new(direction[0], direction[1], speed, phase).as_vec4();
     let index = u8::try_from(pose.index % 64).map_err(|e| e.to_string())?;
     let gust = Vec4::new(pose.offset[0], pose.offset[1], f32::from(index), 0.0);
@@ -33,7 +36,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn module_gusts_and_counter_match_reference_while_frequency_only_changes_waveform() {
+    fn live_plants_keep_source_strength_and_counter_with_a_slower_motion() {
         let mut reference = Clock::from_acquired(0.0, 62, [0.0; 2], [1.0, 0.0], 7.0).unwrap();
         let mut module = reference.clone();
         for (delta, direction) in [
@@ -44,11 +47,14 @@ mod tests {
         ] {
             let expected = reference.advance(delta.min(0.1), direction, 7.0).unwrap();
             let (next, wind, gust) = advance(&module, delta, direction, 7.0, 0.2).unwrap();
-            assert_eq!(next, reference);
             assert_eq!(
-                gust.xy().to_array().map(f32::to_bits),
-                expected.offset.map(f32::to_bits)
+                next.time_seconds().to_bits(),
+                reference.time_seconds().to_bits()
             );
+            assert_eq!(next.pose().speed.to_bits(), expected.speed.to_bits());
+            for (actual, source) in gust.xy().to_array().into_iter().zip(expected.offset) {
+                assert!((actual - source * LIVE_PLANT_MOTION_RATE).abs() < 1e-6);
+            }
             assert_eq!(
                 gust.z.to_bits(),
                 f32::from(u8::try_from(expected.index % 64).unwrap()).to_bits()
@@ -57,7 +63,10 @@ mod tests {
                 direction[0],
                 direction[1],
                 7.0,
-                reference.time_seconds() * std::f64::consts::TAU * 0.2,
+                reference.time_seconds()
+                    * std::f64::consts::TAU
+                    * 0.2
+                    * f64::from(LIVE_PLANT_MOTION_RATE),
             )
             .as_vec4();
             assert_eq!(

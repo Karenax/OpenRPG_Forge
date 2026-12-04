@@ -547,7 +547,7 @@ impl VisualValleyVegetationExtension {
             ),
             wind_parameters: Vec4::new(
                 profile.wind_strength * MAX_WIND_AMPLITUDE_M,
-                profile.wind_speed_hz,
+                profile.wind_speed_hz * crate::source_wind::vegetation::LIVE_PLANT_MOTION_RATE,
                 0.0,
                 0.0,
             ),

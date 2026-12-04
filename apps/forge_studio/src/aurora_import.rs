@@ -1,114 +1,20 @@
-//! Native Studio entry points for the Aurora import assistant.
-//!
-//! The frontend only selects a local bundle directory. All parsing, validation, package
-//! projection and hashing stay in Rust; the browser receives a bounded summary and the
-//! generated package report.
+//! Native Studio entry point for the read-only Aurora diagnostic.
 
-use forge_aurora_bridge::load_bundle;
-use forge_aurora_runtime::{PackageReport, project_module, validate_forge_navigation};
+use forge_delivery::manifest;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuroraAuditView {
-    pub module: String,
-    pub module_resref: String,
-    pub entry_area: String,
-    pub zones: Vec<AuroraZoneView>,
-    pub assets: usize,
-    pub package_files: usize,
-    pub manifest_sha256: String,
-    pub playable: bool,
-    pub note: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuroraZoneView {
-    pub resref: String,
-    pub name: String,
-    pub tiles: usize,
-    pub instances: usize,
-    pub walkmesh_triangles: usize,
-    pub doors: usize,
-    pub wok_files: usize,
-    pub dwk_files: usize,
-    pub pwk_files: usize,
-    pub navmesh_polygons: usize,
-}
-
-fn canonical_bundle(path: &str) -> Result<PathBuf, String> {
-    let path = Path::new(path)
-        .canonicalize()
-        .map_err(|error| format!("Bundle Aurora introuvable : {error}"))?;
+fn workspace_bundle(root: &Path, bundle: &str) -> Result<PathBuf, String> {
+    let relative = bundle.replace('\\', "/");
+    manifest::relative(&relative)
+        .map_err(|_| "Indiquez un dossier local sous l’espace de travail.".to_owned())?;
+    let path = root.join(relative);
+    manifest::safe_chain(&path)
+        .map_err(|_| "Choisissez un dossier local sans lien ni redirection.".to_owned())?;
     if !path.is_dir() {
-        return Err("Choisissez un dossier de bundle Aurora.".to_owned());
+        return Err("Dossier Aurora introuvable dans l’espace de travail.".to_owned());
     }
     Ok(path)
-}
-
-fn audit(path: &Path) -> Result<AuroraAuditView, String> {
-    let imported = load_bundle(path).map_err(|error| error.to_string())?;
-    let projected = project_module(&imported).map_err(|error| error.to_string())?;
-    let mut zones = Vec::new();
-    for zone in projected.zones.values() {
-        let navmesh = validate_forge_navigation(zone)?;
-        zones.push(AuroraZoneView {
-            resref: zone.resref.clone(),
-            name: zone.name.clone(),
-            tiles: zone.tile_count,
-            instances: zone.instances.len(),
-            walkmesh_triangles: zone.walkmesh.triangles.len(),
-            doors: zone.doors.len(),
-            wok_files: zone.navigation.wok_files,
-            dwk_files: zone.navigation.dwk_files,
-            pwk_files: zone.navigation.pwk_files,
-            navmesh_polygons: navmesh.polygons,
-        });
-    }
-    Ok(AuroraAuditView {
-        module: projected.name.clone(),
-        module_resref: imported.manifest.source.module_resref.clone(),
-        entry_area: projected.entry_area.clone(),
-        zones,
-        assets: projected.assets.len(),
-        package_files: projected.manifest.files.len(),
-        manifest_sha256: projected
-            .manifest
-            .content_hash()
-            .map_err(|error| error.to_string())?
-            .to_string(),
-        playable: false,
-        note: "Prévisualisation structurelle : aucun script NCS ni règle D&D n'est exécuté."
-            .to_owned(),
-    })
-}
-
-#[tauri::command]
-pub async fn preview_aurora_bundle(bundle: String) -> Result<AuroraAuditView, String> {
-    let bundle = canonical_bundle(&bundle)?;
-    tauri::async_runtime::spawn_blocking(move || audit(&bundle))
-        .await
-        .map_err(|error| format!("Audit Aurora interrompu : {error}"))?
-}
-
-#[tauri::command]
-pub async fn import_aurora_bundle(bundle: String, output: String) -> Result<PackageReport, String> {
-    let bundle = canonical_bundle(&bundle)?;
-    let output = PathBuf::from(output);
-    if !output.is_absolute() {
-        return Err("La destination de l'import doit être un chemin absolu.".to_owned());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let imported = load_bundle(&bundle).map_err(|error| error.to_string())?;
-        let projected = project_module(&imported).map_err(|error| error.to_string())?;
-        projected
-            .write_package(&output)
-            .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("Import Aurora interrompu : {error}"))?
 }
 
 #[derive(Debug, Serialize)]
@@ -163,46 +69,48 @@ fn gameplay(bundle: &Path, seed: u64) -> Result<AuroraGameplayView, String> {
 
 #[tauri::command]
 pub async fn run_aurora_gameplay(bundle: String, seed: u64) -> Result<AuroraGameplayView, String> {
-    let bundle = canonical_bundle(&bundle)?;
-    tauri::async_runtime::spawn_blocking(move || gameplay(&bundle, seed))
-        .await
-        .map_err(|error| format!("Scénario Aurora interrompu : {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = forge_studio_frontend::launch_configuration::authoring_root()?
+            .ok_or("Configurez l’espace de travail pour utiliser le diagnostic Aurora.")?;
+        let bundle = workspace_bundle(&root, &bundle)?;
+        gameplay(&bundle, seed)
+    })
+    .await
+    .map_err(|error| format!("Scénario Aurora interrompu : {error}"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fixture_bundle() -> PathBuf {
+    fn fixtures_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/forge_aurora_bridge/tests/fixtures/ab_proving.module-migration-v1")
+            .parent()
+            .and_then(Path::parent)
+            .expect("repository root")
+            .join("crates/forge_aurora_bridge/tests/fixtures")
     }
 
     #[test]
-    fn audits_the_committed_bundle_without_writing() {
-        let audit = audit(&fixture_bundle()).expect("audit");
-        assert_eq!(audit.module_resref, "ab_proving");
-        assert_eq!(audit.entry_area, "ab_camp");
-        assert_eq!(audit.zones.len(), 2);
-        assert!(!audit.playable);
-        let camp = audit
-            .zones
-            .iter()
-            .find(|zone| zone.resref == "ab_camp")
-            .expect("camp");
-        assert!(camp.walkmesh_triangles > 0);
-        assert_eq!(camp.doors, 1);
+    fn refuses_paths_outside_the_workspace() {
+        let root = fixtures_root();
+        let outside = root.parent().expect("fixture parent").to_string_lossy();
+        for path in [outside.as_ref(), "..", "//invalid.example/share", ""] {
+            assert!(workspace_bundle(&root, path).is_err());
+        }
     }
 
     #[test]
     fn refuses_a_missing_bundle_directory() {
-        let error = canonical_bundle("Z:/missing/aurora-bundle").expect_err("missing");
+        let error = workspace_bundle(&fixtures_root(), "missing-bundle").expect_err("missing");
         assert!(error.contains("introuvable"), "{error}");
     }
 
     #[test]
     fn gameplay_view_exposes_compatibility_diagnostics() {
-        let view = gameplay(&fixture_bundle(), 2026).expect("gameplay");
+        let bundle = workspace_bundle(&fixtures_root(), "ab_proving.module-migration-v1")
+            .expect("workspace bundle");
+        let view = gameplay(&bundle, 2026).expect("gameplay");
         assert_eq!(view.quest_status, "completed");
         assert_eq!(view.guardian_hp, 0);
         assert!(view.trace_entries > 0);

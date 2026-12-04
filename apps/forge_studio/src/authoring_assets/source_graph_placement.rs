@@ -60,51 +60,7 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
         {
             match current.probe.poll(world) {
                 probe::Outcome::Pending => *active = Some(current),
-                result => {
-                    let diagnostics = matches!(result, probe::Outcome::Empty)
-                        .then(|| current.probe.diagnostics(world));
-                    let framing =
-                        matches!(result, probe::Outcome::Drawn).then(|| current.probe.framing());
-                    if matches!(result, probe::Outcome::Drawn)
-                        && let Some(placement) =
-                            world.get::<forge_engine::ManualPlacementProjection>(current.root)
-                        && let Some((pixels, size)) = current.probe.stable_pixels(world)
-                    {
-                        super::map_shelf::record_verified_pixels(
-                            (placement.0.asset_id, current.carrier),
-                            pixels,
-                            size,
-                        );
-                    }
-                    world.entity_mut(current.root).insert(Visibility::Hidden);
-                    current.probe.finish(world);
-                    match result {
-                        probe::Outcome::Drawn => {
-                            if let Some((pivot, eye)) = framing {
-                                world.entity_mut(current.root).insert(DrawStatus::Drawn {
-                                    parts: current.parts,
-                                    pivot,
-                                    distance: (eye - pivot).length().max(0.2),
-                                });
-                            } else {
-                                refuse(
-                                    world,
-                                    current.root,
-                                    "Cadrage de l’aperçu source absent".into(),
-                                );
-                            }
-                        }
-                        probe::Outcome::Empty => refuse(
-                            world,
-                            current.root,
-                            format!(
-                                "Aucun dessin stable pour le placement source : {}",
-                                diagnostics.as_deref().unwrap_or("diagnostic absent")
-                            ),
-                        ),
-                        probe::Outcome::Pending => unreachable!(),
-                    }
-                }
+                result => finish_probe(world, current, &result),
             }
             return;
         } else {
@@ -174,6 +130,50 @@ fn draw_sources(world: &mut World, mut active: Local<Option<Active>>) {
             Ok(None) => {}
             Err(reason) => refuse(world, root, reason.into()),
         }
+    }
+}
+
+fn finish_probe(world: &mut World, current: Active, result: &probe::Outcome) {
+    let diagnostics =
+        matches!(result, probe::Outcome::Empty).then(|| current.probe.diagnostics(world));
+    let framing = matches!(result, probe::Outcome::Drawn).then(|| current.probe.framing());
+    if matches!(result, probe::Outcome::Drawn)
+        && let Some(placement) = world.get::<forge_engine::ManualPlacementProjection>(current.root)
+        && let Some((pixels, size)) = current.probe.stable_pixels(world)
+    {
+        super::map_shelf::record_verified_pixels(
+            (placement.0.asset_id, current.carrier),
+            pixels,
+            size,
+        );
+    }
+    world.entity_mut(current.root).insert(Visibility::Hidden);
+    current.probe.finish(world);
+    match result {
+        probe::Outcome::Drawn => {
+            if let Some((pivot, eye)) = framing {
+                world.entity_mut(current.root).insert(DrawStatus::Drawn {
+                    parts: current.parts,
+                    pivot,
+                    distance: (eye - pivot).length().max(0.2),
+                });
+            } else {
+                refuse(
+                    world,
+                    current.root,
+                    "Cadrage de l’aperçu source absent".into(),
+                );
+            }
+        }
+        probe::Outcome::Empty => refuse(
+            world,
+            current.root,
+            format!(
+                "Aucun dessin stable pour le placement source : {}",
+                diagnostics.as_deref().unwrap_or("diagnostic absent")
+            ),
+        ),
+        probe::Outcome::Pending => unreachable!(),
     }
 }
 

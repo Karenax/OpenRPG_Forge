@@ -20,6 +20,7 @@ pub const STANDALONE_GAME_MANIFEST: &str = "game/launcher.json";
 pub const LOCAL_COOPERATIVE_MARKER: &str = "game/cooperative.local";
 pub const LOCAL_COOPERATIVE_MARKER_BYTES: &[u8] = b"forge.cooperative.local.v1\n";
 pub const COOPERATIVE_LAUNCHER_CONTRACT: &str = "FORGE_LAUNCHER_LOCAL_COOPERATIVE_V1";
+pub const COOPERATIVE_CAPACITY_CONTRACT: &str = "FORGE_COOPERATIVE_CAMPAIGN_SERIES_V1";
 pub const COOPERATIVE_RUNTIME_CONTRACT: &str = "FORGE_MODULE_LOCAL_COOPERATIVE_V1";
 pub const COOPERATIVE_PASSAGE_RUNTIME_CONTRACT: &str = "FORGE_MODULE_COOPERATIVE_PASSAGE_V1";
 pub const STUDIO_PRODUCT_SCHEMA: &str = "forge.delivery.product.v3";
@@ -233,6 +234,17 @@ pub(crate) fn executable_path(path: &Path) -> Result<Cow<'_, Path>> {
     #[cfg(not(windows))]
     {
         Ok(Cow::Borrowed(path))
+    }
+}
+
+pub(crate) fn webview_executable_path(path: &Path) -> Result<Cow<'_, Path>> {
+    #[cfg(windows)]
+    {
+        windows_path_guard::webview_executable_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        executable_path(path)
     }
 }
 

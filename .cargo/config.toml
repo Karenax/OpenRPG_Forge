@@ -7,10 +7,9 @@ xtest-all = "test --workspace --all-targets"
 xwasm = "build -p forge_studio --target wasm32-unknown-unknown --profile wasm-release --no-default-features --features web"
 
 [build]
-# One physical E: cache for this shared checkout; retain a relative path for
-# other environments. Evidence and the asset library remain on F:.
-target-dir = "../.build/cargo-target"
-# Keep generated-file growth bounded even though E: is NTFS.
+# Keep the shared cache inside this checkout on every machine.
+target-dir = ".build/cargo-target"
+# Keep generated-file growth bounded.
 incremental = false
 
 [term]

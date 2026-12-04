@@ -24,7 +24,24 @@ const DISCONNECT_GUEST_VERSION: u8 = 4;
 const MAX_RECORD_BYTES: u64 = 8192;
 pub const TWO_PLAYERS: usize = 2;
 pub const FOUR_PLAYERS: usize = 4;
-const FOUR_PLAYER_CAMPAIGN: &str = "party-4";
+pub fn valid_player_count(count: usize) -> bool {
+    use forge_project::workspace::launcher::{MAX_COOPERATIVE_PLACES, MIN_COOPERATIVE_PLACES};
+    (usize::from(MIN_COOPERATIVE_PLACES)..=usize::from(MAX_COOPERATIVE_PLACES)).contains(&count)
+}
+
+pub fn campaign_series(scope: &Path, count: usize) -> Result<PathBuf, String> {
+    if !valid_player_count(count) {
+        return Err("Choisissez de deux à huit places.".into());
+    }
+    manifest::confined(scope, &format!("campaigns-{count}"))
+}
+
+pub fn named_campaign(series: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.len() != 32 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Identifiant de campagne invalide.".into());
+    }
+    manifest::confined(series, name)
+}
 
 const fn legacy_player_count() -> usize {
     TWO_PLAYERS
@@ -40,22 +57,27 @@ pub fn party_campaign(scope: &Path, player_count: usize) -> Result<PathBuf, Stri
             manifest::safe_chain(scope)?;
             Ok(scope.to_path_buf())
         }
-        FOUR_PLAYERS => manifest::confined(scope, FOUR_PLAYER_CAMPAIGN),
-        _ => Err("Choisissez une partie à deux ou à quatre joueurs.".into()),
+        count if valid_player_count(count) => manifest::confined(scope, &format!("party-{count}")),
+        _ => Err("Choisissez de deux à huit places.".into()),
     }
 }
 
 pub fn authority_scope(campaign: &Path, player_count: usize) -> Result<&Path, String> {
-    let scope = match player_count {
-        TWO_PLAYERS => campaign,
-        FOUR_PLAYERS
-            if campaign
-                .file_name()
-                .is_some_and(|name| name == FOUR_PLAYER_CAMPAIGN) =>
-        {
-            campaign.parent().ok_or_else(invalid_record)?
-        }
-        _ => return Err(invalid_record()),
+    if let Some((series, scope)) = campaign
+        .parent()
+        .and_then(|series| Some((series, series.parent()?)))
+        && campaign_series(scope, player_count)? == series
+        && campaign
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| named_campaign(series, name).is_ok())
+    {
+        return Ok(scope);
+    }
+    let scope = if player_count == TWO_PLAYERS {
+        campaign
+    } else {
+        campaign.parent().ok_or_else(invalid_record)?
     };
     if party_campaign(scope, player_count)? != campaign {
         return Err(invalid_record());
@@ -194,7 +216,7 @@ impl AuthorityRecord {
             || !digits(attempt)
             || !valid_certificate
             || self.game.port() == 0
-            || !matches!(self.player_count, TWO_PLAYERS | FOUR_PLAYERS)
+            || !valid_player_count(self.player_count)
             || self.status.ip() != Ipv4Addr::LOCALHOST
             || self.status.port() == 0
         {
@@ -312,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn two_campaign_sizes_share_the_same_authority_scope() {
+    fn supported_campaign_sizes_share_the_same_authority_scope() {
         let scope = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "forge-authority-party-{}",
             crate::attempt().unwrap(),
@@ -320,11 +342,15 @@ mod tests {
         let two = party_campaign(&scope, TWO_PLAYERS).unwrap();
         let four = party_campaign(&scope, FOUR_PLAYERS).unwrap();
         assert_eq!(two, scope);
-        assert_ne!(four, two);
         assert_eq!(authority_scope(&two, TWO_PLAYERS).unwrap(), scope);
-        assert_eq!(authority_scope(&four, FOUR_PLAYERS).unwrap(), scope);
+        for count in 3..=8 {
+            let campaign = party_campaign(&scope, count).unwrap();
+            assert_eq!(campaign, scope.join(format!("party-{count}")));
+            assert_eq!(authority_scope(&campaign, count).unwrap(), scope);
+        }
         assert!(authority_scope(&two, FOUR_PLAYERS).is_err());
-        assert!(party_campaign(&scope, 8).is_err());
+        assert!(party_campaign(&scope, 1).is_err());
+        assert!(party_campaign(&scope, 9).is_err());
 
         let two_record = route("module-27-910").unwrap();
         let legacy = serde_json::to_value(&two_record).unwrap();

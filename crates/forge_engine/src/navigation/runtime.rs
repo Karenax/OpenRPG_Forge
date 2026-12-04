@@ -332,7 +332,9 @@ fn poll(navigation: &mut NavigationRuntime) {
             && tile.observation.token == job.input.token
             && tile.observation.revision == job.input.revision
         {
-            tile.observation.source_hash.clone_from(&job.input.source_hash);
+            tile.observation
+                .source_hash
+                .clone_from(&job.input.source_hash);
         }
         navigation.publish(&job.input, result, build_ms);
         if let Some(capture) = job.timing_capture {

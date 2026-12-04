@@ -1,14 +1,12 @@
 # Licence du code original OpenRPG Forge
 
-Le code original d’OpenRPG Forge est disponible, au choix du destinataire,
-sous la licence MIT ([LICENSE-MIT](LICENSE-MIT)) ou la licence Apache 2.0
-([LICENSE-APACHE](LICENSE-APACHE)), conformément à `MIT OR Apache-2.0` dans
-les manifests Cargo et à la confirmation du propriétaire du 30 octobre 2026.
+Le propriétaire a choisi la licence MIT pour le code original d’OpenRPG Forge
+sur la branche `Rust` le 1er décembre 2026. [Texte de la licence MIT](LICENSE-MIT)
 
-Cette déclaration porte sur les contributions originales Forge. Les portions
-de code, bibliothèques, assets, documents et autres éléments provenant de tiers
-conservent leurs licences, attributions et conditions propres. Leurs notices et
-les références de provenance doivent être conservées ; voir
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) et les notices associées à
-chaque composant. Cette déclaration ne constitue pas une qualification de
-distribution des éléments tiers ou des assets.
+Les versions mises à disposition sous le double régime MIT ou Apache 2.0
+conservent les droits accordés à leur publication. [Texte Apache 2.0](LICENSE-APACHE)
+
+Les portions de code, bibliothèques, assets, documents et autres éléments
+provenant de tiers conservent leurs licences, attributions, conditions et
+notices de provenance. La revue de distribution porte sur les éléments du
+livrable concerné. [Notices des composants tiers](THIRD_PARTY_NOTICES.md)

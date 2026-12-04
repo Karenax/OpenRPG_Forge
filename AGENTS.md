@@ -61,8 +61,8 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
 - Vérifier branche, worktree et diffs avec Git. Préserver les changements préexistants ; un arbre
   modifié n'interdit pas le développement autorisé si le périmètre peut être isolé sans les écraser.
   Demander une décision seulement pour un chevauchement impossible à résoudre sûrement.
-- Consigne du propriétaire du 11 octobre 2026 : toutes les conversations reprennent la même
-  version de travail dans `E:\OpenRPG_Forge\OpenRPG_Forge-Rust`, en intégrant les travaux présents.
+- Toutes les conversations reprennent la même version de travail sur la branche `Rust`,
+  dans `H:\OpenRPG` depuis le changement de poste du 29 novembre 2026.
   Ne pas créer de copie de code, frontend ou application propre à une conversation. Compiler et
   valider le checkout commun avec un manifeste des entrées suivies, modifiées et non suivies.
   Les copies de données de test et les preuves historiques ne constituent pas une autre version
@@ -109,28 +109,23 @@ Gate 4 porte le verdict **clôturée localement** au 16 octobre 2026, selon
 Ses preuves locales restent distinctes de la distribution, de Windows vierge,
 de Linux et des résultats distants. Gate 5 est ouverte par le propriétaire
 le 19 octobre avec objectif de clôture ; suivre `docs/planning/GATE5_IMPLEMENTATION_PLAN.md`.
-Consigne propriétaire actualisée le 20 octobre : E: porte tout le développement,
-les outils, compilations, caches et temporaires ; F: conserve les preuves,
-l'historique et la bibliothèque d'assets convertis `F:/OpenRPG_AssetVault`.
-Le checkout commun reste sur E: ; le cache Cargo partagé est
-`E:/OpenRPG_Forge/.build/cargo-target`, le registre Cargo sous
-`E:/OpenRPG_Forge/.build/cargo-home`, `TEMP` et `TMP` sous
-`E:/OpenRPG_Forge/.build/tmp`. Cette consigne remplace la répartition du 19 octobre.
-Neutraliser les anciennes variables héritées qui dirigent encore les builds vers F:.
-Les conversions d'assets utilisent E: comme espace de travail et F: pour leur
-bibliothèque finale. Ne pas conserver de preuves ou d'historique détaillé des
+Sur le poste repris le 29 novembre, `H:/OpenRPG` porte le développement, les
+compilations, les caches et les temporaires. Les outils locaux sont sur D: ;
+G: conserve les archives de transport. Le Vault de référence est `H:/OpenRPG/OpenRPG_AssetVault`.
+Le cache Cargo partagé est `.build/cargo-target`, le registre sous
+`.build/cargo-home`, `TEMP` et `TMP` sous `.build/tmp`, dans le checkout.
+Les conversions utilisent `.build/asset-conversion` et le Vault de H:
+pour leur bibliothèque finale. Ne pas conserver de preuves ou d'historique détaillé des
 conversions closes ; garder les fiches fonctionnelles, provenance, licences,
 hashes, dépendances, profils et retouches nécessaires à l'usage des assets.
 Le contrat [stockage et clôture des assets](docs/ASSET_STORAGE_POLICY.md),
 actualisé le 27 octobre, impose la publication par le pilote du projet,
 la mutualisation sans perte et le retrait vérifié des copies de travail devenues
 inutiles. Une clôture doit justifier les fichiers conservés et mesurer son volume
-résiduel ; une livraison F: seule ne clôture pas son nettoyage E:.
-Consigne de stockage du 20 octobre : les nouvelles preuves et analyses vont sous
-`E:/OpenRPG_Forge/Preuves-et-analyses/` ; `actives/` et `archives/` y donnent accès
-au stockage F:. Les anciennes campagnes sont cataloguées et archivées avec
-manifeste SHA-256. Ne plus créer de dossier de campagne à la racine du workspace.
-Voir `../Preuves-et-analyses/LIRE-MOI.md` et les règles de `../AGENTS.md`.
+résiduel. Les nouvelles preuves et analyses vont sous
+`H:/OpenRPG/Preuves-et-analyses/`. Les anciennes campagnes sont cataloguées
+et archivées avec manifeste SHA-256. Ne plus créer de dossier de campagne
+à la racine du workspace. Voir [le guide de reprise](docs/HANDOFF.md#données-et-lancement-du-poste-actuel).
 Le cache commun est configuré par défaut et l'incrémental désactivé. Le profil
 `dev` garde les symboles de ligne ; réserver `dev-full-debug` au composant à
 déboguer. `cargo xtest` couvre bibliothèques et tests d'intégration ; les 145
@@ -451,6 +446,10 @@ Interdit comme implémentation :
 Chaque import documente source, commit, hash, licence, conversion et limites.
 
 ## Assets
+
+- Toute publication ou modification de fiches du Vault doit inclure la
+  mise à jour et la vérification de l’index sémantique du catalogue actif
+  entier, selon [la procédure de stockage et de publication](docs/ASSET_STORAGE_POLICY.md#indexation-sémantique).
 
 - aucun asset sans manifeste de provenance ;
 - aucun asset Cadle n’est importable : le clone upstream est une référence locale seulement ;

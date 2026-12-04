@@ -59,13 +59,31 @@ impl Backend for Bridge {
             super::with_authoring_host(|host| controller.context(host))
         })
     }
+    fn allows_asset_search(&self) -> Result<bool, String> {
+        if super::native_game::native_game_running()? {
+            return Ok(false);
+        }
+        with_controller(|controller| {
+            if !controller.authorized() {
+                return Ok(false);
+            }
+            super::with_authoring_host(|host| controller.allows_asset_search(host))
+        })
+    }
     fn execute(&mut self, call: ToolCall) -> Result<Value, String> {
         if super::native_game::native_game_running()? {
             return Err("Fermer le jeu avant une opération MCP.".into());
         }
         let utc = super::utc_now_rfc3339()?;
         let result = with_controller(|controller| {
-            super::with_authoring_host(|host| controller.tool(host, &utc, call))
+            super::with_authoring_host(|host| {
+                controller.tool_with_asset_search(host, &utc, call, |query| {
+                    super::with_asset_library(|library| {
+                        forge_studio_frontend::assistant_assets_native::search(library, query)
+                    })
+                    .map_err(|_| "La recherche est indisponible. Vérifier les critères et la bibliothèque dans le Studio.".into())
+                })
+            })
         });
         notify();
         result

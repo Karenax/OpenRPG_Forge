@@ -6,6 +6,8 @@ target/
 /.build/
 **/Cargo.lock
 !/Cargo.lock
+# Preserve the upstream release bytes for the local rstar source backport.
+!/third_party/rstar-0.13.0/Cargo.lock
 /apps/forge_studio/dist/
 /apps/forge_studio/.trunk/
 /apps/forge_studio/gen/
@@ -29,3 +31,22 @@ target/
 /artifacts/gate2-human-route/
 __pycache__/
 *.py[cod]
+
+# Local credentials and signing material.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.pfx
+*.p12
+.netrc
+.npmrc
+.npmrc.local
+credentials.local.json
+id_rsa
+id_ed25519
+/.aws/
+/.ssh/

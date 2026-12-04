@@ -30,8 +30,8 @@ fn check_shader(label: &str, text: &str, render_pass: bool) -> Result<(), String
 }
 
 fn inspect(path: &std::path::Path) -> Result<usize, Box<dyn std::error::Error>> {
-    let input = std::fs::File::open(path)?;
     const MAX_BYTES: u64 = 512 * 1024 * 1024;
+    let input = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     input.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     let carrier = read_source_decal_glb(&bytes)?.ok_or("GLB has no source decal extension")?;

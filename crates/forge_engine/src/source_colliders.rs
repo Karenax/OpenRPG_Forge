@@ -175,7 +175,10 @@ fn prepare_boxes(
     let nodes = document["nodes"]
         .as_array()
         .ok_or("Source collider scene nodes absent")?;
-    let poses = node_poses(nodes)?;
+    // Validate the complete source hierarchy here, but keep the prepared
+    // geometry local to its owning node. The projection attaches each shape
+    // below that node, so composing the node pose here would apply it twice.
+    let _poses = node_poses(nodes)?;
     let basis = basis_rotation(&axes);
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
@@ -224,19 +227,16 @@ fn prepare_boxes(
             {
                 return Err("Source collider owner differs from its node".into());
             }
-            let local_center = target_from_source.transform_point3(vector(property("m_Center")?)?);
+            let center = target_from_source.transform_point3(vector(property("m_Center")?)?);
             let size = vector(property("m_Size")?)?;
             if size.min_element() <= 0. {
                 return Err("Source box dimensions must be positive".into());
             }
-            let pose = poses[node];
-            let center = pose.translation + pose.rotation * (pose.scale * local_center);
             let half = size * 0.5;
-            let scaled_half = half * pose.scale.abs();
-            let half_extents = axes[0].truncate().abs() * scaled_half.x
-                + axes[1].truncate().abs() * scaled_half.y
-                + axes[2].truncate().abs() * scaled_half.z;
-            let rotation = (pose.rotation * basis).normalize();
+            let half_extents = axes[0].truncate().abs() * half.x
+                + axes[1].truncate().abs() * half.y
+                + axes[2].truncate().abs() * half.z;
+            let rotation = basis;
             if !center.is_finite()
                 || !half_extents.is_finite()
                 || half_extents.min_element() <= 0.
@@ -284,6 +284,10 @@ struct NodePose {
     scale: Vec3,
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "JSON values enter f32 geometry here, and the conversion is checked for finiteness."
+)]
 fn number_array<const N: usize>(value: &Value, field: &str) -> Result<[f32; N], String> {
     let entries = value[field]
         .as_array()
@@ -447,9 +451,9 @@ mod transform_tests {
                             {"property_path": "m_GameObject", "property_type": "ObjectReference",
                              "reference": {"guid": GUID, "file_id": "100"}},
                             {"property_path": "m_Center", "property_type": "Vector3",
-                             "vector": [-0.2355051_f32 as f64, 1.9809372_f32 as f64, 0.9865235_f32 as f64]},
+                             "vector": [f64::from(-0.235_505_1_f32), f64::from(1.980_937_2_f32), f64::from(0.986_523_5_f32)]},
                             {"property_path": "m_Size", "property_type": "Vector3",
-                             "vector": [0.67351913_f32 as f64, 4.0232453_f32 as f64, 2.067033_f32 as f64]},
+                             "vector": [f64::from(0.673_519_13_f32), f64::from(4.023_245_3_f32), f64::from(2.067_033_f32)]},
                             {"property_path": "m_Enabled", "property_type": "Boolean", "boolean": true},
                             {"property_path": "m_IsTrigger", "property_type": "Boolean", "boolean": false}
                         ]
@@ -461,21 +465,21 @@ mod transform_tests {
     }
 
     #[test]
-    fn composes_the_collider_gameobject_rotation_and_translation() {
-        let doc = document([3.94, 0.0, -3.98], [0.0, -0.7071068, 0.0, 0.7071068]);
+    #[expect(
+        clippy::approx_constant,
+        reason = "The quaternion uses the exact decimal stored by the authored collider fixture."
+    )]
+    fn prepares_geometry_in_the_owner_nodes_local_target_frame() {
+        let doc = document([3.94, 0.0, -3.98], [0.0, -0.707_106_8, 0.0, 0.707_106_8]);
         let boxes = prepare(&doc, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))).unwrap();
         assert_eq!(boxes.len(), 1);
         let center = boxes[0].center;
-        assert!((center - Vec3::new(2.9534764, 1.9809372, -3.744495)).length() < 1.0e-4);
+        assert!((center - Vec3::new(0.235_505_1, 1.980_937_2, 0.986_523_5)).length() < 1.0e-4);
         let rotation = boxes[0].rotation;
+        assert!((rotation.dot(Quat::IDENTITY)).abs() > 0.9999);
         assert!(
-            rotation
-                .dot(Quat::from_xyzw(0.0, -0.7071068, 0.0, 0.7071068))
-                .abs()
-                > 0.9999
-        );
-        assert!(
-            (boxes[0].half_extents - Vec3::new(0.33675957, 2.0116227, 1.0335165)).length() < 1.0e-4
+            (boxes[0].half_extents - Vec3::new(0.336_759_57, 2.011_622_7, 1.033_516_5)).length()
+                < 1.0e-4
         );
     }
 
@@ -484,7 +488,9 @@ mod transform_tests {
         let doc = document([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
         let boxes = prepare(&doc, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))).unwrap();
         assert_eq!(boxes.len(), 1);
-        assert!((boxes[0].center - Vec3::new(0.2355051, 1.9809372, 0.9865235)).length() < 1.0e-6);
+        assert!(
+            (boxes[0].center - Vec3::new(0.235_505_1, 1.980_937_2, 0.986_523_5)).length() < 1.0e-6
+        );
         assert!((boxes[0].rotation.dot(Quat::IDENTITY)).abs() > 0.9999);
     }
 }

@@ -251,10 +251,6 @@ fn RoomInspector(
             <p>{super::authoring_building_view::door_origin(dimensions.door_offset_x_m, building.door_offset_override_m, locked)}</p>
             </details>
             <button on:click=move |_| frame_view(door_view)>"Cadrer la porte"</button>
-            <Show when=super::embedded_playtest_available>
-                <button on:click=move |_| on_command.run(play_from_door(state.get_untracked(), id))>"Jouer devant cette porte"</button>
-                <details><summary>"Départ temporaire du test"</summary><p>"Départ temporaire sur le terrain, 2 m devant la porte acceptée, vue orientée vers l’entrée. Aucun point sauvegardé ; les autres obstacles ne sont pas écartés."</p></details>
-            </Show>
             </section>
             <section hidden=move || subject.get() != Subject::Manage>
             <details><summary>"Identité et valeurs acceptées"</summary>
@@ -365,16 +361,4 @@ fn DuplicateRoom(
 fn frame_view((pivot, eye): (Vec3, Vec3)) {
     let convert = |p: Vec3| bevy::prelude::Vec3::new(p.x, p.y, p.z);
     super::authoring_camera::focus_from(convert(pivot), convert(eye));
-}
-
-fn play_from_door(state: Option<AuthoringState>, id: EntityId) -> Result<AuthoringRequest, String> {
-    let current = state.as_ref().ok_or("Ouvrir une zone avant de jouer")?;
-    let building = current
-        .zone_head
-        .as_ref()
-        .and_then(|h| h.corrections.buildings.as_ref())
-        .and_then(|buildings| buildings.iter().find(|b| b.id == id))
-        .ok_or("Bâtiment absent de la zone courante")?;
-    let start = super::authoring_building_view::entrance_start(building);
-    super::authoring_playtest_controls::prepare_at(state, start)
 }

@@ -307,8 +307,7 @@ impl Server {
             head,
             identity.head,
             config.keys.len(),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let reachable = reachable_areas(loaded, identity.area);
         let mut prepared = BTreeMap::new();
         let (campaign, state) = Campaign::open(
@@ -324,8 +323,8 @@ impl Server {
                         "Une zone de reprise est inaccessible depuis l’entrée du module.".into(),
                     );
                 }
-                let source = forge_delivery::module_runtime::load(&loaded.package_root, area, None)
-                    .map_err(|error| error.to_string())?;
+                let source =
+                    forge_delivery::module_runtime::load(&loaded.package_root, area, None)?;
                 if source.manifest != loaded.manifest {
                     return Err("Le module a changé pendant la préparation des zones.".into());
                 }
@@ -335,8 +334,7 @@ impl Server {
                         head,
                         head.content_hash()?,
                         config.keys.len(),
-                    )
-                    .map_err(|error| error.to_string())?;
+                    )?;
                 prepared.insert(area, (source, area_roster));
                 Ok(session)
             },
@@ -401,6 +399,7 @@ impl Server {
             let step = host
                 .occupied
                 .then(|| host.zone.step(allow_actions))
+                .transpose()?
                 .flatten();
             host.stepped = step.is_some();
             if let Some(effects_changed) = step {
@@ -502,6 +501,10 @@ fn reachable_areas(module: &LoadedModuleZone, entry: AreaId) -> BTreeSet<AreaId>
     reachable
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The authority owns the listener, campaign lease and shutdown lifecycle together."
+)]
 pub(in crate::module_game) fn run(
     path: &Path,
     loaded: &LoadedModuleZone,
@@ -696,7 +699,7 @@ fn authority_control(
     let session_keys = if let Some(raw) = raw_invitations.as_ref() {
         let keys: Vec<String> = serde_json::from_str(
             raw.to_str()
-                .filter(|value| value.len() <= 256)
+                .filter(|value| value.len() <= 1 + 35 * MAX_COOPERATIVE_PLAYERS)
                 .ok_or("Invitations de session invalides.")?,
         )
         .map_err(|_| "Invitations de session invalides.")?;
@@ -794,6 +797,10 @@ fn receive(server: &mut Server) {
     });
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Admission and input are handled in wire order against the same authoritative peer state."
+)]
 fn receive_peer(
     peer: &mut Peer,
     keys: &[String],
@@ -849,6 +856,9 @@ fn receive_peer(
                         .get(&offered.area)
                         .is_some_and(|area| offered == area.identity.on_wire(keys.len()))
                 {
+                    if !peer.link.complete_admission() {
+                        return false;
+                    }
                     return redirect(peer, 0, host.identity.on_wire(keys.len()));
                 }
                 if !route.is_some_and(|host| {
@@ -858,6 +868,9 @@ fn receive_peer(
                     let _ = peer.link.queue(&Response::Refused {
                         reason: "Partie, version ou place indisponible".into(),
                     });
+                    return false;
+                }
+                if !peer.link.complete_admission() {
                     return false;
                 }
                 let mut state = worlds.area_mut(seat).zone.state_mut();
@@ -1056,7 +1069,7 @@ fn send_snapshot(
             let quests = (peer.quest_revision != Some(host.quest_revision))
                 .then(|| host.published.quests.clone());
             peer.link.queue(&Response::Snapshot(Snapshot {
-                tick: tick,
+                tick,
                 presence_revision: split.then_some(presence_revision),
                 players: players.to_vec(),
                 taken: host.published.taken.clone(),
@@ -1068,7 +1081,7 @@ fn send_snapshot(
             Ok(())
         };
         if result.is_err()
-            || (split && peer.link.queue_motion(motion).is_err())
+            || (split && peer.link.queue_motion(&motion).is_err())
             || zone.seats[seat]
                 .dialogue_reply
                 .take()

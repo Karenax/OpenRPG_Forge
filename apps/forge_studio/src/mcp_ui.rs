@@ -90,6 +90,13 @@ pub(crate) fn McpControls(
     };
     let unavailable =
         move || controls.working.get() || host_busy.get() || crate::authoring_native_game::paused();
+    let asset_search = RwSignal::new(false);
+    let scope = Signal::derive(move || {
+        scope.get().map(|mut scope| {
+            scope.allow_asset_search = asset_search.get();
+            scope
+        })
+    });
     let outdated = Signal::derive(move || {
         controls
             .view
@@ -125,9 +132,13 @@ pub(crate) fn McpControls(
         <details class="assistant-mcp-controls"><summary>"Client MCP · périmètre et propositions"</summary>
             <p>{move||controls.view.get().map(|view|format!("Transport stdio {} · partage {} · {} appel(s) d’outil traités",if view.stdio_open{"ouvert"}else{"fermé"},if view.authorized{"autorisé"}else{"non autorisé"},view.tool_calls))}</p>
             <p>"Vous approuvez chaque retouche. Préparer une nouvelle sélection révoque l’accès actuel et écarte ses propositions en attente."</p>
+            <label><input type="checkbox" prop:checked=move||asset_search.get() disabled=unavailable on:change=move|event|asset_search.set(event_target_checked(&event))/>"Inclure la recherche dans la bibliothèque d’assets"</label>
             <button type="button" disabled=unavailable on:click=move |_|match scope.get_untracked(){Ok(scope)=>controls.send(McpRequest::Preview{scope}),Err(error)=>controls.status.set(error)}>"Préparer le périmètre MCP sélectionné"</button>
             <Show when=move||controls.view.get().is_some_and(|view|view.context.is_some())>
-                <details><summary>"Données exactes exposées au client MCP"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto">{move||controls.view.get().and_then(|view|view.context).and_then(|context|serde_json::to_string_pretty(&context).ok()).unwrap_or_default()}</pre></details>
+                <details><summary>"Données exactes exposées au client MCP"</summary><pre class="forge-diagnostic-output forge-scroll-tall">{move||controls.view.get().and_then(|view|view.context).and_then(|context|serde_json::to_string_pretty(&context).ok()).unwrap_or_default()}</pre></details>
+                <Show when=move||controls.view.get().and_then(|view|view.scope).is_some_and(|scope|scope.allow_asset_search)>
+                    <p>"Ce périmètre donne accès en lecture seule aux fiches de la bibliothèque. Vous choisissez séparément les assets que le client peut proposer de placer."</p>
+                </Show>
                 <label><input type="checkbox" prop:checked=move||controls.sharing.get() on:change=move|event|controls.sharing.set(event_target_checked(&event))/>"J’autorise ce client stdio à lire ce contexte et proposer des retouches"</label>
                 <button type="button" disabled=move||unavailable() || outdated.get() || !same.get() || !controls.sharing.get() || !controls.view.get().is_some_and(|view|view.stdio_open) on:click=move |_|{
                     if let Some(view)=controls.view.get_untracked() && let(Some(scope),Some(hash))=(view.scope,view.context_hash){controls.send(McpRequest::Authorize{scope,expected_context_hash:hash});}
@@ -140,7 +151,7 @@ pub(crate) fn McpControls(
             <p role="status">{move||controls.status.get()}</p>
             <p>"Les propositions sont conservées dans votre espace utilisateur. Après reconnexion, autoriser à nouveau le même périmètre puis relire les diffs."</p>
             <p>"Les anciennes approbations sont révoquées. Sauvegarder la carte après application ; l’historique commun reste disponible."</p>
-            <Show when=move||!controls.diagnostic.get().is_empty()><details><summary>"Diagnostics MCP"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{move||controls.diagnostic.get()}</pre></details></Show>
+            <Show when=move||!controls.diagnostic.get().is_empty()><details><summary>"Diagnostics MCP"</summary><pre class="forge-diagnostic-output">{move||controls.diagnostic.get()}</pre></details></Show>
         </details>
     }
 }
@@ -157,7 +168,7 @@ fn reviews(
         let identity=(proposal.command_id,proposal.review_hash);
         let zone_name=inherited_name.clone();
         view! {<section class="assistant-mcp-proposal"><h4>{proposal.summary}</h4>
-            <ol>{proposal.changes.into_iter().map(move|change|view!{<li><strong>{crate::assistant_ui::change_label(&change.path)}</strong><p>{format!("Avant : {}",crate::assistant_ui::change_before(&change,zone_name.as_deref()))}</p><p>{format!("Après : {}",change.after.map_or_else(||"absent".into(),|value|value.to_string()))}</p><code style="overflow-wrap:anywhere">{change.path}</code></li>}).collect_view()}</ol>
+            <ol>{proposal.changes.into_iter().map(move|change|view!{<li><strong>{crate::assistant_ui::change_label(&change.path)}</strong><p>{format!("Avant : {}",crate::assistant_ui::change_before(&change,zone_name.as_deref()))}</p><p>{format!("Après : {}",change.after.map_or_else(||"absent".into(),|value|value.to_string()))}</p><code class="forge-wrap-content">{change.path}</code></li>}).collect_view()}</ol>
             <label><input type="checkbox" prop:checked=move||controls.approval.get()==Some(identity) on:change=move|event|controls.approval.set(event_target_checked(&event).then_some(identity))/>"J’approuve ce diff MCP pour cette révision"</label>
             <button type="button" disabled=move||controls.working.get() || controls.host_busy.get() || outdated.get() || crate::authoring_native_game::paused() || state.get().is_none() || controls.approval.get()!=Some(identity) on:click=move |_|controls.send(McpRequest::Apply{command_id:identity.0,review_hash:identity.1})>"Appliquer ce diff MCP approuvé"</button>
         </section>}

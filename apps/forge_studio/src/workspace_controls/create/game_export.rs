@@ -19,8 +19,6 @@ pub(super) fn GameExportControls(
     let license = RwSignal::new(String::new());
     let redistributable = RwSignal::new(false);
     let can_redistribute = RwSignal::new(false);
-    let local_cooperative = RwSignal::new(false);
-    let can_export_cooperative = RwSignal::new(false);
     wasm_bindgen_futures::spawn_local(async move {
         if let Ok(Some(bytes)) = crate::governed_kit::transport::fetch_game_export_kit().await
             && let Ok(kit) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -29,7 +27,6 @@ pub(super) fn GameExportControls(
                 kit["schema"].as_str() == Some("forge.delivery.game-kit.v2")
                     && kit["rights"].as_str() == Some("redistributable"),
             );
-            let _ = can_export_cooperative.try_set(kit["local_cooperative"].as_bool() == Some(true));
         }
     });
     let status = RwSignal::new(String::new());
@@ -42,19 +39,11 @@ pub(super) fn GameExportControls(
             status.set(String::new());
             error.set(String::new());
             redistributable.set(false);
-            local_cooperative.set(false);
         }
     });
     let has_game = move || {
         let id = selected.get();
-        state
-            .get()
-            .and_then(|state| state.head)
-            .is_some_and(|head| {
-                head.projects
-                    .into_iter()
-                    .any(|project| project.id.to_string() == id && project.game.is_some())
-            })
+        project_has_game(state.get(), &id)
     };
     let needs_save = move || state.get().is_some_and(|state| state.dirty);
     let needs_review = move || drafts.is_dirty() || controls.pending.get().is_some();
@@ -80,14 +69,6 @@ pub(super) fn GameExportControls(
                     "Autoriser la redistribution du jeu"
                 </label>
             </Show>
-            <Show when=move || can_export_cooperative.get()>
-                <label><input type="checkbox" prop:checked=move || local_cooperative.get()
-                    on:change=move |event| local_cooperative.set(event_target_checked(&event))
-                    aria-describedby="workspace-game-cooperative-help"/>
-                    "Coopération locale à deux"
-                </label>
-                <p id="workspace-game-cooperative-help">"Les deux joueurs utilisent le même PC et jouent dans la zone de départ."</p>
-            </Show>
             <button type="button" disabled=move || blocked.get() || controls.busy.get() || needs_save() || needs_review() || !has_game()
                 on:click=move |_| {
                     status.set(String::new());
@@ -104,7 +85,7 @@ pub(super) fn GameExportControls(
                             version: version.get_untracked(), publisher: publisher.get_untracked(),
                             license_text: license.get_untracked(),
                             redistributable: can_redistribute.get_untracked() && redistributable.get_untracked(),
-                            local_cooperative: can_export_cooperative.get_untracked() && local_cooperative.get_untracked(),
+                            local_cooperative: false,
                         };
                         request.validate()?;
                         Ok::<_, String>(request)
@@ -115,21 +96,7 @@ pub(super) fn GameExportControls(
                     };
                     controls.busy.set(true);
                     status.set("Vérification du jeu, des médias et des composants…".into());
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let result = export(&request).await;
-                        let _ = controls.busy.try_set(false);
-                        match result {
-                            Ok(result) => {
-                                let scope = if request.redistributable { "Export redistribuable" } else { "Export privé" };
-                                let message = format!("{scope} créé dans {}. Pour installer le jeu, ouvrez Installer.exe sur Windows ou Installer sur Linux.", result.directory);
-                                let _ = status.try_set(message);
-                            }
-                            Err(reason) => {
-                                let _ = status.try_set(String::new());
-                                let _ = error.try_set(format!("Export impossible : {reason}"));
-                            }
-                        }
-                    });
+                    wasm_bindgen_futures::spawn_local(report_export(request, controls.busy, status, error));
                 }>{move || if can_redistribute.get() && redistributable.get() {
                     "Créer les paquets redistribuables"
                 } else {
@@ -139,6 +106,42 @@ pub(super) fn GameExportControls(
             <Show when=move || !error.get().is_empty()><p role="alert">{move || error.get()}</p></Show>
             <output aria-live="polite">{move || status.get()}</output>
         </details>
+    }
+}
+
+fn project_has_game(state: Option<WorkspaceHostState>, id: &str) -> bool {
+    state.and_then(|state| state.head).is_some_and(|head| {
+        head.projects
+            .into_iter()
+            .any(|project| project.id.to_string() == id && project.game.is_some())
+    })
+}
+
+async fn report_export(
+    request: GameExportRequest,
+    busy: RwSignal<bool>,
+    status: RwSignal<String>,
+    error: RwSignal<String>,
+) {
+    let result = export(&request).await;
+    let _ = busy.try_set(false);
+    match result {
+        Ok(result) => {
+            let scope = if request.redistributable {
+                "Export redistribuable"
+            } else {
+                "Export privé"
+            };
+            let message = format!(
+                "{scope} créé dans {}. Pour installer le jeu, ouvrez Installer.exe sur Windows ou Installer sur Linux.",
+                result.directory
+            );
+            let _ = status.try_set(message);
+        }
+        Err(reason) => {
+            let _ = status.try_set(String::new());
+            let _ = error.try_set(format!("Export impossible : {reason}"));
+        }
     }
 }
 

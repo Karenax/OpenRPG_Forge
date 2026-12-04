@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./desktop.js', import.meta.url), 'utf8');
 class Element {
-  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; }
+  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; this.classList = {remove() {}}; }
   set textContent(value) { this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   set innerHTML(value) {
@@ -25,6 +25,7 @@ class Element {
   find(predicate) { if (predicate(this)) return this; for (const child of this.children) { const match=child.find(predicate); if(match) return match; } return null; }
   closest(tag) { return this.tagName === tag.toUpperCase() ? this : this.parent?.closest(tag) || null; }
   get isConnected() { let node=this; while(node.parent) node=node.parent; return node===this.doc.body || node===this.doc.head; }
+  get options() { return this.children.filter(child => child.tagName === 'OPTION'); }
   get selectedIndex() { const chosen=this.children.findIndex(child=>child.selected); return chosen < 0 ? 0 : chosen; }
   set selectedIndex(value) { this.children.forEach((child,index)=>child.selected=index===value); }
   focus() { this.doc.activeElement=this; } showModal() { this.open=true; } close() { this.open=false; }
@@ -171,7 +172,8 @@ guestInput.value='mauvais code';
 cooperative.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
 await flush();
 assert.equal(cooperativeCalls.at(-1).kind,'join-local-cooperative');
-assert.equal(cooperative.main.find(node=>node.attrs.role==='alert').textContent,'Error: Code invalide.');
+assert.equal(cooperative.doc.getElementById('cooperative-join-error').textContent,'Code invalide.');
+assert.equal(cooperative.doc.getElementById('cooperative-host-error').textContent,'');
 coopControl('Jouer dans ma partie').fire('click'); await flush();
 coopControl('Fermer la partie').fire('click'); await flush();
 assert.equal(coopControl('Fermer la partie').disabled,true);
@@ -194,6 +196,9 @@ const lan = environment(async (_name, {command}) => {
   if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
   if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
   if (command.kind === 'host-network-cooperative') return {kind:'cooperative-status', hosted:true, invitation:shortAddress, custom_code:true, server:lanServer};
+  if (command.kind === 'join-local-cooperative' && command.invitation === 'adresse-invalide-essai') {
+    return {kind:'rejected', reason:'Code d’invitation invalide.'};
+  }
   if (command.kind === 'join-local-cooperative') return {kind:'launch-started', launch_id:2};
   throw new Error('unexpected');
 });
@@ -206,7 +211,12 @@ lanScope.value='lan'; lanScope.fire('change');
 assert.equal(lanAddress.parent.hidden,false);
 lan.main.querySelectorAll('button').find(control=>control.textContent==='Héberger').fire('click');
 assert.equal(lan.doc.activeElement,lanAddress);
-assert.match(lan.main.find(node=>node.attrs.role==='alert').textContent,/Indiquez l’adresse IPv4/);
+const hostError = lan.doc.getElementById('cooperative-host-error');
+const joinError = lan.doc.getElementById('cooperative-join-error');
+assert.equal(hostError.attrs.role,'alert');
+assert.match(hostError.textContent,/Indiquez l’adresse IPv4/);
+assert.match(lanAddress.attrs['aria-describedby'],/cooperative-host-error/);
+assert.equal(joinError.textContent,'');
 lan.doc.getElementById('cooperative-chosen-code').value=chosenCode;
 lanAddress.value='192.168.1.20'; lanAddress.fire('keydown',{key:'Enter'}); await flush();
 assert.equal(lanCalls.at(-1).kind,'host-network-cooperative');
@@ -220,12 +230,23 @@ assert.equal(lan.doc.getElementById('cooperative-send').textContent,'Indisponibl
 assert.equal(lan.doc.getElementById('cooperative-loss').textContent,'0 %');
 const lanInvite = lan.doc.getElementById('cooperative-join-address');
 assert.ok(lanInvite.maxLength > lanCode.length);
+assert.equal(joinError.attrs.role,'alert');
+assert.equal(joinError.parent,lanInvite.parent);
+assert.equal(lanInvite.attrs['aria-describedby'],joinError.id);
+const lanJoinForm = lan.main.find(node=>node.tagName==='FORM');
+lanInvite.value='adresse-invalide-essai';
+lanJoinForm.fire('submit',{preventDefault(){}});
+await flush();
+assert.equal(joinError.textContent,'Code d’invitation invalide.');
+assert.equal(hostError.textContent,'');
+assert.equal(lanJoinForm.querySelectorAll('button').find(control=>control.textContent==='Rejoindre').disabled,false);
 lanInvite.value=shortAddress;
 lan.doc.getElementById('cooperative-join-code').value=chosenCode;
-lan.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
+lanJoinForm.fire('submit',{preventDefault(){}});
 await flush();
 assert.equal(lanCalls.at(-1).invitation,shortAddress);
 assert.equal(lanCalls.at(-1).code,chosenCode);
+assert.equal(joinError.textContent,'');
 
 const internetCalls = [];
 const internetCode = `fi1~93.184.216.34:46080~${'a'.repeat(32)}~3042`;
@@ -553,6 +574,7 @@ assert.deepEqual(installerCommands.map(command=>command.kind),['installer-status
 assert.equal(installer.main.find(node=>node.tagName==='H1').textContent,`Installer ${unsafeText}`);
 assert.equal(installer.main.find(node=>node.tagName==='H1').innerHTML,'');
 const installInput=installer.doc.getElementById('install-destination');
+assert.equal(installInput.readOnly,true);
 assert.equal(installer.main.find(node=>node.tagName==='LABEL').htmlFor,'install-destination');
 installInput.value='C:/Jeux/choisi'; installInput.fire('input');
 installer.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}});
@@ -572,6 +594,29 @@ installer.main.querySelectorAll('button').find(node=>node.textContent==='Ouvrir 
 await flush();
 assert.match(installer.main.textContent,/Ouverture demandée/);
 assert.equal(installer.main.querySelectorAll('button')[0].disabled,true);
+
+const longInstallCommands=[];
+const longDestination='C:/Jeux/dossier-trop-long';
+const longInstall=environment(async (_name,{command})=>{
+  longInstallCommands.push(command);
+  if(command.kind==='installer-status') return {kind:'installer-ready',title:'Jeu',destination:longDestination,browse_supported:true};
+  if(command.kind==='prepare-install') return {kind:'install-prepared',destination:command.destination,update:false};
+  if(command.kind==='apply-install') return {kind:'install-completed',entry:longDestination+'/Jouer.exe'};
+  if(command.kind==='browse-install-folder') return {kind:'install-folder-selected',destination:'C:/Jeu'};
+  return {kind:'rejected',reason:'Choisissez un dossier d’installation plus court.'};
+},true,true);
+await flush();
+longInstall.main.find(node=>node.tagName==='FORM').fire('submit',{preventDefault(){}}); await flush();
+longInstall.main.find(node=>node.tagName==='BUTTON' && node.textContent==='Installer').fire('click'); await flush();
+longInstall.main.find(node=>node.tagName==='BUTTON' && node.textContent==='Ouvrir le jeu').fire('click'); await flush();
+assert.match(longInstall.main.textContent,/dossier d’installation plus court/);
+assert.doesNotMatch(longInstall.main.textContent,/Error:/);
+assert.ok(longInstall.main.find(node=>node.tagName==='BUTTON' && node.textContent==='Vérifier l’installation'));
+longInstall.main.find(node=>node.tagName==='BUTTON' && node.textContent==='Choisir un autre dossier').fire('click'); await flush();
+assert.doesNotMatch(longInstall.main.textContent,/dossier d’installation plus court/);
+longInstall.main.find(node=>node.tagName==='BUTTON' && node.textContent==='Parcourir…').fire('click'); await flush();
+assert.equal(longInstall.doc.getElementById('install-destination').value,'C:/Jeu');
+assert.equal(longInstallCommands.filter(command=>command.kind==='apply-install').length,1);
 
 const invalidInstaller=environment(async()=>({kind:'rejected',reason:'archive modifiée'}),true,true);
 await flush();
@@ -709,4 +754,41 @@ assert.match(attention.main.textContent,/Vérification nécessaire/);
 assert.match(attention.main.textContent,/reçu final est indisponible/);
 attention.main.querySelectorAll('button')[0].fire('click'); await flush();
 assert.equal(attentionCommands.includes('cleanup-uninstall-helper'),false);
+const browseCommands = [];
+let selectedFolder = 'D:/Jeux/Tidewater';
+const picker = environment(async (_name, {command}) => {
+  browseCommands.push(command);
+  if (command.kind === 'installer-status') return {kind:'installer-ready', title:'Tidewater', destination:'C:/Jeux', browse_supported:true};
+  if (command.kind === 'browse-install-folder') return {kind:'install-folder-selected', destination:selectedFolder};
+  if (command.kind === 'prepare-install') return {kind:'install-prepared', destination:command.destination};
+  throw new Error('unexpected');
+}, true, true);
+await flush();
+const browse = () => picker.main.find(node => node.textContent === 'Parcourir…' && node.tagName === 'BUTTON');
+browse().fire('click'); await flush();
+assert.equal(picker.doc.getElementById('install-destination').value, selectedFolder);
+selectedFolder = null;
+browse().fire('click'); await flush();
+assert.equal(picker.doc.getElementById('install-destination').value, 'D:/Jeux/Tidewater');
+picker.main.find(node => node.tagName === 'FORM').fire('submit', {preventDefault() {}});
+await flush();
+assert.equal(browseCommands.at(-1).destination, 'D:/Jeux/Tidewater');
+
+const capacityCommands = [];
+const extended = environment(async (_name, {command}) => {
+  capacityCommands.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true, max_cooperative_places:8}};
+  return {kind:'cooperative-status', hosted:false, stopping:false, player_count:command.player_count};
+});
+await flush();
+extended.location.hash = '#multijoueur'; extended.fireHash(); await flush();
+const capacity = extended.doc.getElementById('cooperative-host-capacity');
+assert.equal(capacity.options.map(option => option.value).join(','), '2,3,4,5,6,7,8');
+capacity.value = '8';
+capacity.fire('change'); extended.runTimer(); await flush();
+extended.main.find(node => node.tagName === 'BUTTON' && node.textContent === 'Nouvelle campagne').fire('click');
+await flush();
+const freshCampaign = capacityCommands.findLast(command => command.kind === 'host-cooperative-party');
+assert.equal(freshCampaign?.player_count, 8);
+assert.equal(freshCampaign?.new_campaign, true);
 console.log('PASS generic launcher contract fixture; no real UI observed');

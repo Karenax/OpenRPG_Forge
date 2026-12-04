@@ -208,7 +208,6 @@ fn remember_choice(document: &forge_project::TerrainDocument, hash: ContentHash)
 /// Every package and its raster binding are verified before projection.
 pub(crate) fn ensure_for_projection(
     document: &forge_project::TerrainDocument,
-    playtest: bool,
 ) -> Result<ProjectionResources, String> {
     if crate::authoring_module_resources::owns_source() {
         if let Some(data) = crate::authoring_module_resources::acquired()
@@ -249,7 +248,7 @@ pub(crate) fn ensure_for_projection(
         });
     }
     let choice = restore_choice(document)?;
-    if choice.is_none() && !playtest && !crate::authoring_viewport::requested() {
+    if choice.is_none() && !crate::authoring_viewport::requested() {
         return Err("Charger les ressources du terrain importé avant sa projection.".into());
     }
     if PROJECTION_LOADING.with(|loading| loading.replace(true)) {
@@ -988,27 +987,6 @@ pub(crate) fn terrain_package() -> Option<Rc<TerrainPackage>> {
     TERRAIN.with(|slot| slot.borrow().clone())
 }
 
-pub(crate) fn ocean_package() -> Option<Rc<OceanPackage>> {
-    if crate::authoring_module_resources::owns_source() {
-        return None;
-    }
-    OCEAN.with(|slot| slot.borrow().as_ref().map(|(_, package)| package.clone()))
-}
-
-pub(crate) fn water_surface_package() -> Option<Rc<WaterSurfacePackage>> {
-    if crate::authoring_module_resources::owns_source() {
-        return None;
-    }
-    WATER_SURFACE.with(|slot| slot.borrow().as_ref().map(|(_, package)| package.clone()))
-}
-
-pub(crate) fn shore_sim_package() -> Option<Rc<ShoreSimPackage>> {
-    if crate::authoring_module_resources::owns_source() {
-        return None;
-    }
-    SHORE_SIM.with(|slot| slot.borrow().as_ref().map(|(_, package)| package.clone()))
-}
-
 pub(crate) fn ground_bounce_package() -> Option<Rc<GroundBouncePackage>> {
     if crate::authoring_module_resources::owns_source() {
         return None;
@@ -1562,7 +1540,7 @@ pub(super) fn LibraryControls() -> impl IntoView {
                 }
             }>"Afficher le ciel de référence"</button>
             <canvas id="forge-imported-sky-preview" width="1920" height="1080" hidden=true
-                style="width:100%;max-width:480px;height:auto" aria-label="Aperçu fixe du ciel importé"/>
+                class="forge-sky-preview" aria-label="Aperçu fixe du ciel importé"/>
 
         </details>
     }

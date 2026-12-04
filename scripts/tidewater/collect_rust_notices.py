@@ -489,8 +489,9 @@ def include_forge_licenses(packages: dict[str, dict], output: Path, root: Path,
     supplement = json.loads(supplement_bytes)
     receipt = json.loads(receipt_bytes)
     spec = json.loads(spec_bytes)
+    declared_license = receipt.get("owner_confirmation")
     if (receipt.get("schema") != "forge.gate7.owner-code-license.v1"
-        or receipt.get("owner_confirmation") != "MIT OR Apache-2.0"
+        or declared_license not in ("MIT", "MIT OR Apache-2.0")
         or spec.get("schema") != "forge.gate7.original-code-license-spec.v1"
         or spec.get("base_index_sha256") != _digest(base_bytes)
         or spec.get("supplement_index_sha256") != _digest(supplement_bytes)
@@ -503,7 +504,10 @@ def include_forge_licenses(packages: dict[str, dict], output: Path, root: Path,
         raise ValueError("Forge licence inventory differs")
     notices = []
     data_by_digest = {}
-    for name in ("LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md"):
+    license_files = ("LICENSE-MIT", "LICENSE.md")
+    if declared_license == "MIT OR Apache-2.0":
+        license_files = ("LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md")
+    for name in license_files:
         data = _physical_file(root / name)
         actual = {"sha256": _digest(data), "bytes": len(data)}
         if receipt.get("files", {}).get(name) != actual:
@@ -532,14 +536,14 @@ def include_forge_licenses(packages: dict[str, dict], output: Path, root: Path,
         data = _physical_file(path)
         if (path.resolve(strict=True) != Path(current["manifest_path"]).resolve(strict=True)
             or _digest(data) != item["manifest_sha256"] or current.get("source") is not None
-            or previous["notices"] or current.get("license") != "MIT OR Apache-2.0"
+            or previous["notices"] or current.get("license") != declared_license
             or (current["name"], current["version"]) != (item["name"], item["version"])
             or (previous["name"], previous["version"], previous["license"], previous["source"])
-               != (item["name"], item["version"], "MIT OR Apache-2.0", None)):
+               != (item["name"], item["version"], declared_license, None)):
             raise ValueError(f"Forge package metadata or source differs: {package_id}")
         entries.append({"package_id": package_id, "name": item["name"], "version": item["version"],
                         "manifest": relative.as_posix(), "manifest_sha256": item["manifest_sha256"],
-                        "declared_license": "MIT OR Apache-2.0", "scope": "original Forge contributions only",
+                        "declared_license": declared_license, "scope": "original Forge contributions only",
                         "notices": notices})
     if not entries:
         raise ValueError("No explicitly pinned original Forge packages")

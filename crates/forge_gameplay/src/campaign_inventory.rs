@@ -42,6 +42,7 @@ pub(crate) fn withdraw(
 }
 
 impl GameSession {
+    #[must_use]
     pub fn campaign_inventory_transfers(
         &self,
     ) -> impl DoubleEndedIterator<Item = &CampaignInventoryTransfer> {

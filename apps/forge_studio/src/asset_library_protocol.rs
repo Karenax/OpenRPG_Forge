@@ -221,6 +221,16 @@ pub struct LibraryPage {
     pub limit: usize,
     pub facets: LibraryFacets,
     pub assets: Vec<LibraryCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_coverage: Option<SearchCoverage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchCoverage {
+    Hybrid,
+    Indexing,
+    LexicalOnly,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

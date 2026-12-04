@@ -78,7 +78,7 @@ pub(super) fn PhysicsControls(
                         && layer < 32 { selected_layer.set(layer); }
                 }>{(0..32).map(|layer| view! { <option value=layer.to_string()>{format!("Couche {layer}")}</option> }).collect_view()}</select></label>
                 <Show when=move || matrix.get().is_some() fallback=|| view! { <p>"Choisir une configuration ci-dessus pour commencer."</p> }>
-                    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0.25rem">
+                    <div class="authoring-physics-fields">
                     {(0..32).map(|other| view! {
                         <label><input type="checkbox" prop:checked=move || matrix.get().is_some_and(|m| (m[selected_layer.get()] & (1u32 << other)) != 0) on:change=move |ev| {
                             let enabled = event_target_checked(&ev);

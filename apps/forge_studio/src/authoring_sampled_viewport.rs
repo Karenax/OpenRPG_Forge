@@ -76,10 +76,6 @@ pub(crate) fn launch(document: &TerrainDocument) -> Result<(), String> {
             crate::authoring_viewport::imported_failure(&error);
             return;
         }
-        if let Err(error) = crate::authoring_playtest::install(&mut app, None) {
-            crate::authoring_viewport::imported_failure(&error);
-            return;
-        }
         app.run();
     });
     Ok(())
@@ -101,7 +97,11 @@ fn configure_app(
             ..default()
         }),
         ..default()
-    }));
+    }))
+    // Keep the sampled authoring viewport on the same SourceFragment loader
+    // route as the edited terrain viewport; ordinary GltfLoader rejects the
+    // private required extension before the preview can reach Scene(0).
+    .add_plugins(forge_engine::source_fragment::SourceFragmentPlugin);
     app.add_plugins(forge_engine::source_graph::SourceGraphPlugin);
     crate::authoring_assets::preview::register_rendering(app);
     app.insert_resource(RenderErrorHandler(|error, main, render| {

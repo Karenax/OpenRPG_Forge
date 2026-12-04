@@ -299,7 +299,16 @@ impl Plugin for AmphibiousPlayerPlugin {
 /// Adapt a player profile to the shared source locomotion and collider dimensions.
 /// Camera mode and look controls remain owned by the caller.
 pub fn configure_player_profile(profile: &mut forge_project::PlayerControllerProfileDocument) {
-    let motion = crate::amphibious_locomotion::MotionProfile::default();
+    configure_player_profile_with_motion(
+        profile,
+        crate::amphibious_locomotion::MotionProfile::default(),
+    );
+}
+
+pub fn configure_player_profile_with_motion(
+    profile: &mut forge_project::PlayerControllerProfileDocument,
+    motion: crate::amphibious_locomotion::MotionProfile,
+) {
     profile.controller.capsule_radius_m = RADIUS;
     profile.controller.capsule_half_segment_m = WALK_HEIGHT * 0.5 - RADIUS;
     profile.controller.walk_speed_mps = motion.walk_speed_mps;

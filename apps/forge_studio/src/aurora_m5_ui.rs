@@ -97,12 +97,13 @@ async fn run_gameplay(bundle: &str, seed: u64) -> Result<GameplaySummary, String
         &JsValue::from_str(bundle),
     )
     .map_err(|error| format!("argument bundle refusé : {error:?}"))?;
-    js_sys::Reflect::set(
-        &arguments,
-        &JsValue::from_str("seed"),
-        &JsValue::from_f64(seed as f64),
-    )
-    .map_err(|error| format!("argument seed refusé : {error:?}"))?;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "The existing native IPC field is represented as a JavaScript Number."
+    )]
+    let seed = JsValue::from_f64(seed as f64);
+    js_sys::Reflect::set(&arguments, &JsValue::from_str("seed"), &seed)
+        .map_err(|error| format!("argument seed refusé : {error:?}"))?;
     let response = crate::web::invoke_tauri_raw("run_aurora_gameplay", arguments.as_ref()).await?;
     let value: serde_json::Value = serde_wasm_bindgen::from_value(response)
         .map_err(|error| format!("réponse Aurora invalide : {error}"))?;
@@ -148,10 +149,10 @@ pub fn AuroraM5Panel() -> impl IntoView {
                 "Exécute le scénario de compatibilité synthétique et affiche sa trace, sa sauvegarde et ses limites. Aucun module NWN n'est importé ni modifié."
             </p>
             <label>
-                "Bundle Aurora "
+                "Dossier Aurora dans l’espace de travail "
                 <input
                     type="text"
-                    placeholder="chemin du bundle .module-migration-v1"
+                    placeholder="aurora/mon-bundle.module-migration-v1"
                     prop:value=move || bundle.get()
                     on:input=move |event| set_bundle.set(event_target_value(&event))
                 />

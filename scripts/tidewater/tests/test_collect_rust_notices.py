@@ -528,7 +528,9 @@ class SupplementIntegrationTests(unittest.TestCase):
 
 
 class ForgeOriginalLicenseTests(unittest.TestCase):
-    def fixture(self, root: Path) -> tuple[dict, Path, Path, Path, Path, Path]:
+    def fixture(
+        self, root: Path, license_expression: str = "MIT OR Apache-2.0"
+    ) -> tuple[dict, Path, Path, Path, Path, Path]:
         project, output = root / "project", root / "output"
         crate = project / "crates" / "forge_example"
         crate.mkdir(parents=True)
@@ -536,7 +538,7 @@ class ForgeOriginalLicenseTests(unittest.TestCase):
         manifest = crate / "Cargo.toml"
         manifest.write_text('[package]\nname = "forge_example"\n', encoding="utf8")
         package = {"id": "path:forge_example", "name": "forge_example", "version": "1.0",
-                   "source": None, "license": "MIT OR Apache-2.0", "manifest_path": str(manifest)}
+                   "source": None, "license": license_expression, "manifest_path": str(manifest)}
         dependency = {"id": "registry:other", "name": "other", "version": "2.0",
                       "source": "registry:test", "license": "MIT", "manifest_path": str(manifest)}
         packages = {item["id"]: item for item in (package, dependency)}
@@ -548,12 +550,14 @@ class ForgeOriginalLicenseTests(unittest.TestCase):
         supplement_bytes = json.dumps({"packages_without_available_notice": list(packages)}).encode()
         (output / "SUPPLEMENT-NOTICES.json").write_bytes(supplement_bytes)
         files = {}
-        for name in ("LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md"):
+        license_files = ("LICENSE-MIT", "LICENSE.md") if license_expression == "MIT" else (
+            "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md")
+        for name in license_files:
             text = (name + " fixture\n").encode()
             (project / name).write_bytes(text)
             files[name] = {"sha256": hashlib.sha256(text).hexdigest(), "bytes": len(text)}
         receipt_bytes = json.dumps({"schema": "forge.gate7.owner-code-license.v1",
-                                    "owner_confirmation": "MIT OR Apache-2.0", "files": files}).encode()
+                                    "owner_confirmation": license_expression, "files": files}).encode()
         receipt = root / "receipt.json"
         receipt.write_bytes(receipt_bytes)
         spec = root / "spec.json"
@@ -577,6 +581,21 @@ class ForgeOriginalLicenseTests(unittest.TestCase):
             self.assertEqual(index["packages"][0]["scope"], "original Forge contributions only")
             self.assertEqual(len(list((output / "texts").iterdir())), 3)
             self.assertFalse(index["distribution_qualified"])
+
+    def test_owner_mit_choice_matches_only_pinned_mit_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            packages, output, project, receipt, spec, _ = self.fixture(Path(temporary), "MIT")
+            package = packages["path:forge_example"]
+            package["license"] = "MIT OR Apache-2.0"
+            with self.assertRaisesRegex(ValueError, "metadata or source differs"):
+                collector.include_forge_licenses(packages, output, project, receipt, spec)
+            package["license"] = "MIT"
+            collector.include_forge_licenses(packages, output, project, receipt, spec)
+            index = json.loads((output / "FORGE-ORIGINAL-NOTICES.json").read_text(encoding="utf8"))
+            entry, = index["packages"]
+            self.assertEqual(entry["declared_license"], "MIT")
+            self.assertEqual([notice["source"] for notice in entry["notices"]], ["LICENSE-MIT", "LICENSE.md"])
+            self.assertEqual(index["packages_without_available_notice"], ["registry:other"])
 
     def test_rejects_changed_licence_or_manifest_without_publishing_index(self) -> None:
         for target in ("licence", "manifest"):

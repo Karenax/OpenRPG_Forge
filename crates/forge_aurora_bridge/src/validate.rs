@@ -8,7 +8,8 @@ use crate::manifest::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct ValidatedBundle {
@@ -20,7 +21,7 @@ pub struct ValidatedBundle {
 #[allow(clippy::too_many_lines)]
 pub fn validate_bundle(bundle: &Path) -> Result<ValidatedBundle> {
     let manifest_path = bundle.join("manifest.json");
-    let manifest_bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
+    let manifest_bytes = read_bounded(bundle, "manifest.json", MAX_MANIFEST_BYTES)?;
     let manifest: ModuleManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|error| BridgeError::json(display_path(&manifest_path), error))?;
     if manifest.schema_version != MODULE_BUNDLE_SCHEMA_VERSION {
@@ -100,11 +101,8 @@ pub fn validate_bundle(bundle: &Path) -> Result<ValidatedBundle> {
                 area.area_schema_version.clone(),
             ));
         }
-        if !is_safe_relative_path(&area.path) {
-            return Err(BridgeError::UnsafePath(area.path.clone()));
-        }
         let path = bundle.join(&area.path);
-        let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+        let bytes = read_bounded(bundle, &area.path, MAX_MANIFEST_BYTES)?;
         if bytes.len() as u64 != area.size_bytes || sha256(&bytes) != area.sha256 {
             return Err(BridgeError::HashMismatch(format!(
                 "area manifest {}",
@@ -201,15 +199,7 @@ fn validate_files(root: &Path, files: &[FileRecord]) -> Result<()> {
 }
 
 fn validate_file_record(root: &Path, file: &FileRecord) -> Result<()> {
-    if !is_safe_relative_path(&file.path) {
-        return Err(BridgeError::UnsafePath(file.path.clone()));
-    }
-    let path = root.join(&file.path);
-    let metadata =
-        fs::symlink_metadata(&path).map_err(|error| BridgeError::io(display_path(&path), error))?;
-    if metadata.file_type().is_symlink() {
-        return Err(BridgeError::UnsafePath(file.path.clone()));
-    }
+    let (path, metadata) = bundle_entry(root, &file.path)?;
     if metadata.len() != file.size_bytes {
         return Err(BridgeError::HashMismatch(format!("size {}", file.path)));
     }
@@ -338,11 +328,7 @@ fn collect_area_files_recursive(
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| BridgeError::io(display_path(&path), error))?;
-        if metadata.file_type().is_symlink() {
-            return Err(BridgeError::UnsafePath(display_path(&path)));
-        }
+        let metadata = local_metadata(&path)?;
         let relative = path
             .strip_prefix(root)
             .map_err(|_| BridgeError::UnsafePath(display_path(&path)))?
@@ -361,15 +347,14 @@ fn collect_area_files_recursive(
 }
 
 fn validate_identity(bundle: &Path, manifest: &ModuleManifest) -> Result<()> {
-    let path = bundle.join(&manifest.identity_map.path);
-    let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+    let bytes = read_bounded(bundle, &manifest.identity_map.path, MAX_MANIFEST_BYTES)?;
     if sha256(&bytes) != manifest.identity_map.sha256
         || bytes.len() as u64 != manifest.identity_map.size_bytes
     {
         return Err(BridgeError::HashMismatch("identity-map.json".to_owned()));
     }
     let identity: IdentityDocument = serde_json::from_slice(&bytes)
-        .map_err(|error| BridgeError::json(display_path(&path), error))?;
+        .map_err(|error| BridgeError::json(manifest.identity_map.path.clone(), error))?;
     if identity.schema_version != "module-identity-map@1" {
         return Err(BridgeError::UnsupportedVersion(identity.schema_version));
     }
@@ -398,15 +383,14 @@ fn validate_identity(bundle: &Path, manifest: &ModuleManifest) -> Result<()> {
 }
 
 fn validate_references(bundle: &Path, manifest: &ModuleManifest) -> Result<()> {
-    let path = bundle.join(&manifest.references.path);
-    let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+    let bytes = read_bounded(bundle, &manifest.references.path, MAX_MANIFEST_BYTES)?;
     if sha256(&bytes) != manifest.references.sha256
         || bytes.len() as u64 != manifest.references.size_bytes
     {
         return Err(BridgeError::HashMismatch("references.json".to_owned()));
     }
     let references: ReferencesDocument = serde_json::from_slice(&bytes)
-        .map_err(|error| BridgeError::json(display_path(&path), error))?;
+        .map_err(|error| BridgeError::json(manifest.references.path.clone(), error))?;
     if references.schema_version != "module-references@1" {
         return Err(BridgeError::UnsupportedVersion(references.schema_version));
     }
@@ -435,8 +419,7 @@ fn validate_references(bundle: &Path, manifest: &ModuleManifest) -> Result<()> {
 }
 
 fn validate_diagnostics(bundle: &Path, manifest: &ModuleManifest) -> Result<()> {
-    let path = bundle.join("diagnostics.jsonl");
-    let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+    let bytes = read_bounded(bundle, "diagnostics.jsonl", MAX_MANIFEST_BYTES)?;
     for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
         if line.is_empty() {
             continue;
@@ -474,11 +457,7 @@ fn collect_files_recursive(root: &Path, directory: &Path, files: &mut Vec<String
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| BridgeError::io(display_path(&path), error))?;
-        if metadata.file_type().is_symlink() {
-            return Err(BridgeError::UnsafePath(display_path(&path)));
-        }
+        let metadata = local_metadata(&path)?;
         let relative = path
             .strip_prefix(root)
             .map_err(|_| BridgeError::UnsafePath(display_path(&path)))?
@@ -504,33 +483,85 @@ fn collect_files_recursive(root: &Path, directory: &Path, files: &mut Vec<String
     Ok(())
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+fn local_metadata(path: &Path) -> Result<fs::Metadata> {
     let metadata =
         fs::symlink_metadata(path).map_err(|error| BridgeError::io(display_path(path), error))?;
-    if metadata.file_type().is_symlink() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(BridgeError::UnsafePath(display_path(path)));
+        }
+    }
+    if !metadata.is_file() && !metadata.is_dir() {
         return Err(BridgeError::UnsafePath(display_path(path)));
     }
-    if metadata.len() > limit {
-        return Err(BridgeError::SizeLimit(display_path(path)));
+    Ok(metadata)
+}
+
+fn bundle_entry(root: &Path, relative: &str) -> Result<(PathBuf, fs::Metadata)> {
+    if !is_safe_relative_path(relative) {
+        return Err(BridgeError::UnsafePath(relative.to_owned()));
     }
-    fs::read(path).map_err(|error| BridgeError::io(display_path(path), error))
+    let mut path = root.to_path_buf();
+    let mut metadata = local_metadata(&path)?;
+    for component in relative.split('/') {
+        if !metadata.is_dir() {
+            return Err(BridgeError::UnsafePath(display_path(&path)));
+        }
+        path.push(component);
+        metadata = local_metadata(&path)?;
+    }
+    if !metadata.is_file() {
+        return Err(BridgeError::UnsafePath(display_path(&path)));
+    }
+    Ok((path, metadata))
+}
+
+pub(crate) fn read_bounded(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>> {
+    let (path, metadata) = bundle_entry(root, relative)?;
+    if metadata.len() > limit {
+        return Err(BridgeError::SizeLimit(display_path(&path)));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|error| BridgeError::io(display_path(&path), error))?;
+    if bytes.len() as u64 > limit {
+        return Err(BridgeError::SizeLimit(display_path(&path)));
+    }
+    Ok(bytes)
 }
 
 fn is_safe_relative_path(value: &str) -> bool {
-    if value.is_empty()
-        || value.starts_with('/')
-        || value.contains('\\')
-        || value.contains(':')
-        || value.contains('\0')
+    if value.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        || value.chars().any(char::is_control)
     {
         return false;
     }
-    let path = Path::new(value);
-    let components = path.components().collect::<Vec<_>>();
-    !components.is_empty()
-        && components
-            .iter()
-            .all(|component| matches!(component, Component::Normal(_)))
+    value.split('/').all(|part| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        });
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+            )
+            && !numbered_device
+    })
 }
 
 fn validate_sha256(value: &str, label: &str) -> Result<()> {

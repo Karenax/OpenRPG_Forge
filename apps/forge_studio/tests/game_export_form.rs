@@ -35,6 +35,8 @@ fn fixture() -> (WorkspaceHostState, ProjectId) {
         version: GAME_CONFIGURATION_VERSION,
         title: "Jeu".into(),
         summary: String::new(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: None,
         logo: None,
         background: None,

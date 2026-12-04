@@ -18,7 +18,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri"]
+desktop = ["dep:tauri", "dep:tauri-build"]
 scene-host-tests = ["dep:forge_engine"]
 web = [
     "dep:bevy",
@@ -71,7 +71,7 @@ wasm-bindgen-futures = { workspace = true, optional = true }
 web-sys = { workspace = true, features = ["console", "Storage", "Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "Url", "HtmlElement", "HtmlDialogElement", "DragEvent", "DataTransfer", "CustomEvent", "CustomEventInit", "Document", "Element", "EventTarget", "Location", "Navigator", "Node", "Performance", "Window", "Request", "RequestInit", "RequestRedirect", "RequestCache", "Response", "AbortController", "AbortSignal", "ReadableStream", "ReadableStreamDefaultReader", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData"], optional = true }
 
 [build-dependencies]
-tauri-build = "=2.6.3"
+tauri-build = { version = "=2.6.3", optional = true }
 
 [lints]
 workspace = true

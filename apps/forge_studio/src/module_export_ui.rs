@@ -66,16 +66,16 @@ pub(crate) fn ModuleExportControls(
                 || state.get().and_then(|s|s.module_creator_context).map(|context|context.module_hash)!=r.module_hash)
                 on:click=move |_| {
                     let Some(receipt) = last.get_untracked() else {return;};
-                    crate::authoring_native_game::exported_game_starting();
+                    if !crate::authoring_native_game::game_starting() {return;}
                     launched.set(false);
                     exporting.set(true);
                     status.set("Préparation du module exporté pour le jeu…".into());
                     wasm_bindgen_futures::spawn_local(async move {
                         let result = launch(&receipt).await;
-                        if result.is_err() {crate::authoring_native_game::exported_game_refused().await;}
+                        if let Err(ref error) = result {crate::authoring_native_game::game_refused(error).await;}
                         let _ = exporting.try_set(false);
                         let message = result.map_or_else(|error|error,|()| {
-                            crate::authoring_native_game::exported_game_opened();
+                            crate::authoring_native_game::game_opened();
                             let _ = launched.try_set(true);
                             "Le module est ouvert dans le jeu séparé. Fermer le jeu pour reprendre l’édition.".into()
                         });
@@ -102,9 +102,7 @@ async fn launch(receipt: &ModuleExportResult) -> Result<(), String> {
         )
         .map_err(|_| "Préparation du lancement impossible".to_owned())?;
     }
-    crate::web::invoke_tauri_raw("launch_exported_module", arguments.as_ref())
-        .await
-        .map(|_| ())
+    crate::authoring_native_game::invoke_game("launch_exported_module", arguments.as_ref()).await
 }
 
 async fn export(request: &ModuleExportRequest) -> Result<ModuleExportResult, String> {

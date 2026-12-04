@@ -197,39 +197,7 @@ fn update(world: &mut World) {
     let frame = world.resource::<FrameCount>().0;
     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
     let hash = super::placements::accepted_hash();
-    let retire_capture = world
-        .get_resource::<Capture>()
-        .is_some_and(|c| c.done || hash != Some(c.head));
-    if retire_capture {
-        retire(world);
-    }
-    if world.get_resource::<Capture>().is_some_and(|c| {
-        frame.saturating_sub(c.started) >= 90 && now - c.started_at >= CAPTURE_SECONDS_PER_ANGLE
-    }) && let Some(mut capture) = world.remove_resource::<Capture>()
-    {
-        if capture.opposite {
-            capture.done = true;
-            world.insert_resource(capture);
-            retire(world);
-        } else {
-            capture.opposite = true;
-            world.entity_mut(capture.camera).insert(camera_pose(
-                capture.center,
-                capture.radius,
-                true,
-            ));
-            world.despawn(capture.reader);
-            capture.reader = world
-                .spawn(Readback::texture(capture.target.clone()))
-                .observe(receive)
-                .id();
-            capture.started = frame;
-            capture.started_at = now;
-            capture.stable = 0;
-            capture.previous.clear();
-            world.insert_resource(capture);
-        }
-    }
+    advance_capture(world, hash, frame, now);
     let shelf_visible = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("forge-map-object-shelf"))
@@ -316,6 +284,42 @@ fn update(world: &mut World) {
         return;
     };
     start_capture(world, hash, &row, parts, frame);
+}
+
+fn advance_capture(world: &mut World, hash: Option<ContentHash>, frame: u32, now: f64) {
+    let retire_capture = world
+        .get_resource::<Capture>()
+        .is_some_and(|c| c.done || hash != Some(c.head));
+    if retire_capture {
+        retire(world);
+    }
+    if world.get_resource::<Capture>().is_some_and(|c| {
+        frame.saturating_sub(c.started) >= 90 && now - c.started_at >= CAPTURE_SECONDS_PER_ANGLE
+    }) && let Some(mut capture) = world.remove_resource::<Capture>()
+    {
+        if capture.opposite {
+            capture.done = true;
+            world.insert_resource(capture);
+            retire(world);
+        } else {
+            capture.opposite = true;
+            world.entity_mut(capture.camera).insert(camera_pose(
+                capture.center,
+                capture.radius,
+                true,
+            ));
+            world.despawn(capture.reader);
+            capture.reader = world
+                .spawn(Readback::texture(capture.target.clone()))
+                .observe(receive)
+                .id();
+            capture.started = frame;
+            capture.started_at = now;
+            capture.stable = 0;
+            capture.previous.clear();
+            world.insert_resource(capture);
+        }
+    }
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "Bevy observer parameters")]

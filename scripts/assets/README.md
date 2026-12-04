@@ -1,8 +1,8 @@
 # Ressources partagées du Vault
 
 Contrat opératoire obligatoire : [stockage et clôture des assets](../../docs/ASSET_STORAGE_POLICY.md).
-Il couvre E:/F:/G:, la publication, les copies de travail et leur retrait vérifié.
-Ne pas conserver un modèle livré sur E: par défaut ; justifier son usage encore
+Il indique les chemins du poste courant, la publication et le retrait vérifié des copies.
+Pour conserver une copie de travail d’un modèle livré, justifier son usage encore
 fonctionnel ou le retirer après comparaison et contrôle des références.
 Les caches de décodage des nouveaux plans de réouverture utilisent
 `verified_payload_store.py` : copie partagée pendant l'usage, retrait après
@@ -12,7 +12,7 @@ Il n'y a aucun quota arbitraire de fichiers ou de volume ajouté.
 
 Voir [ADR-0058](../../docs/ADR/ADR-0058-shared-vault-storage.md). Les lecteurs
 et le migrateur sont implémentés ; une bascule physique exige le reçu de
-déploiement compatible. F: garde les données, E: les outils et temporaires.
+déploiement compatible. Le Vault de référence est sur G: et les temporaires de conversion sur H:.
 
 ## Format et lecture
 
@@ -53,13 +53,16 @@ qui ne connaissent pas cet alias ne sont pas qualifiés ; l'alias ne modifie ni
 les sources achetées ni les droits. Le contrôle de compatibilité précède tout
 retrait et ne remplace pas la qualification Studio/runtime.
 
+Les recettes datées plus bas utilisent les chemins des campagnes d’origine.
+Les manifestes de transaction conservent leurs racines et leurs empreintes.
+
 ## Publication des nouveaux lots
 
 Préparer et vérifier avec l'importeur canonique, puis appliquer avec le pilote
 du projet, qui conserve tous ses contrôles :
 
 ```text
-python scripts/assets/publish_assets.py --vault F:/OpenRPG_AssetVault --stage STAGE
+python scripts/assets/publish_assets.py --vault H:/OpenRPG/OpenRPG_AssetVault --stage STAGE
 ```
 
 Il applique d'abord les métadonnées canoniques. La compaction prend ensuite
@@ -72,6 +75,15 @@ historique consolidé ou qui retire ses métadonnées du modèle conservé. L'é
 doit être préparée de nouveau avec ses références préservées. L'importeur
 canonique installé effectue également ce contrôle sous son verrou, y compris
 lors d'un appel direct de `asset_import.py apply`.
+Les lecteurs de catalogue traitent le même `metadata/asset-import.lock` comme
+une publication en cours : ils refusent une lecture étrangère et revalident les
+deux registres avant de retourner un état. Le verrou n'est donc pas seulement
+une exclusion d'écrivains ; il ferme aussi la fenêtre du swap source/modèle
+lorsque le pilote conserve ce verrou pendant les deux changements de pointeur.
+Le pilote Walkway historique `single_card_lod_transaction.py` le libère encore
+entre `switch_pointer` et `build_stage/commit` : cette séquence multi-étapes
+reste refusée comme transaction atomique tant qu'elle n'a pas reçu un marqueur
+de publication durable compris par tous les lecteurs.
 Lors de la préparation, les entrées déjà consolidées sont ignorées et leurs
 identifiants sont consignés dans `superseded_asset_ids` du plan. Pour une fiche
 conservée et réimportée avec le même SHA, ses références historiques sont
@@ -107,10 +119,10 @@ retire la fiche source. `promote_source_duplicates.py` applique cette transition
 sous le verrou de l'importeur avec un journal récupérable :
 
 ```text
-python -B scripts/assets/promote_source_duplicates.py --vault F:/OpenRPG_AssetVault `
+python -B scripts/assets/promote_source_duplicates.py --vault H:/OpenRPG/OpenRPG_AssetVault `
   --pack hivemind.medieval-kingdom run --ids IDS.json `
-  --stage F:/OpenRPG_AssetVault/metadata/asset-import-staging/LOT `
-  --journal F:/OpenRPG_AssetVault/metadata/asset-promotions/LOT.json
+  --stage H:/OpenRPG/OpenRPG_AssetVault/metadata/asset-import-staging/LOT `
+  --journal H:/OpenRPG/OpenRPG_AssetVault/metadata/asset-promotions/LOT.json
 ```
 
 `plan` valide sans écrire ; `run` publie via `publish_assets.py` ; `finalize`
@@ -120,13 +132,13 @@ exigence de confinement de l'importeur, et ne contient que `plan.json`,
 précédent et réduit : `recover` ne restaure l'ancien pointeur que si la révision
 modèle n'a pas été appliquée, sinon il finalise. Aucun modèle, aperçu, paquet,
 licence ou source achetée n'est modifié. Le stage est retiré après contrôle ;
-le journal, sa transaction et la nouvelle révision source restent sur F:.
+le journal, sa transaction et la nouvelle révision source restent dans le Vault.
 Tests : `test_promote_source_duplicates.py`.
 
 ## Migration et reprise
 
 Le plan réutilise l'inventaire SQLite central et fige chemins, tailles et
-dates, sans reparcourir tout F:. Sources conservées et licences sont exclues.
+dates, sans reparcourir tout le Vault. Sources conservées et licences sont exclues.
 Un seul écrivain est admis ; les jonctions sont refusées. Sous Windows,
 les fichiers déjà ouverts en écriture sont exclus et les sources préparées
 sont protégées pendant la transaction.
@@ -134,7 +146,7 @@ sont protégées pendant la transaction.
 Les packs sont publiés et relus intégralement par Python et Rust avant
 retrait des originaux. `ReplaceFileW` conserve une sauvegarde transactionnelle
 jusqu'à son contrôle SHA-256. Le journal de gestion est un JSONL central ;
-les reçus F: ne persistent que pour les transactions inachevées.
+les reçus de migration ne persistent que pour les transactions inachevées.
 
 ```text
 python scripts/assets/vault_storage.py apply --plan PLAN.json --verify-cli READER.exe --readers-receipt RECEIPT.json --report REPORT.json
@@ -178,7 +190,7 @@ Journaux de gestion : `Preuves-et-analyses/rapports/mutualisation-vault-20261027
 
 ## Sources Unity partagées
 
-Le registre `F:/OpenRPG_AssetVault/metadata/unity-shared-overlay-registry.v1.json`
+Le registre `H:/OpenRPG/OpenRPG_AssetVault/metadata/unity-shared-overlay-registry.v1.json`
 référence les manifests épinglés des arbres Unity partagés. Les outils compatibles
 utilisent `UnitySourceResolver` pour lire les chemins logiques et vérifier les SHA.
 Pour un outil externe ou un projet Unity exigeant des fichiers ordinaires,
@@ -193,7 +205,8 @@ Les lots candidats enregistrés utilisent le même registre d'overlays. Le lecte
 Python `CandidateSharedReader.from_package(vault, package)` résout un chemin
 logique depuis le manifeste épinglé et vérifie le SHA avant lecture. Il peut
 également vérifier un catalogue `files`, un catalogue Viking et une portion
-bornée de ressource binaire. Exemple de contrôle d'un catalogue enregistré :
+bornée de ressource binaire. Le registre d'overlays utilisé par ce contrôle
+doit pointer vers des dossiers présents dans le Vault.
 
 Pour le catalogue séparé d'aperçus LOD Viking, `viking_lod_preview_reader.open_preview`
 lit une entrée en vérifiant l'empreinte du catalogue et de l'image via l'overlay
@@ -205,7 +218,7 @@ en utilisant l'overlay du dossier `previews`.
 
 ```powershell
 python -X utf8 -B scripts/assets/candidate_shared_reader.py `
-  --vault F:/OpenRPG_AssetVault `
+  --vault H:/OpenRPG/OpenRPG_AssetVault `
   --package candidates/hivemind/rural-town-hdrp-lantern-assembly-v1
 ```
 
@@ -224,71 +237,21 @@ chemin dans un lot n'utilise pas automatiquement l'overlay. L'enregistrement
 d'un manifeste ne prouve pas la migration de ces consommateurs et n'autorise
 pas, à lui seul, le retrait de leurs fichiers physiques.
 
-## Extraction Unity historique sur F:
+## Reprise des extractions Unity historiques
 
-Plusieurs lots concernent des préfabs, des textures, des FBX et leurs `.meta` dans l'ancien arbre
-`F:/OpenRPG_ImportWork/hivemind-run` ; leurs copies conservées dans cet arbre
-restent nécessaires et ne doivent pas être purgées. Les anciens chemins directs
-doivent être restaurés avant de reprendre un outil ou un projet Unity qui les
-utilise. La restauration vérifie les empreintes et refuse tout écrasement :
+L’arbre Unity de reprise se trouve sous
+`H:/OpenRPG/OpenRPG_ImportWork/hivemind-run`. Les anciens manifestes de
+partage, de restauration depuis les archives et de protection des copies
+n’ont pas été retrouvés lors de la reprise du 4 décembre. Leurs pointeurs
+inactifs ont été retirés. Les archives Unity conservées restent disponibles
+indépendamment des anciens manifestes.
 
-Pour restaurer tous les lots enregistrés en une commande :
+Les overlays disponibles sont inscrits dans
+`metadata/unity-shared-overlay-registry.v1.json`. La commande
+`unity_shared_overlay.py materialize` reconstruit un dossier de travail à
+partir d’un manifeste vérifié. Chaque fichier est relu et contrôlé par
+empreinte, y compris les fichiers `.meta` qui figurent dans le manifeste.
 
-```powershell
-python -X utf8 -B scripts/assets/unity_work_shared_registry.py restore-all `
-  --vault F:/OpenRPG_AssetVault --work-root F:/OpenRPG_ImportWork/hivemind-run
-```
-
-Le registre `metadata/unity-work-shared-paths-registry.v1.json` épingle chaque
-manifeste. Avant tout retrait dans cet arbre, les outils de nettoyage doivent
-appeler `unity_work_shared_registry.assert_not_retained` pour protéger les
-copies encore nécessaires aux restaurations. Les anciens outils et Unity ne
-consultent pas automatiquement ce registre : exécuter la restauration avant
-une reprise directe. Les lignes suivantes permettent une restauration par lot.
-
-Lorsque deux fichiers sources sont identiques mais que leurs `.meta` diffèrent,
-les deux `.meta` restent sur place : leurs empreintes sont enregistrées dans
-`protected_metadata`. La restauration contrôle la métadonnée du chemin d'origine
-avant d'écrire le fichier ; les outils qui retirent des données doivent aussi
-protéger ces métadonnées à l'aide de `assert_not_retained`.
-
-Pour certaines variantes non identiques, le fichier de travail retiré est
-reconstruit depuis l'archive Unity achetée, épinglée dans
-`metadata/unity-work-archive-paths-registry.v1.json`. La commande `restore-all`
-ci-dessus restaure aussi ces fichiers, en vérifiant leurs empreintes et leurs
-`.meta` conservés. Elle utilise `E:/OpenRPG_Forge/.build/asset-conversion` pour
-l'extraction temporaire ; `--archive-scratch` permet de choisir un autre dossier
-de travail existant. Les archives référencées sont fonctionnelles et ne sont pas
-des caches à supprimer. Les scripts de nettoyage doivent protéger à la fois ces
-archives et les chemins et `.meta` référencés par ce registre.
-Les variantes conservées sont également épinglées dans
-`metadata/unity-work-retained-paths-registry.v1.json` ;
-`unity_work_shared_registry.assert_not_retained` protège leurs chemins et leurs
-`.meta` ainsi que les données nécessaires aux restaurations.
-Pour restaurer uniquement les fichiers archivés d'un pack, sans reconstruire
-tous les autres packs, utiliser par exemple :
-
-```powershell
-python -X utf8 -B scripts/assets/unity_work_archive_registry.py restore-all `
-  --vault F:/OpenRPG_AssetVault --work-root F:/OpenRPG_ImportWork/hivemind-run `
-  --scratch E:/OpenRPG_Forge/.build/asset-conversion --family cyberpunk-city
-```
-
-```powershell
-python -X utf8 -B scripts/assets/unity_work_shared_paths.py restore-all `
-  --work-root F:/OpenRPG_ImportWork/hivemind-run `
-  --manifest F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-5f04682908d56b3aa42980cf058d37753d85a8dbedb2b7d73f847365be8d61dc.json `
-  --manifest-sha256 5f04682908d56b3aa42980cf058d37753d85a8dbedb2b7d73f847365be8d61dc
-```
-
-Ce pilote n'est pas branché automatiquement aux anciens outils. Il ne justifie
-pas le retrait d'autres fichiers ou la suppression d'un arbre Unity complet.
-Pour restaurer aussi les dix textures, employer la même commande avec
-`--manifest F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-5d4b75ef0526f728d710c0efe8f97cbb91a9f6468c2ba86cbc2d430fcc5dbc89.json`
-et `--manifest-sha256 5d4b75ef0526f728d710c0efe8f97cbb91a9f6468c2ba86cbc2d430fcc5dbc89`.
-Pour restaurer les 50 textures du troisième lot, utiliser le manifeste
-`F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-dbd1771c0282881c48a5c8f86e3bd890e52d2c821c201d3d6c9322b16382a312.json`
-avec `--manifest-sha256 dbd1771c0282881c48a5c8f86e3bd890e52d2c821c201d3d6c9322b16382a312`.
-Pour les 50 textures du quatrième lot, employer le manifeste
-`F:/OpenRPG_AssetVault/metadata/asset-source-support-transactions/unity-work-shared-13ba56470b0db9e83b969debec6d4103e267d9808f749b8ae615d61aa0c5e2a3.json`
-avec `--manifest-sha256 13ba56470b0db9e83b969debec6d4103e267d9808f749b8ae615d61aa0c5e2a3`.
+Les outils de retrait de sources Unity vérifient encore les protections
+historiques avant toute suppression. À défaut de manifestes de protection,
+les dossiers concernés restent en place.

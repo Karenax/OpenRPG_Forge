@@ -387,18 +387,19 @@ pub(super) fn coverage(world: &World) -> Result<(), String> {
         };
         // A family's presence is common to the whole archetype. Only the
         // ownership checks and the refraction exception depend on the entity.
-        for entity in archetype.entities().iter().map(|record| record.id()) {
+        for record in archetype.entities() {
+            let entity = record.id();
             if forge_engine::source_refraction_capture::owns_mirror(world, entity) {
                 continue;
             }
-            let owned = match owner {
+            let has_owner = match owner {
                 Some(Host(owns)) => owns(world, entity),
                 Some(SourceGraph) => source_draws
                     .as_ref()
                     .is_some_and(|draws| draws.contains(&entity)),
                 _ => false,
             };
-            if !owned {
+            if !has_owner {
                 return Err(
                     "A module mesh uses an unsupported or ambiguous graphics material".into(),
                 );

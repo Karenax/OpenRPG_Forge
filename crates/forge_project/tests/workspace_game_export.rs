@@ -161,6 +161,8 @@ fn saved_game_plan_pins_exact_selected_modules_and_refuses_stale_or_partial_sour
         version: GAME_CONFIGURATION_VERSION,
         title: "Jeu indépendant".into(),
         summary: "Aventure".into(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: None,
         logo: None,
         background: None,

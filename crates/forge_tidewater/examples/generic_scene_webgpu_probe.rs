@@ -11,5 +11,3 @@ pub async fn run_generic_probe() -> Result<String, wasm_bindgen::JsValue> {
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
     serde_json::to_string(&result).map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {}

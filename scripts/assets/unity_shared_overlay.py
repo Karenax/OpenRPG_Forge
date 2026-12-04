@@ -200,13 +200,15 @@ def configured_resolver(vault, package_source):
     matches=[]; ancestors=[]
     for item in doc['overlays']:
         root=UnitySourceResolver._relative(item['source_root'])
-        absolute=storage.confined(vault,vault/root)
+        absolute=vault/root
         if absolute.is_relative_to(package_source):matches.append((absolute,item))
         elif package_source.is_relative_to(absolute):ancestors.append((absolute,item))
     if not matches:matches=ancestors
     if not matches:return None
     if len(matches)!=1:raise ValueError('ambiguous Unity overlays for package')
-    root,item=matches[0];relative=UnitySourceResolver._relative(item['manifest'])
+    root,item=matches[0];root=storage.confined(vault,root)
+    if not root.is_dir():raise FileNotFoundError(f'Unity overlay root unavailable: {root}')
+    relative=UnitySourceResolver._relative(item['manifest'])
     resolver=UnitySourceResolver(vault,storage.confined(vault,vault/relative),item['sha256'])
     if resolver.source_root!=root or registry.read_bytes()!=raw:raise ValueError('Unity overlay registry changed')
     if package_source != root and package_source.is_relative_to(root):

@@ -9,8 +9,8 @@ from pathlib import Path
 
 import vault_storage
 
-ROOT = Path(r'F:\OpenRPG_AssetVault')
-OUTPUT = Path(r'E:\OpenRPG_Forge\.build\asset-conversion\active-exact-model-groups-20261111.json')
+ROOT = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+OUTPUT = (Path(__file__).resolve().parents[2] / '.build/asset-conversion/active-exact-model-groups-20261111.json')
 
 
 def main():

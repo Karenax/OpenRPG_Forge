@@ -283,7 +283,10 @@ pub(crate) fn export_installed(root: &Path, revision: &str, output: &Path) -> Re
 /// Recheck a previously transferred package without extracting a second copy.
 pub(crate) fn verify_payload(path: &Path, revision: &str) -> Result<Descriptor> {
     manifest::safe_chain(path)?;
-    if !fs::metadata(path).map_err(|error| error.to_string())?.is_file() {
+    if !fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
         return Err("Recovered package must be a regular file".into());
     }
     let mut input = File::open(path).map_err(|error| error.to_string())?;

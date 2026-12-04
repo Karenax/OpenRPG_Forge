@@ -450,7 +450,7 @@ pub(super) fn SecondaryWorkspace() -> impl IntoView {
     });
     view! {
         <main class="authoring-shell atelier-secondary">
-            <style>{include_str!("authoring_gold.css")}</style>
+            <a class="studio-skip-link" href="#studio-secondary-tools">"Aller aux outils de l’atelier"</a>
             <header class="topbar"><h1>"OpenRPG Forge"</h1><span>"Atelier secondaire"</span>
                 <crate::asset_library_ui::LibraryLauncher/>
                 <crate::asset_import_ui::AssetImportLauncher/>
@@ -470,7 +470,7 @@ pub(super) fn SecondaryWorkspace() -> impl IntoView {
                             on:click=move |_|submit.run(Intent::Select {key:key.clone()})>{item.label}</button></li>}
                     }).collect_view()}}</ul>
                 </aside>
-                <section class="atelier-secondary-tools"><span class="atelier-eyebrow">"ESPACES DE TRAVAIL"</span><h2>"Un monde, deux écrans."</h2>
+                <section class="atelier-secondary-tools" id="studio-secondary-tools" tabindex="-1" aria-label="Outils de l’atelier"><span class="atelier-eyebrow">"ESPACES DE TRAVAIL"</span><h2>"Un monde, deux écrans."</h2>
                     <p>"Choisissez un sujet ici : ses réglages s’ouvrent dans le panneau latéral de la carte. Le bouton Carte seule peut masquer ou réafficher ces panneaux."</p>
                     <div class="atelier-topic-grid">{AuthoringTab::ALL.into_iter().map(move |tab|view! {
                         <button aria-pressed=move ||(reply.get().snapshot.topic==tab as u8).to_string() on:click=move |_|submit.run(Intent::Topic {index:tab as u8})><span>{tab.label()}</span><small>"Ouvrir le panneau"</small></button>

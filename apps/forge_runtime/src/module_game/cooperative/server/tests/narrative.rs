@@ -13,6 +13,10 @@ enum Provider {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Checks the ordered combat, quest and pickup results of the same provider failure."
+)]
 fn provider_failures_preserve_authoritative_combat_quest_and_pickup() {
     let enemy = EntityId::deterministic("coop-worlds/narrative-combat");
     let (fixture, route, loaded, _) = linked_fixture_for(LinkedScenario::CampEnemy(enemy));
@@ -223,7 +227,7 @@ fn approach_sentinel(server: &mut Server, guest: &mut Link, area: AreaId) -> u64
         if now >= next_motion {
             sequence += 1;
             guest
-                .queue_motion(MotionDatagram::Input(MotionInput {
+                .queue_motion(&MotionDatagram::Input(MotionInput {
                     sequence,
                     axis: [0.0, 1.0],
                     heading: 0.0,

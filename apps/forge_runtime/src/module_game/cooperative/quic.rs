@@ -11,27 +11,39 @@ use quinn::{
     },
 };
 use std::{
+    collections::HashMap,
     fmt::Write,
     io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Weak},
     thread,
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     runtime::{Builder, Runtime},
-    sync::{Semaphore, mpsc, oneshot, watch},
-    time::timeout,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 const SERVER_NAME: &str = "forge-session.invalid";
 const HANDSHAKE: Duration = Duration::from_secs(3);
-const MAX_CONNECTIONS: usize = 8;
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PENDING_ADMISSIONS: usize = 8;
+const MAX_PENDING_PER_IP: usize = 4;
 const QUEUE: usize = 8;
-const WINDOW: u32 = (QUEUE * LIMIT) as u32;
-// Quinn includes the allocation for each queued frame in this byte budget.
-const MOTION_SEND_BUFFER: usize = 256;
+const WINDOW: u32 = {
+    let bytes = QUEUE * LIMIT;
+    assert!(bytes <= u32::MAX as usize);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "The window is checked above at compile time."
+    )]
+    let bytes = bytes as u32;
+    bytes
+};
+// Leave room for Quinn's per-datagram bookkeeping in addition to the wire payload.
+const MOTION_SEND_BUFFER: usize = MotionState::MAX_WIRE_LEN + 64;
 
 fn runtime() -> io::Result<Runtime> {
     Builder::new_current_thread().enable_all().build()
@@ -80,7 +92,7 @@ impl Listener {
             Endpoint::server(config, address)?
         };
         let address = endpoint.local_addr()?;
-        let (ready, incoming) = mpsc::channel(MAX_CONNECTIONS);
+        let (ready, incoming) = mpsc::channel(MAX_PENDING_ADMISSIONS);
         let (shutdown, stopped) = oneshot::channel();
         thread::Builder::new()
             .name("forge-quic-server".into())
@@ -100,19 +112,23 @@ impl Listener {
     }
 
     pub(super) fn accept(&mut self) -> io::Result<Option<Link>> {
-        match self.incoming.try_recv() {
-            Ok(link) => Ok(Some(link)),
-            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                Err(io::Error::other("Cooperative QUIC listener stopped"))
+        loop {
+            match self.incoming.try_recv() {
+                Ok(link) if link.connection.close_reason().is_none() => return Ok(Some(link)),
+                Ok(_) => {}
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(None),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("Cooperative QUIC listener stopped"));
+                }
             }
         }
     }
 }
 
 async fn serve(endpoint: Endpoint, ready: mpsc::Sender<Link>, stopped: oneshot::Receiver<()>) {
-    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let permits = Arc::new(Semaphore::new(MAX_PENDING_ADMISSIONS));
     let accept = async {
+        let mut sources = HashMap::<IpAddr, Weak<Semaphore>>::new();
         while let Some(incoming) = endpoint.accept().await {
             if !incoming.remote_address_validated() {
                 let _ = incoming.retry();
@@ -122,16 +138,36 @@ async fn serve(endpoint: Endpoint, ready: mpsc::Sender<Link>, stopped: oneshot::
                 incoming.refuse();
                 continue;
             };
+            sources.retain(|_, source| source.strong_count() != 0);
+            let address = incoming.remote_address().ip().to_canonical();
+            let source = sources
+                .get(&address)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let source = Arc::new(Semaphore::new(MAX_PENDING_PER_IP));
+                    sources.insert(address, Arc::downgrade(&source));
+                    source
+                });
+            let Ok(source_permit) = source.try_acquire_owned() else {
+                incoming.refuse();
+                continue;
+            };
             let ready = ready.clone();
             tokio::spawn(async move {
-                let _permit = permit;
                 let handshake = async {
                     let connection = incoming.await.ok()?;
                     let streams = connection.accept_bi().await.ok()?;
                     Some((connection, streams))
                 };
                 if let Ok(Some((connection, streams))) = timeout(HANDSHAKE, handshake).await {
-                    bridge(connection, streams, ready, IncomingMotion::Input).await;
+                    bridge(
+                        connection,
+                        streams,
+                        ready,
+                        IncomingMotion::Input,
+                        Some((permit, source_permit)),
+                    )
+                    .await;
                 }
             });
         }
@@ -280,7 +316,7 @@ async fn dial(address: SocketAddr, config: quinn::ClientConfig, ready: mpsc::Sen
         () = ready.closed() => return,
     };
     if let Ok(Some((connection, streams))) = result {
-        bridge(connection, streams, ready, IncomingMotion::State).await;
+        bridge(connection, streams, ready, IncomingMotion::State, None).await;
     }
     let _ = timeout(Duration::from_millis(300), endpoint.wait_idle()).await;
 }
@@ -291,9 +327,16 @@ pub(super) struct Link {
     motion: watch::Receiver<Option<MotionDatagram>>,
     connection: Connection,
     split_motion: bool,
+    admission: Option<oneshot::Sender<()>>,
 }
 
 impl Link {
+    pub(super) fn complete_admission(&mut self) -> bool {
+        self.admission
+            .take()
+            .is_some_and(|sender| sender.send(()).is_ok())
+    }
+
     pub(super) fn supports_motion_datagrams(&self) -> bool {
         self.split_motion
     }
@@ -302,7 +345,7 @@ impl Link {
         &self.connection
     }
 
-    pub(super) fn queue_motion(&self, packet: MotionDatagram) -> io::Result<()> {
+    pub(super) fn queue_motion(&self, packet: &MotionDatagram) -> io::Result<()> {
         if !self.split_motion {
             return Err(io::ErrorKind::Unsupported.into());
         }
@@ -330,11 +373,12 @@ impl Link {
         for _ in 0..QUEUE {
             match self.incoming.try_recv() {
                 Ok(frame) => frames.push(frame),
-                Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) if frames.is_empty() => {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+                    break;
+                }
             }
         }
         Ok(frames)
@@ -346,6 +390,7 @@ async fn bridge(
     (send, recv): (SendStream, RecvStream),
     ready: mpsc::Sender<Link>,
     direction: IncomingMotion,
+    pending: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
 ) {
     let (outgoing, to_wire) = mpsc::channel(QUEUE);
     let (from_wire, incoming) = mpsc::channel(QUEUE);
@@ -353,6 +398,8 @@ async fn bridge(
     let split = connection
         .max_datagram_size()
         .is_some_and(|size| motion_datagrams_enabled() && size >= MotionState::MAX_WIRE_LEN);
+    let (admission, admitted) = oneshot::channel();
+    let admission = pending.is_some().then_some(admission);
     if ready
         .try_send(Link {
             outgoing,
@@ -360,19 +407,48 @@ async fn bridge(
             motion,
             connection: connection.clone(),
             split_motion: split,
+            admission,
         })
         .is_ok()
     {
         // Only the listener keeps a producer alive after admission. Dropping this
         // clone also lets a failed client attempt be observed by the game.
         drop(ready);
+        let admission_deadline = async {
+            if let Some(permits) = pending {
+                wait_for_admission(admitted, permits, ADMISSION_TIMEOUT).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
+            () = admission_deadline => {}
             () = read_frames(recv, from_wire) => {}
             () = write_frames(send, to_wire) => {}
             () = read_motion(&connection, direction, motion_from_wire), if split => {}
         }
     }
     connection.close(0u32.into(), b"Stream ended");
+}
+
+async fn wait_for_admission(
+    admitted: oneshot::Receiver<()>,
+    permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+    budget: Duration,
+) {
+    let deadline = Instant::now() + budget;
+    match timeout_at(deadline, admitted).await {
+        Ok(Ok(())) => {
+            drop(permits);
+            // Admitted connections have their own game-level lifetime.
+            std::future::pending::<()>().await;
+        }
+        Ok(Err(_)) => {
+            // Let the writer flush the refusal within the original deadline.
+            sleep_until(deadline).await;
+        }
+        Err(_) => {}
+    }
 }
 
 enum IncomingMotion {
@@ -442,6 +518,27 @@ mod tests {
             assert!(Instant::now() < deadline, "Timed out waiting for QUIC");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn pending_admission_releases_both_slots_at_deadline() {
+        let total = Arc::new(Semaphore::new(1));
+        let source = Arc::new(Semaphore::new(1));
+        runtime().unwrap().block_on(async {
+            let (_answer, admitted) = oneshot::channel();
+            let permits = (
+                Arc::clone(&total).try_acquire_owned().unwrap(),
+                Arc::clone(&source).try_acquire_owned().unwrap(),
+            );
+            timeout(
+                Duration::from_secs(1),
+                wait_for_admission(admitted, permits, Duration::from_millis(5)),
+            )
+            .await
+            .expect("admission deadline");
+            assert_eq!(total.available_permits(), 1);
+            assert_eq!(source.available_permits(), 1);
+        });
     }
 
     #[test]
@@ -517,16 +614,18 @@ mod tests {
             }),
             [b"test".to_vec()]
         );
+        assert!(peer.complete_admission());
+        assert!(!peer.complete_admission());
     }
 
     #[test]
-    fn connection_capacity_preserves_active_streams_and_recovers_a_slot() {
+    fn source_admission_limit_preserves_active_streams_and_recovers_a_slot() {
         let (mut listener, certificate) =
             Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let endpoint = Client::new(&certificate).unwrap();
         let address = listener.local_addr();
-        let mut active = Vec::with_capacity(MAX_CONNECTIONS);
-        for _ in 0..MAX_CONNECTIONS {
+        let mut active = Vec::with_capacity(1 + MAX_PENDING_PER_IP);
+        for index in 0..=MAX_PENDING_PER_IP {
             let mut attempt = endpoint.connect(address).unwrap();
             let mut client = until(|| attempt.try_recv().ok());
             client.queue(b"open".to_vec()).unwrap();
@@ -538,6 +637,9 @@ mod tests {
                 }),
                 [b"open".to_vec()]
             );
+            if index == 0 {
+                assert!(peer.complete_admission());
+            }
             active.push((client, peer));
         }
 
@@ -546,7 +648,7 @@ mod tests {
             peer.queue(vec![u8::try_from(index).unwrap()]).unwrap();
         }
         until(|| match excess.try_recv() {
-            Ok(_) => panic!("the listener admitted more than {MAX_CONNECTIONS} links"),
+            Ok(_) => panic!("the listener exceeded its pending admission limit for one source"),
             Err(mpsc::error::TryRecvError::Disconnected) => Some(()),
             Err(mpsc::error::TryRecvError::Empty) => None,
         });
@@ -612,7 +714,7 @@ mod tests {
             sprint: false,
             motion_started_us: 123,
         };
-        client.queue_motion(MotionDatagram::Input(input)).unwrap();
+        client.queue_motion(&MotionDatagram::Input(input)).unwrap();
         assert!(matches!(
             until(|| peer.receive_motion()),
             MotionDatagram::Input(found) if found == input
@@ -625,11 +727,11 @@ mod tests {
                 heading: 1.0,
                 applied: input.sequence,
                 motion_started_us: input.motion_started_us,
-            }; 2]
+            }; forge_gameplay::MAX_COOPERATIVE_PLAYERS]
                 .into_iter(),
         )
         .unwrap();
-        peer.queue_motion(MotionDatagram::State(state)).unwrap();
+        peer.queue_motion(&MotionDatagram::State(state)).unwrap();
         peer.queue(b"confirmed".to_vec()).unwrap();
         assert!(matches!(
             until(|| client.receive_motion()),

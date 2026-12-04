@@ -40,29 +40,6 @@ pub fn begin_request() {
     show("Capture demandée · en attente du navigateur");
 }
 
-/// Gives the Winit canvas the DOM keyboard target before requesting pointer lock.
-///
-/// The Studio intentionally keeps `prevent_default_event_handling` disabled so
-/// ordinary authoring controls retain their browser behavior. Winit consequently
-/// does not focus the canvas on its pointer handler. Do this synchronously in the
-/// user gesture instead: pointer lock remains the required authority checked by
-/// `PlayerInputFocus`.
-pub fn focus_then_request_pointer_lock(canvas: &web_sys::Element) {
-    focus_then_request(
-        || {
-            if let Some(element) = canvas.dyn_ref::<web_sys::HtmlElement>() {
-                let _ = element.focus();
-            }
-        },
-        || canvas.request_pointer_lock(),
-    );
-}
-
-fn focus_then_request(mut focus: impl FnMut(), mut request_pointer_lock: impl FnMut()) {
-    focus();
-    request_pointer_lock();
-}
-
 pub fn observe(active: bool, focused: bool) {
     if active {
         FAILED.with(|failed| *failed.borrow_mut() = false);
@@ -113,21 +90,5 @@ pub fn InputCaptureStatus() -> impl IntoView {
     view! {
         <span id="studio-input-capture-status" role="status">{move || status.get()}</span>
         <span id="studio-keyboard-event-status">" · Clavier canvas : "{move || key_status.get()}" (réception DOM seulement)"</span>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::focus_then_request;
-    use std::cell::RefCell;
-
-    #[test]
-    fn focus_is_requested_before_pointer_lock() {
-        let observed = RefCell::new(Vec::new());
-        focus_then_request(
-            || observed.borrow_mut().push("focus"),
-            || observed.borrow_mut().push("pointer-lock"),
-        );
-        assert_eq!(*observed.borrow(), ["focus", "pointer-lock"]);
     }
 }

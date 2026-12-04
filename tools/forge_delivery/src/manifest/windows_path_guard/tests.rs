@@ -104,6 +104,19 @@ fn executable_paths_switch_at_windows_max_path_without_resolving_components() {
 }
 
 #[test]
+fn webview_launcher_requires_a_short_path_when_no_verified_alias_exists() {
+    let short = format!(r"C:/Jeu/{}/lanceur.exe", "é".repeat(240));
+    assert_eq!(
+        webview_executable_path(Path::new(&short)).unwrap().as_ref(),
+        Path::new(&short)
+    );
+
+    let long = format!(r"C:/Jeu/{}/lanceur.exe", "é".repeat(241));
+    let error = webview_executable_path(Path::new(&long)).unwrap_err();
+    assert!(error.contains("dossier d’installation plus court"));
+}
+
+#[test]
 fn alias_spellings_are_refused_before_any_native_open() {
     for spelling in [
         r"C:relative",

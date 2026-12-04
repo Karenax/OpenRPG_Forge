@@ -13,9 +13,7 @@ use bevy::{
     prelude::*,
     render::{renderer::RenderDevice, settings::WgpuFeatures},
 };
-use forge_assets::{
-    source_graph_bundle::SourceGraphImportedStorageFormat, source_graph_glb::SourceGraphGlb,
-};
+use forge_assets::source_graph_glb::SourceGraphGlb;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Optional explicit policy on the hidden host root. An absent component keeps
@@ -198,7 +196,7 @@ pub fn register_with_sampling(
         if contract.textures.iter().any(|t| {
             t.imported_storage
                 .as_ref()
-                .is_some_and(|s| s.format != SourceGraphImportedStorageFormat::Rgba8Unorm)
+                .is_some_and(|s| s.format.is_block_compressed())
         }) && !device
             .features()
             .contains(WgpuFeatures::TEXTURE_COMPRESSION_BC)

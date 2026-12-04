@@ -1833,6 +1833,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Camera contact, recovery and toggling share the same controller and entity."
+    )]
     fn camera_sphere_cast_closes_immediately_then_recovers_and_toggle_keeps_entity() {
         let profile = test_profile();
         let camera = profile.camera;

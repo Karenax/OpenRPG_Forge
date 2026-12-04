@@ -295,6 +295,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The regression compares repeated instances within the same graph and placement paths."
+    )]
     fn repeated_prototype_identity_selects_each_instance_by_path() {
         let parents = BTreeMap::from([(0, None), (1, Some(0)), (2, Some(0))]);
         let mut state =

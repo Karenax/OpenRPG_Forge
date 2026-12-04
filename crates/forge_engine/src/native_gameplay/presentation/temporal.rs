@@ -38,7 +38,7 @@ pub(super) fn append(session: &GameSession, view: &mut GameView) {
                 }
                 view.actions.push((
                     format!(
-                        "{} → {} · {} endurance",
+                        "{} sur {} · {} endurance",
                         ability.name, actor.name, ability.stamina_cost
                     ),
                     GameAction::UseAbility {

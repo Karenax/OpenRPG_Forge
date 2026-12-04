@@ -72,7 +72,7 @@ impl NativeReplay {
         let config_path = self.work.join(format!("{name}.json"));
         fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
         let mut arguments = self.launch.arguments.clone();
-        for pair in arguments.chunks_exact_mut(2) {
+        for pair in arguments.as_chunks_mut::<2>().0 {
             let name = match pair[0].as_str() {
                 "--cache" => Some(format!("{name}-cache")),
                 "--save-root" => Some(format!("{name}-saves")),
@@ -165,6 +165,10 @@ impl NativeReplay {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Export and install fixtures share a single project, kit and verified source identity."
+)]
 fn export_and_install(
     fixture: &Fixture,
     module: &ExportedModule,
@@ -218,6 +222,8 @@ fn export_and_install(
         version: GAME_CONFIGURATION_VERSION,
         title: entry.manifest.name.clone(),
         summary: String::new(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: None,
         logo: None,
         background: None,
@@ -370,6 +376,10 @@ fn interrupted_renderer(
 
 #[test]
 #[ignore = "Requires two graphical Windows clients and an explicitly built forge-module"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follows one graphical crossing and the reuse of its invitation."
+)]
 fn graphical_passage_and_reconnect_from_original_invitation() {
     let (fixture, route, [entry, _], module) = linked_fixture();
     let runtime = PathBuf::from(std::env::var_os("FORGE_PASSAGE_TEST_RUNTIME").expect("runtime"));

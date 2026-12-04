@@ -127,6 +127,7 @@ fn module_command(
 ) -> Result<Command, String> {
     let log = File::create(session.join("game.log")).map_err(|e| e.to_string())?;
     let mut command = Command::new(&config.executable);
+    command.env_remove(forge_studio_frontend::launch_configuration::ASSET_EMBEDDING_TOKEN_ENV);
     clear_inherited_overrides(&mut command, std::env::vars_os().map(|(name, _)| name));
     command
         .current_dir(session)

@@ -319,7 +319,13 @@ fn main_end(
         && interval_ms > 25.0
         && let Some(phases) = phases.and_then(|phases| phases.latest)
     {
-        let [outside_ms, pre_update_ms, fixed_ms, update_ms, post_update_ms] = phases;
+        let [
+            outside_ms,
+            pre_update_ms,
+            fixed_ms,
+            update_ms,
+            post_update_ms,
+        ] = phases;
         bevy::log::debug!(
             target: "forge::frame_cpu",
             event_kind = "slow_main_frame",
@@ -595,6 +601,13 @@ fn log_mesh_bins(
         );
     }
     let frame = frame.into_inner().0;
+    log_shadow_mesh_bins(frame, shadow_groups);
+    log_camera_mesh_bins(frame, camera_groups);
+}
+
+type ShadowMeshBins = BTreeMap<(&'static str, usize), (usize, usize, u64)>;
+
+fn log_shadow_mesh_bins(frame: Option<u32>, shadow_groups: ShadowMeshBins) {
     let shadow_instances = |kind| {
         shadow_groups
             .iter()
@@ -623,7 +636,6 @@ fn log_mesh_bins(
             "Prepared nonempty shadow mesh bin jobs by light type and subview"
         );
     }
-    log_camera_mesh_bins(frame, camera_groups);
 }
 
 type CameraMeshBins = BTreeMap<(&'static str, Entity, &'static str), (usize, usize, u64)>;
@@ -719,8 +731,7 @@ fn trace_primary_present(
     frame: Res<ExtractedFrame>,
     trace: Res<PrimaryPresentTrace>,
 ) {
-    let (Some(windows), Some(frame), Some((entity, texture_before))) =
-        (windows, frame.0, trace.0)
+    let (Some(windows), Some(frame), Some((entity, texture_before))) = (windows, frame.0, trace.0)
     else {
         return;
     };

@@ -39,7 +39,7 @@ LLVM 22.1.8. `Cargo.lock` reste au hash
 Les 175 fichiers Rust/TOML de la fermeture locale Assets/Core/Project/Gameplay
 et du workspace contrôlés avant/après ne présentent aucune dérive.
 
-Le [reçu](<F:/OpenRPG_Forge/.build/boat-loader-build-331/receipt.json>) conserve
+Le reçu (pièce historique `.build/boat-loader-build-331/receipt.json`) conserve
 les commandes, logs, hashes d'entrées et artefacts compilés du candidat actuel.
 
 - `cargo check -p forge_assets --lib --locked --offline -j 1` : PASS.
@@ -48,7 +48,7 @@ les commandes, logs, hashes d'entrées et artefacts compilés du candidat actuel
 - Tests de bibliothèque : **46 PASS, 0 échec, 3 ignorés préexistants**.
 - Format des fichiers modifiés et contrôle de whitespace : PASS.
 
-Le [vérificateur réel](<F:/OpenRPG_Forge/.build/boat-loader-validation-333/source-result.json>)
+Le vérificateur réel (pièce historique `.build/boat-loader-validation-333/source-result.json`)
 charge les **154 payloads**, 14 nœuds, 12 pièces et 46 845 triangles, puis
 compare les streams mesh et proxy des lectures synchrone/asynchrone.
 Il refuse **36 cas invalides**, dont pins, budgets, traversal, collision de
@@ -85,7 +85,7 @@ ont été vérifiés fonctionnels. Elle n'est pas utilisée dans les preuves fin
 Suite concrète : adapter les 12 pièces et le proxy à une instance éditable,
 conserver les pivots, porter les sept matériaux et commandes, puis vérifier
 déplacement, suppression, sauvegarde/réouverture et census. La
-[cartographie de raccordement](<F:/OpenRPG_Forge/.build/boat-instance-adapter-map-334/NOTES.md>)
+cartographie de raccordement (pièce historique `.build/boat-instance-adapter-map-334/NOTES.md`)
 identifie les seams Engine/Studio ; aucun consommateur produit n'est encore
 installé. Les anciens rlibs Engine300/probe304 ne contiennent pas ce lecteur.
 Le rendu dans l'eau réelle, Studio natif/WebGPU, gameplay, parité de scène

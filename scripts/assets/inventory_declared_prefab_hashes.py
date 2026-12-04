@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 import vault_storage as storage
 
-WORK = Path(r'F:\OpenRPG_ImportWork\hivemind-run')
+WORK = (Path(__file__).resolve().parents[2] / 'OpenRPG_ImportWork/hivemind-run')
 
 def prefab_pin(card, entry):
     source = card.get('source_prefab')

@@ -3,7 +3,7 @@ use super::{
     HOST_DISCONNECTED_REASON, Identity, Input, Intent, JournalPage, JournalStamp, Link, Player,
     Request, Response, Snapshot, default_player_count, identity,
     motion::{MotionDatagram, MotionInput},
-    quic, read_config, valid_key, wall_us, wire_version,
+    quic, valid_key, wall_us, wire_version,
 };
 use bevy::{
     input::InputSystems,
@@ -28,7 +28,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     net::{SocketAddr, TcpStream},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -293,12 +293,16 @@ struct SharedEnemy(usize);
 struct Status;
 
 impl Client {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Admission validates connection, replay and presentation configuration before inserting state."
+    )]
     pub(in crate::module_game) fn open(
-        path: &Path,
+        config: &[u8],
         module: &LoadedModuleZone,
         destination: Option<Destination>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut config: Config = read_config(path)?;
+        let mut config: Config = serde_json::from_slice(config)?;
         let identity = identity(module)?;
         let replay_in_area = !config.replay_by_area.is_empty();
         if replay_in_area {
@@ -326,7 +330,11 @@ impl Client {
         }
         let quic = match config.quic_certificate_pin {
             Some(pin) => Some(quic::Client::with_pin(pin)?),
-            None => config.quic_certificate.as_deref().map(quic::Client::new).transpose()?,
+            None => config
+                .quic_certificate
+                .as_deref()
+                .map(quic::Client::new)
+                .transpose()?,
         };
         if let Some(replay) = &config.replay {
             if !cfg!(feature = "qualification")
@@ -700,17 +708,19 @@ fn spawn(
     };
     let remote = material(&mut materials, Color::srgb(0.14, 0.72, 0.55));
     for seat in (0..client.config.player_count).filter(|seat| *seat != client.config.seat) {
-        let body = commands.spawn((
-            RemotePlayer {
-                seat,
-                motion_started_us: 0,
-                anchor: Vec3::ZERO,
-                measured: true,
-            },
-            Mesh3d(capsule.clone()),
-            MeshMaterial3d(remote.clone()),
-            Visibility::Hidden,
-        )).id();
+        let body = commands
+            .spawn((
+                RemotePlayer {
+                    seat,
+                    motion_started_us: 0,
+                    anchor: Vec3::ZERO,
+                    measured: true,
+                },
+                Mesh3d(capsule.clone()),
+                MeshMaterial3d(remote.clone()),
+                Visibility::Hidden,
+            ))
+            .id();
         if let Some(model) = client.avatar_models.get(seat) {
             avatars::spawn(&mut commands, body, &asset_server, model);
         }
@@ -762,10 +772,7 @@ fn spawn(
             ));
         }
     }
-    let font = std::env::var_os("WINDIR")
-        .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok())
-        .map(|bytes| FontSource::Handle(fonts.add(Font::from_bytes(bytes))))
-        .unwrap_or_default();
+    let font = forge_engine::native_gameplay::native_ui_font(&mut fonts);
     commands.spawn((
         Status,
         Text::new("Connexion…"),
@@ -934,6 +941,10 @@ fn replay_input(
 // Extract the most recent authority state before this frame's fixed steps.
 // Reading only in FixedUpdate makes a rendered frame wait for the next tick
 // even when the transport already holds a newer snapshot.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Preserve the order of reliable state, motion datagrams and scene transitions within one receive pass."
+)]
 fn receive_state(
     mut client: ResMut<Client>,
     ready: Res<PlayerSimulationReady>,
@@ -1066,10 +1077,10 @@ fn receive_state(
             client.combat = Some(view);
         }
         if let Some(previous) = client.snapshot.as_ref().and_then(Snapshot::motion_state) {
-            snapshot.apply_motion(previous);
+            snapshot.apply_motion(&previous);
         }
         if let Some(motion) = motion {
-            snapshot.apply_motion(motion);
+            snapshot.apply_motion(&motion);
         }
         client.last_snapshot_at = now;
         accept_snapshot(client, snapshot, &link, &mut local);
@@ -1078,7 +1089,7 @@ fn receive_state(
         }
     } else if let Some(motion) = motion
         && let Some(snapshot) = client.snapshot.as_mut()
-        && snapshot.apply_motion(motion)
+        && snapshot.apply_motion(&motion)
     {
         let own = snapshot.players[client.config.seat];
         let tick = snapshot.tick;
@@ -1160,7 +1171,7 @@ fn send_input(
             door,
         })
     } else if link.supports_motion_datagrams() && pending.is_none() && !input.jump {
-        link.queue_motion(MotionDatagram::Input(MotionInput {
+        link.queue_motion(&MotionDatagram::Input(MotionInput {
             sequence: input.sequence,
             axis: input.axis,
             heading: input.heading,
@@ -1231,7 +1242,10 @@ fn accept_snapshot(
             client.last_action = own.action;
         }
         client.status = "Partie rejointe".into();
-        info!(seat = client.config.seat + 1, "Cooperative server admitted player");
+        info!(
+            seat = client.config.seat + 1,
+            "Cooperative server admitted player"
+        );
         client.event(if client.joined == 1 { "join" } else { "resume" }, None);
     }
     if let Some(action) = own.action
@@ -1514,7 +1528,11 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
         }
         return;
     };
-    let online = snapshot.players.iter().filter(|player| player.online).count();
+    let online = snapshot
+        .players
+        .iter()
+        .filter(|player| player.online)
+        .count();
     let inventory = snapshot.players[client.config.seat].inventory;
     let mut value = if client.destination.is_some() {
         let players = if online > 1 { "joueurs" } else { "joueur" };

@@ -148,14 +148,14 @@ pub(super) fn PlacedObjectControls(
                 }>"Déplacer cet objet par glissement sur le terrain"</button>
                 <p>"Glissement horizontal relatif : le pivot ne saute pas sous le pointeur. L’objet est prévisualisé au relâchement, puis Appliquer. Les options grille/surface ci-dessus s’appliquent ; sinon altitude conservée."</p>
                 <button on:click=move |_| on_command.run(prepare(true))>"Prévisualiser une copie à ces coordonnées"</button>
-                <p style="overflow-wrap:anywhere">{format!("Objet {id} · asset {} · contenu {}", placement.asset_id, placement.asset_hash)}</p>
+                <p class="forge-wrap-content">{format!("Objet {id} · asset {} · contenu {}", placement.asset_id, placement.asset_hash)}</p>
             </details>
             <super::pivot::PivotControls settings=pivot/>
             <super::replacement::ReplacementControls state=state id=id locked=locked catalog=catalog selected=selected busy=busy on_command=on_command/>
             <super::path_array::PathArrayControls state=state source_id=id draft=path_array on_command=on_command/>
             <super::orientation::OrientationControls state=state id=id transform=transform locked=locked pivot=pivot on_command=on_command/>
             <super::local_translation::LocalTranslationControls state=state id=id locked=locked alignment=Callback::new(move |()| snap()) on_command=on_command/>
-            <details><summary>"Provenance et conservation"</summary><p style="overflow-wrap:anywhere">{source}</p></details>
+            <details><summary>"Provenance et conservation"</summary><p class="forge-wrap-content">{source}</p></details>
             <button on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::SetLocked { id, locked: !locked }))>{if locked { "Prévisualiser le déverrouillage" } else { "Prévisualiser le verrouillage" }}</button>
             <button disabled=locked on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::Remove { id }))>"Prévisualiser la suppression"</button>
             </div>

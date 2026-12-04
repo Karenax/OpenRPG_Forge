@@ -11,6 +11,10 @@ mod lights;
 mod manual;
 mod output;
 #[cfg(feature = "qualification")]
+mod player_support_oracle;
+#[cfg(feature = "qualification")]
+mod player_support_walk;
+#[cfg(feature = "qualification")]
 mod player_walk;
 mod scene;
 mod source_terrain;
@@ -19,7 +23,36 @@ mod streamed;
 mod temporal;
 mod water;
 
+use forge_project::workspace::launcher::PlayerMovement;
 use std::{error::Error, ffi::OsString};
+
+fn configured_movement() -> Result<PlayerMovement, String> {
+    static MOVEMENT: std::sync::OnceLock<Result<PlayerMovement, String>> =
+        std::sync::OnceLock::new();
+    MOVEMENT
+        .get_or_init(|| {
+            let Some(data) =
+                std::env::var_os(forge_delivery::installed_modules::GAME_PLAYER_MOVEMENT_ENV)
+            else {
+                return Ok(PlayerMovement::default());
+            };
+            let data = data.to_str().ok_or("Réglages de déplacement illisibles.")?;
+            let movement: PlayerMovement =
+                serde_json::from_str(data).map_err(|error| error.to_string())?;
+            movement.validate().map_err(|error| error.to_string())?;
+            Ok(movement)
+        })
+        .clone()
+}
+
+fn motion_profile() -> Result<forge_engine::amphibious_locomotion::MotionProfile, String> {
+    let movement = configured_movement()?;
+    let mut motion = forge_engine::amphibious_locomotion::MotionProfile::default();
+    motion.sprint_speed_mps *= f32::from(movement.sprint_speed);
+    // With unchanged gravity, the apex is proportional to the square of the impulse.
+    motion.jump_impulse_mps *= f32::from(movement.jump_height).sqrt();
+    Ok(motion)
+}
 
 #[cfg(test)]
 #[path = "../../../../tools/forge_delivery/tests/support/installed_fixture.rs"]
@@ -53,25 +86,20 @@ pub fn run_cooperative(
     if !admitted.loaded.manifest.passages.is_empty() {
         return cooperative::scene_switch::run(path, &arguments, admitted);
     }
-    run_cooperative_scene(path, admitted, None)
+    run_cooperative_scene(&cooperative::read_config_bytes(path)?, admitted, None)
 }
 
 /// The module client uses a fresh renderer process when changing areas.
 pub fn run_cooperative_zone_worker(
-    config: OsString,
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<(), Box<dyn Error>> {
-    cooperative::scene_switch::exit_with_parent()?;
+    let config = cooperative::scene_switch::receive_config()?;
     let admitted = cooperative_preflight(arguments)?;
     if admitted.loaded.manifest.passages.is_empty() {
         return Err("Ce module ne contient aucun passage.".into());
     }
     let change = cooperative::scene_switch::Destination::default();
-    run_cooperative_scene(
-        std::path::Path::new(&config),
-        admitted,
-        Some(change.clone()),
-    )?;
+    run_cooperative_scene(&config, admitted, Some(change.clone()))?;
     change.report()?;
     Ok(())
 }
@@ -79,6 +107,7 @@ pub fn run_cooperative_zone_worker(
 fn cooperative_preflight(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<PreparedModuleStart, Box<dyn Error>> {
+    configured_movement()?;
     let admitted = preflight(arguments, false, false)?;
     if admitted.options.expected_zone.is_none()
         || admitted.options.expected_package_manifest.is_none()
@@ -89,7 +118,7 @@ fn cooperative_preflight(
 }
 
 fn run_cooperative_scene(
-    config: &std::path::Path,
+    config: &[u8],
     admitted: PreparedModuleStart,
     destination: Option<cooperative::scene_switch::Destination>,
 ) -> Result<(), Box<dyn Error>> {

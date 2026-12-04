@@ -64,10 +64,17 @@ fn details(library: &mut Library, id: &str) -> Result<serde_json::Value, String>
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The probe exercises the library from setup through report generation in one run."
+)]
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
         return Err("usage: library_probe <vault> search <text> | details <id> | batch-search <json> | batch-details <json>".into());
+    }
+    if args[1] == "hybrid-search" {
+        return hybrid_search(&args);
     }
     let mut library = Library::new(std::path::Path::new(&args[0]))?;
     match args[1].as_str() {
@@ -112,7 +119,7 @@ fn run() -> Result<(), String> {
                         serde_json::json!({"id": id, "ok": false, "error": "unexpected response"}),
                     ),
                     Err(error) => {
-                        rows.push(serde_json::json!({"id": id, "ok": false, "error": error}))
+                        rows.push(serde_json::json!({"id": id, "ok": false, "error": error}));
                     }
                 }
             }
@@ -145,7 +152,7 @@ fn run() -> Result<(), String> {
                         serde_json::json!({"id": id, "ok": false, "error": "unexpected response"}),
                     ),
                     Err(error) => {
-                        rows.push(serde_json::json!({"id": id, "ok": false, "error": error}))
+                        rows.push(serde_json::json!({"id": id, "ok": false, "error": error}));
                     }
                 }
             }
@@ -179,7 +186,7 @@ fn run() -> Result<(), String> {
                     println!(
                         "{}",
                         serde_json::json!({"id": id, "ok": false, "error": error})
-                    )
+                    );
                 }
             }
         }
@@ -194,6 +201,66 @@ fn run() -> Result<(), String> {
             println!("{}", serde_json::Value::Array(rows));
         }
         other => return Err(format!("unknown mode {other}")),
+    }
+    Ok(())
+}
+
+fn hybrid_search(args: &[String]) -> Result<(), String> {
+    use forge_studio_frontend::asset_library_protocol::SearchCoverage;
+    let [root, _, previous, cache, pack, queries] = args else {
+        return Err(
+            "usage: library_probe VAULT hybrid-search PREVIOUS_VAULT CACHE PACK QUERIES_JSON"
+                .into(),
+        );
+    };
+    let mut library =
+        Library::with_previous_root(std::path::Path::new(root), Some(previous.into()))?;
+    library.enable_semantic_search(std::path::Path::new(cache));
+    let queries: Vec<String> =
+        serde_json::from_slice(&std::fs::read(queries).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    let wait = std::env::var("FORGE_ASSET_INDEX_WAIT_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .map_or(90, |seconds| seconds.clamp(1, 14_400));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    for text in queries {
+        loop {
+            let LibraryResponse::Page { page } = library.execute(LibraryRequest::Search {
+                query: LibraryQuery {
+                    text: text.clone(),
+                    pack: pack.clone(),
+                    limit: 12,
+                    ..LibraryQuery::default()
+                },
+            })?
+            else {
+                return Err("Library page absent".into());
+            };
+            if page.search_coverage == Some(SearchCoverage::Hybrid) {
+                let ids: Vec<_> = page.assets.iter().map(|card| &card.id).collect();
+                let names: Vec<_> = page.assets.iter().map(|card| &card.name).collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "query": text, "matched": page.matched_assets, "names": names, "ids": ids,
+                        "total": page.total_assets, "revision": page.revision, "coverage": "hybrid",
+                    })
+                );
+                break;
+            }
+            if page.search_coverage.is_none() || std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "Hybrid search unavailable ({:?})",
+                    page.search_coverage
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(if pack.is_empty() {
+                8
+            } else {
+                1
+            }));
+        }
     }
     Ok(())
 }

@@ -7,7 +7,7 @@ use forge_project::{
         ProjectEntry, WorkspaceError, WorkspaceHead,
         launcher::{
             DisplayMode, GAME_CONFIGURATION_VERSION, GameConfiguration, GameContent, GameLocation,
-            PlayerDefaults, PresentationAsset,
+            PlayerDefaults, PlayerMovement, PresentationAsset,
         },
         session::WorkspaceAction,
     },
@@ -17,6 +17,8 @@ use forge_project::{
 pub(super) struct GameFields {
     pub title: String,
     pub summary: String,
+    pub max_cooperative_places: Option<u8>,
+    pub player_movement: Option<PlayerMovement>,
     pub icon: Option<PresentationAsset>,
     pub logo: Option<PresentationAsset>,
     pub background: Option<PresentationAsset>,
@@ -31,6 +33,8 @@ impl GameFields {
             || Self {
                 title: project.name.clone(),
                 summary: String::new(),
+                max_cooperative_places: None,
+                player_movement: None,
                 icon: None,
                 logo: None,
                 background: None,
@@ -50,6 +54,8 @@ impl GameFields {
             |game| Self {
                 title: game.title.clone(),
                 summary: game.summary.clone(),
+                max_cooperative_places: game.max_cooperative_places,
+                player_movement: game.player_movement,
                 icon: game.icon,
                 logo: game.logo,
                 background: game.background,
@@ -154,6 +160,8 @@ impl GameForm {
             version: GAME_CONFIGURATION_VERSION,
             title: self.fields.title.clone(),
             summary: self.fields.summary.clone(),
+            max_cooperative_places: self.fields.max_cooperative_places,
+            player_movement: self.fields.player_movement,
             icon: self.fields.icon,
             logo: self.fields.logo,
             background: self.fields.background,

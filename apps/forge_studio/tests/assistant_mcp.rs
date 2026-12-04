@@ -112,6 +112,78 @@ fn cleanup(root: &std::path::Path, host: AuthoringHost, inbox: Inbox) {
 }
 
 #[test]
+fn asset_search_wire_tool_requires_authorization_and_rejects_extra_arguments() {
+    use assistant_mcp::{Backend, ToolCall};
+    use forge_project::assistant::selection::PlanningContext;
+
+    struct SearchBackend {
+        context: PlanningContext,
+        allowed: bool,
+        calls: usize,
+    }
+    impl Backend for SearchBackend {
+        fn context(&self) -> Result<Option<PlanningContext>, String> {
+            Ok(Some(self.context.clone()))
+        }
+        fn allows_asset_search(&self) -> Result<bool, String> {
+            Ok(self.allowed)
+        }
+        fn execute(&mut self, call: ToolCall) -> Result<Value, String> {
+            let ToolCall::SearchAssets(query) = call else {
+                panic!("Unexpected tool in asset search test");
+            };
+            self.calls += 1;
+            Ok(json!({"text":query.text,"pack":query.pack,"offset":query.offset}))
+        }
+    }
+
+    let (root, mut host, mut inbox) = fixture("search-wire");
+    let mut server = Server::default();
+    initialize(&mut server, &mut host, &mut inbox);
+    let mut backend = SearchBackend {
+        context: inbox.context().clone(),
+        allowed: false,
+        calls: 0,
+    };
+    let list = request(2, "tools/list", json!({}));
+    let search = request(
+        3,
+        "tools/call",
+        json!({
+            "name":"forge_search_assets","arguments":{"text":"arbre","pack":"demo","offset":12}
+        }),
+    );
+    let tools = server.dispatch(&list, &mut backend).unwrap();
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        server.dispatch(&search, &mut backend).unwrap()["result"]["isError"],
+        true
+    );
+    backend.allowed = true;
+    let tools = server.dispatch(&list, &mut backend).unwrap();
+    let search_tool = &tools["result"]["tools"][2];
+    assert_eq!(search_tool["name"], "forge_search_assets");
+    assert_eq!(search_tool["annotations"]["readOnlyHint"], true);
+    let path = request(
+        4,
+        "tools/call",
+        json!({
+            "name":"forge_search_assets","arguments":{"text":"arbre","pack":"","offset":0,"path":"private"}
+        }),
+    );
+    assert_eq!(
+        server.dispatch(&path, &mut backend).unwrap()["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        server.dispatch(&search, &mut backend).unwrap()["result"]["structuredContent"],
+        json!({"text":"arbre","pack":"demo","offset":12})
+    );
+    assert_eq!(backend.calls, 1);
+    cleanup(&root, host, inbox);
+}
+
+#[test]
 fn lifecycle_catalogue_and_protocol_refuse_approval_shell_paths_and_invalid_frames() {
     let (root, mut host, mut inbox) = fixture("wire");
     let mut server = Server::default();

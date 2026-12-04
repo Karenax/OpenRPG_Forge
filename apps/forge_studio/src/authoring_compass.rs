@@ -41,7 +41,7 @@ pub(super) fn CompassHud() -> impl IntoView {
     view! {
         <aside class="forge-compass" aria-label="Boussole et coordonnées du terrain">
             <div class="forge-compass-rose" aria-hidden="true">
-                <div class="forge-compass-cardinals" style=move || format!("transform:rotate({}deg)", -heading.get())>
+                <div class="forge-compass-cardinals" style:transform=move || format!("rotate({}deg)", -heading.get())>
                     <span class="north">"N"</span><span class="east">"E"</span>
                     <span class="south">"S"</span><span class="west">"O"</span>
                 </div>

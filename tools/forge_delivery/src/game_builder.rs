@@ -890,6 +890,21 @@ pub fn build_candidate_in_scope(
         return Err("Game manifest differs from the reviewed workspace".into());
     }
     let configuration = game.configuration();
+    if configuration.max_cooperative_places.is_some() {
+        if !options.local_cooperative {
+            return Err("Activez la coopération pour exporter cette configuration.".into());
+        }
+        for file in [&kit.manifest.launcher, &kit.manifest.module_runtime] {
+            if !has_binary_marker(
+                &manifest::confined(&kit.root, file)?,
+                manifest::COOPERATIVE_CAPACITY_CONTRACT.as_bytes(),
+            )? {
+                return Err(
+                    "Le kit de jeu ne prend pas en charge les places configurables.".into(),
+                );
+            }
+        }
+    }
     if crate::game_presentation::selections(configuration).is_empty() != presentation.is_none() {
         return Err("Presentation selection and resolved assets differ".into());
     }

@@ -42,7 +42,12 @@ fn recover_legacy_modules_preserves_active_and_rollback_content_after_uninstall(
     let fixture = Fixture::new();
     let rollback = install::prepare_rollback(&fixture.install).unwrap();
     let state = install::apply(&rollback).unwrap();
-    assert!(!state.active.packs.contains_key(&fixture.second.id.to_string()));
+    assert!(
+        !state
+            .active
+            .packs
+            .contains_key(&fixture.second.id.to_string())
+    );
     let head = fs::read(fixture.install.join("installation.json")).unwrap();
     fs::create_dir_all(&fixture.user).unwrap();
     let saved = fixture.user.join("legacy-save-marker");
@@ -89,7 +94,10 @@ fn recover_legacy_modules_preserves_active_and_rollback_content_after_uninstall(
     install::uninstall(&fixture.install).unwrap();
     for module in [&fixture.first, &fixture.second] {
         let id = module.id.to_string();
-        let report = reports.iter().find(|report| report["pack_id"] == id).unwrap();
+        let report = reports
+            .iter()
+            .find(|report| report["pack_id"] == id)
+            .unwrap();
         let path = std::path::Path::new(report["package"].as_str().unwrap());
         assert_eq!(path.extension().unwrap(), "orpmod");
         assert_eq!(
@@ -97,7 +105,10 @@ fn recover_legacy_modules_preserves_active_and_rollback_content_after_uninstall(
             report["archive_sha256"].as_str().unwrap()
         );
         let admitted = forge_delivery::orpmod::inspect(path, false).unwrap();
-        assert_eq!(admitted.zones[0].archive_sha256, bytes_sha256(&module.archive));
+        assert_eq!(
+            admitted.zones[0].archive_sha256,
+            bytes_sha256(&module.archive)
+        );
         assert_eq!(
             admitted.provenance.rights,
             forge_project::module_package::ModuleRights::PrivateLocalOnly

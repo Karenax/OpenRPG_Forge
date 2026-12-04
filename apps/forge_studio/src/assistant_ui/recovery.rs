@@ -57,7 +57,7 @@ fn RecoveryRow(job: JobRecoveryView, controls: Controls) -> impl IntoView {
             on:click=move |_|controls.send(AssistantRequest::RecoverJob{job_id:promote.job_id,expected_saved:promote.saved_hash,expected_pending:promote.pending_hash,promote:true})>"Récupérer la version interrompue"</button>
         <button type="button" disabled=move||busy(controls)||!job.can_keep_saved||!reviewed.get()
             on:click=move |_|controls.send(AssistantRequest::RecoverJob{job_id:keep.job_id,expected_saved:keep.saved_hash,expected_pending:keep.pending_hash,promote:false})>"Conserver la version enregistrée"</button>
-        <details><summary>"Diagnostics de cet enregistrement"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto">{diagnostics}</pre></details>
+        <details><summary>"Diagnostics de cet enregistrement"</summary><pre class="forge-diagnostic-output forge-scroll-short">{diagnostics}</pre></details>
     </section>}
 }
 

@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const GAME_CONFIGURATION_VERSION: u32 = 1;
+pub const MIN_COOPERATIVE_PLACES: u8 = 2;
+pub const MAX_COOPERATIVE_PLACES: u8 = 8;
+
 pub const MAX_GAME_SUMMARY_BYTES: usize = 4096;
 
 /// A reference only: the existing asset catalogue remains responsible for
@@ -58,6 +61,10 @@ pub struct GameConfiguration {
     pub version: u32,
     pub title: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cooperative_places: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_movement: Option<PlayerMovement>,
     pub icon: Option<PresentationAsset>,
     pub logo: Option<PresentationAsset>,
     pub background: Option<PresentationAsset>,
@@ -80,6 +87,14 @@ impl GameConfiguration {
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
         {
             return Err(WorkspaceError::Game("invalid presentation summary"));
+        }
+        if self.max_cooperative_places.is_some_and(|places| {
+            !(MIN_COOPERATIVE_PLACES..=MAX_COOPERATIVE_PLACES).contains(&places)
+        }) {
+            return Err(WorkspaceError::Game("invalid cooperative capacity"));
+        }
+        if let Some(movement) = self.player_movement {
+            movement.validate()?;
         }
         if self.defaults.master_volume > 100 || self.defaults.music_volume > 100 {
             return Err(WorkspaceError::Game("volume out of range"));
@@ -130,6 +145,35 @@ impl GameConfiguration {
             {
                 return Err(WorkspaceError::Game("area is not part of the module"));
             }
+        }
+        Ok(())
+    }
+}
+
+/// Multipliers applied to the runner's sprint speed and jump height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerMovement {
+    pub sprint_speed: u8,
+    pub jump_height: u8,
+}
+
+impl Default for PlayerMovement {
+    fn default() -> Self {
+        Self {
+            sprint_speed: 1,
+            jump_height: 1,
+        }
+    }
+}
+
+impl PlayerMovement {
+    pub const MAX_MULTIPLIER: u8 = 4;
+
+    pub fn validate(self) -> Result<(), WorkspaceError> {
+        let supported = 1..=Self::MAX_MULTIPLIER;
+        if !supported.contains(&self.sprint_speed) || !supported.contains(&self.jump_height) {
+            return Err(WorkspaceError::Game("invalid player movement multiplier"));
         }
         Ok(())
     }

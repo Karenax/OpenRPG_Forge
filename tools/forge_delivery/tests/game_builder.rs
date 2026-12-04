@@ -219,6 +219,8 @@ fn inputs_with_image(
         version: GAME_CONFIGURATION_VERSION,
         title: "Jeu indépendant".into(),
         summary: String::new(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: image,
         logo: image,
         background: image,

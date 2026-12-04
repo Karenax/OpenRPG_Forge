@@ -276,7 +276,7 @@ mod tests {
             let now = Instant::now();
             assert!(now < deadline);
             broker.poll(now, &is_current, |context, text| {
-                displayed.push((context, text))
+                displayed.push((context, text));
             });
             thread::yield_now();
         }

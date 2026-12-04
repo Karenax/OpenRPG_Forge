@@ -66,7 +66,7 @@ pub(super) fn RecoveryControls(selected: RwSignal<String>) -> impl IntoView {
                     }
                 }>"Examiner les versions de la zone choisie"</button>
             <Show when=move || review.get().is_some()>
-                <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{move || review.get().map(|r| format!(
+                <pre class="forge-diagnostic-output">{move || review.get().map(|r| format!(
                     "Sauvegarde terminée :\n{}\n\nCandidat interrompu :\n{}",
                     r.saved.as_ref().map_or_else(|| "Aucune (première sauvegarde)".into(), summary), summary(&r.pending)
                 )).unwrap_or_default()}</pre>

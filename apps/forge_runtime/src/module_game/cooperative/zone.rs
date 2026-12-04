@@ -13,11 +13,14 @@ use forge_engine::gameplay::{npc_collider, observe_character_target};
 use forge_engine::player_controller::{PlayerMotionState, character_controller};
 use forge_gameplay::{
     ActionObservation, ActorObservation, ActorRole, GameAction, GameRequest, GameSession,
-    PhysicsFrame,
+    MAX_COOPERATIVE_PLAYERS, PhysicsFrame,
 };
 use forge_project::PlayerControllerProfileDocument;
-use forge_world::cell_streaming::{CellDetail, CellKey, SampledCellSource};
-use std::time::{Duration, Instant};
+use forge_world::cell_streaming::{CellDetail, CellKey, CellStreamingPolicy, SampledCellSource};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 pub(super) const PERIOD: Duration = Duration::from_nanos(16_666_667);
 const INPUT_TIMEOUT: Duration = Duration::from_millis(250);
@@ -147,11 +150,12 @@ impl ZoneState {
 pub(super) struct Zone {
     app: App,
     name: String,
+    terrain: TerrainCollisions,
 }
 
 pub(super) struct PreparedTerrain {
     name: String,
-    colliders: Vec<(Collider, Transform)>,
+    collisions: TerrainCollisions,
 }
 
 impl Zone {
@@ -162,20 +166,12 @@ impl Zone {
         saved: &[SeatProgress],
         residence: &[forge_core::AreaId],
     ) -> Result<Self, String> {
-        let terrain = Self::prepare_terrain(loaded, &session)?;
+        let terrain = Self::prepare_terrain(loaded)?;
         Self::from_prepared(loaded, session, roster, saved, residence, terrain)
     }
 
-    pub(super) fn prepare_terrain(
-        loaded: &LoadedModuleZone,
-        session: &GameSession,
-    ) -> Result<PreparedTerrain, String> {
-        let start = session
-            .document()
-            .actor(session.document().player)
-            .ok_or("Départ de la zone absent.")?
-            .position;
-        prepare_terrain(loaded, start)
+    pub(super) fn prepare_terrain(loaded: &LoadedModuleZone) -> Result<PreparedTerrain, String> {
+        prepare_terrain(loaded)
     }
 
     pub(super) fn from_prepared(
@@ -196,13 +192,15 @@ impl Zone {
             .init_asset::<StandardMaterial>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(PERIOD));
         forge_engine::sampled_terrain_physics::register(&mut app);
-        let PreparedTerrain { name, colliders } = terrain;
-        app.world_mut().spawn_batch(colliders);
+        let PreparedTerrain { name, collisions } = terrain;
         let mut buildings = forge_engine::authoring_buildings::BuildingProjection::default();
         buildings.replace(app.world_mut(), head, false)?;
         let mut profile = forge_world::embedded_visual_valley_player_controller_profile()
             .map_err(|error| error.to_string())?;
-        forge_engine::amphibious_player::configure_player_profile(&mut profile);
+        forge_engine::amphibious_player::configure_player_profile_with_motion(
+            &mut profile,
+            super::super::motion_profile()?,
+        );
         super::configure_motion_start(&mut profile, "authority")?;
         let seats = roster
             .into_iter()
@@ -274,7 +272,13 @@ impl Zone {
                 observe.after(PhysicsSet::Writeback),
             ),
         );
-        Ok(Self { app, name })
+        let mut zone = Self {
+            app,
+            name,
+            terrain: collisions,
+        };
+        zone.sync_terrain()?;
+        Ok(zone)
     }
 
     pub(super) fn name(&self) -> &str {
@@ -331,7 +335,8 @@ impl Zone {
         self.app.world_mut().resource_mut()
     }
 
-    pub(super) fn step(&mut self, allow_actions: bool) -> Option<bool> {
+    pub(super) fn step(&mut self, allow_actions: bool) -> Result<Option<bool>, String> {
+        self.sync_terrain()?;
         let previous_tick = self.state().tick();
         {
             let mut state = self.state_mut();
@@ -340,7 +345,34 @@ impl Zone {
         }
         self.app.update();
         let state = self.state();
-        (state.tick() != previous_tick).then_some(state.actions_changed)
+        Ok((state.tick() != previous_tick).then_some(state.actions_changed))
+    }
+
+    fn sync_terrain(&mut self) -> Result<(), String> {
+        let world = self.app.world_mut();
+        let mut centers = [None; MAX_COOPERATIVE_PLAYERS];
+        for (seat, center) in world.resource::<ZoneState>().seats.iter().zip(&mut centers) {
+            *center = seat
+                .body
+                .and_then(|body| world.get::<Transform>(body))
+                .and_then(|body| {
+                    let point = body.translation;
+                    self.terrain
+                        .policy
+                        .cell_at([f64::from(point.x), f64::from(point.z)])
+                        .ok()
+                });
+        }
+        if self.terrain.centers == centers {
+            return Ok(());
+        }
+        let mut needed = BTreeSet::new();
+        for center in centers.into_iter().flatten() {
+            self.terrain.include_neighbours(center, &mut needed);
+        }
+        self.terrain.synchronize(world, &needed)?;
+        self.terrain.centers = centers;
+        Ok(())
     }
 
     pub(super) fn confirm_combat(&mut self, previous: &CombatView, current: &CombatView) {
@@ -388,52 +420,65 @@ fn spawn_player(
         .id()
 }
 
-fn prepare_terrain(
-    loaded: &LoadedModuleZone,
-    start: forge_core::Vec3,
-) -> Result<PreparedTerrain, String> {
-    let (terrain, _) = loaded.zone.head().effective()?;
-    let prepared = super::super::streamed::prepare_with_imported(loaded, &terrain, None, None)?
-        .ok_or("La qualification coopérative requiert un terrain échantillonné.")?;
-    let policy = prepared.policy;
-    let center = policy
-        .cell_at([f64::from(start.x), f64::from(start.z)])
-        .map_err(|error| error.to_string())?;
-    let source = SampledCellSource::new(prepared.plan, policy.clone(), 8)?;
-    let mut minimum = Vec3::splat(f32::INFINITY);
-    let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-    let mut colliders = Vec::with_capacity(13);
-    for z in center.z.saturating_sub(1)..=(center.z + 1).min(policy.dimensions[1] - 1) {
-        for x in center.x.saturating_sub(1)..=(center.x + 1).min(policy.dimensions[0] - 1) {
-            let mesh = source.build(CellKey { x, z }, CellDetail::Full)?;
-            let vertices: Vec<_> = mesh.positions_m.into_iter().map(Vec3::from_array).collect();
-            for &vertex in &vertices {
-                minimum = minimum.min(vertex);
-                maximum = maximum.max(vertex);
+struct TerrainCollisions {
+    source: SampledCellSource,
+    policy: CellStreamingPolicy,
+    resident: BTreeMap<CellKey, Entity>,
+    centers: [Option<CellKey>; MAX_COOPERATIVE_PLAYERS],
+}
+
+impl TerrainCollisions {
+    fn include_neighbours(&self, center: CellKey, needed: &mut BTreeSet<CellKey>) {
+        for z in center.z.saturating_sub(1)..=(center.z + 1).min(self.policy.dimensions[1] - 1) {
+            for x in center.x.saturating_sub(1)..=(center.x + 1).min(self.policy.dimensions[0] - 1)
+            {
+                needed.insert(CellKey { x, z });
             }
-            let collider = Collider::trimesh(vertices, mesh.indices.as_chunks::<3>().0.to_vec())
-                .map_err(|error| error.to_string())?;
-            colliders.push((collider, Transform::IDENTITY));
         }
     }
-    // The qualification owns a bounded terrain neighbourhood. Keep actors
-    // inside the admitted Rapier surfaces even during a long held input.
-    let center = (minimum + maximum) * 0.5;
-    let extent = (maximum - minimum) * 0.5;
-    let wall_height = extent.y + 20.0;
-    for sign in [-1.0, 1.0] {
-        colliders.push((
-            Collider::cuboid(0.5, wall_height, extent.z),
-            Transform::from_translation(center + Vec3::X * extent.x * sign),
-        ));
-        colliders.push((
-            Collider::cuboid(extent.x, wall_height, 0.5),
-            Transform::from_translation(center + Vec3::Z * extent.z * sign),
-        ));
+
+    fn synchronize(&mut self, world: &mut World, needed: &BTreeSet<CellKey>) -> Result<(), String> {
+        let additions = needed
+            .iter()
+            .filter(|key| !self.resident.contains_key(key))
+            .map(|&key| {
+                let mesh = self.source.build(key, CellDetail::Full)?;
+                let vertices = mesh.positions_m.into_iter().map(Vec3::from_array).collect();
+                let collider =
+                    Collider::trimesh(vertices, mesh.indices.as_chunks::<3>().0.to_vec())
+                        .map_err(|error| error.to_string())?;
+                Ok((key, collider))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.resident.retain(|key, entity| {
+            if needed.contains(key) {
+                true
+            } else {
+                world.despawn(*entity);
+                false
+            }
+        });
+        for (key, collider) in additions {
+            let entity = world.spawn((collider, Transform::IDENTITY)).id();
+            self.resident.insert(key, entity);
+        }
+        Ok(())
     }
+}
+
+fn prepare_terrain(loaded: &LoadedModuleZone) -> Result<PreparedTerrain, String> {
+    let (terrain, _) = loaded.zone.head().effective()?;
+    let prepared = super::super::streamed::prepare_with_imported(loaded, &terrain, None, None)?
+        .ok_or("La coopération requiert un terrain échantillonné.")?;
+    let source = SampledCellSource::new(prepared.plan, prepared.policy.clone(), 8)?;
     Ok(PreparedTerrain {
         name: terrain.name,
-        colliders,
+        collisions: TerrainCollisions {
+            source,
+            policy: prepared.policy,
+            resident: BTreeMap::new(),
+            centers: [None; MAX_COOPERATIVE_PLAYERS],
+        },
     })
 }
 
@@ -525,6 +570,10 @@ fn observe(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The ordered action dispatch operates on one authoritative zone and campaign transaction."
+)]
 fn execute_actions(
     zone: &mut ZoneState,
     poses: &Query<&Transform>,

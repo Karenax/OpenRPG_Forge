@@ -154,7 +154,7 @@ fn launch(scope: Scope, epoch: u64, previous: Option<Rc<Acquired>>) {
             |request| {
                 match request {
                     Request::Describe { .. } => {
-                        report_loading("Lecture de l’inventaire du module…")
+                        report_loading("Lecture de l’inventaire du module…");
                     }
                     Request::Read { .. } if !reading => {
                         reading = true;

@@ -228,9 +228,9 @@ def verify_builds(repo, source_manifest_path, source_manifest, launcher, launche
     frontend_value = launcher_proof.get('frontend')
     require(isinstance(frontend_value, str) and frontend_value, 'Launcher frontend path is missing')
     frontend = Path(frontend_value)
-    temporary_root = (repo.parent / '.build/tmp').resolve(strict=True)
+    temporary_root = frontend.parent.resolve()
     require(frontend.is_absolute() and '..' not in frontend.parts and
-            frontend.parent.resolve() == temporary_root,
+            temporary_root in complete_rebuild.shared_launcher_temporary_roots(repo),
             'Launcher frontend must be a direct child of the shared temporary directory')
     require(launcher_proof.get('frontend_builder_output') == str(frontend),
             'Launcher frontend builder output differs from its receipt')
@@ -887,9 +887,8 @@ def assemble(args, *, repo=None, launcher_verifier=verify_launcher):
                 ('source_zip_sha256','started_sha256','capture_sha256','core_proof_sha256','cargo_home','cargo_target')}
         with (staging/'game-kit-assembly-receipt.json').open('x',encoding='utf-8',newline='\n') as stream:
             json.dump(proof,stream,ensure_ascii=False,indent=2);stream.write('\n')
-        if args.platform == LINUX_PLATFORM:
-            read_assembled(staging, build_delivery.digest(staging/'game-kit-assembly-receipt.json'),
-                           manifest_hash, expected_platform=LINUX_PLATFORM)
+        read_assembled(staging, build_delivery.digest(staging/'game-kit-assembly-receipt.json'),
+                       manifest_hash, expected_platform=args.platform)
         require(not output.exists() and not output.is_symlink(), 'Game kit destination appeared during staging')
         os.rename(staging, output)
         return proof

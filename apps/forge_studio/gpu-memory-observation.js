@@ -93,7 +93,6 @@
       const details = document.createElement("details");
       const summary = document.createElement("summary"); summary.textContent = "Allocations WebGPU";
       output = document.createElement("pre"); output.id = "forge-gpu-allocations";
-      output.style.cssText = "white-space:pre-wrap;font-size:11px;max-height:240px;overflow:auto";
       details.append(summary, output); diagnostics.append(details);
     }
     const observation = read();

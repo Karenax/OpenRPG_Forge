@@ -664,7 +664,12 @@ fn studio_installer_reuses_the_registered_legacy_user_root() {
         .optional_packs
         .push("reference-assets".into());
     let candidate = fixture.root.join("studio-with-reference.forgepack");
-    archive::pack(&fixture.root.join("app-source-studio"), descriptor, &candidate).unwrap();
+    archive::pack(
+        &fixture.root.join("app-source-studio"),
+        descriptor,
+        &candidate,
+    )
+    .unwrap();
     let prepare = |name: &str, registered: &Path, explicit_user: Option<&Path>| {
         let path = fixture.root.join(name);
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_forge_delivery"));
@@ -722,7 +727,10 @@ fn studio_installer_reuses_the_registered_legacy_user_root() {
     let recovered = recover(&legacy);
     assert_eq!(recovered.len(), 1);
     let package = Path::new(recovered[0]["package"].as_str().unwrap());
-    assert_eq!(package.parent().unwrap(), fixture.user.join("recovered-modules"));
+    assert_eq!(
+        package.parent().unwrap(),
+        fixture.user.join("recovered-modules")
+    );
     assert_eq!(fs::read(package).unwrap(), fs::read(legacy_module).unwrap());
     assert!(recover(&missing).is_empty());
     assert_eq!(fs::read(&project).unwrap(), b"custom-root project");
@@ -746,7 +754,10 @@ fn studio_installer_reuses_the_registered_legacy_user_root() {
         fs::read(library.join("package-manifest.json")).unwrap(),
         forge_delivery::json(&descriptor).unwrap()
     );
-    assert_eq!(fs::read(library.join("data.bin")).unwrap(), b"inert content");
+    assert_eq!(
+        fs::read(library.join("data.bin")).unwrap(),
+        b"inert content"
+    );
     let removed = install::uninstall_studio(&root).unwrap();
     assert_eq!(removed.preserved_packages, 2);
     let reinstallation = prepare("reinstall.json", &missing, None);
@@ -825,7 +836,10 @@ fn studio_uninstall_resumes_after_a_locked_file_without_losing_workspace() {
     assert!(install::uninstall_studio(&root).is_err());
     assert!(root.join(".forge-uninstall.pending.json").is_file());
     assert!(install::state(&root).is_err());
-    assert_eq!(fs::read(library.join("data.bin")).unwrap(), b"inert content");
+    assert_eq!(
+        fs::read(library.join("data.bin")).unwrap(),
+        b"inert content"
+    );
     assert_eq!(
         fs::read(workspace.join("project.txt")).unwrap(),
         b"my project"
@@ -834,7 +848,10 @@ fn studio_uninstall_resumes_after_a_locked_file_without_losing_workspace() {
     install::uninstall_studio(&root).unwrap();
     assert!(!root.join(".forge-uninstall.pending.json").exists());
     assert!(!root.join("installation.json").exists());
-    assert_eq!(fs::read(library.join("data.bin")).unwrap(), b"inert content");
+    assert_eq!(
+        fs::read(library.join("data.bin")).unwrap(),
+        b"inert content"
+    );
     install::check_studio_reinstall_root(&root, None).unwrap();
     assert_eq!(
         fs::read(workspace.join("project.txt")).unwrap(),
@@ -880,7 +897,10 @@ fn studio_uninstall_preserves_the_library_and_refuses_unknown_revisions() {
         fs::read(content.join("data.bin")).unwrap(),
         b"inert content"
     );
-    assert_eq!(install::uninstall_studio(&root).unwrap().preserved_packages, 1);
+    assert_eq!(
+        install::uninstall_studio(&root).unwrap().preserved_packages,
+        1
+    );
     let v1_receipt = format!(
         r#"{{"schema":"forge.delivery.retained-studio-library.v1","user_root":{},"pack":{}}}"#,
         serde_json::to_string(&state.user_root).unwrap(),
@@ -900,7 +920,10 @@ fn studio_uninstall_preserves_the_library_and_refuses_unknown_revisions() {
     fs::write(&asset, b"changed during uninstall residue").unwrap();
     assert!(install::apply_studio_installer(&plan).is_err());
     assert!(!root.join("installation.json").exists());
-    assert_eq!(fs::read(&asset).unwrap(), b"changed during uninstall residue");
+    assert_eq!(
+        fs::read(&asset).unwrap(),
+        b"changed during uninstall residue"
+    );
     fs::write(&asset, b"inert content").unwrap();
     install::apply_studio_installer(&plan).unwrap();
     install::verify(&root).unwrap();

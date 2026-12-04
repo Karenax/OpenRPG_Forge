@@ -5,8 +5,8 @@ from pathlib import Path
 
 import vault_storage as storage
 
-VAULT = Path(r'F:\OpenRPG_AssetVault')
-OUTPUT = Path(r'E:\OpenRPG_Forge\.build\asset-conversion\prior-source-catalogs-inventory-20261115.json')
+VAULT = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+OUTPUT = (Path(__file__).resolve().parents[2] / '.build/asset-conversion/prior-source-catalogs-inventory-20261115.json')
 
 
 def inventory(vault):

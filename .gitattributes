@@ -3,6 +3,16 @@
 *.toml text eol=lf
 *.ps1 text eol=crlf
 *.sh text eol=lf
+apps/forge_launcher/canonical-ui/content.js text eol=lf
 
 # Captured shader source keeps its authenticated line endings.
 *.wgsl whitespace=trailing-space,space-before-tab,cr-at-eol
+
+# The Aurora fixture manifest and contract lock pin the exact test payload bytes.
+crates/forge_aurora_bridge/tests/fixtures/** -text
+
+# The GLib verifier checks the vendored bytes against the pinned upstream backport.
+third_party/glib-0.18.5/** -text
+# Preserve the verified release bytes and exact manifest-only rstar backports.
+third_party/rstar-0.12.2/** -text
+third_party/rstar-0.13.0/** -text

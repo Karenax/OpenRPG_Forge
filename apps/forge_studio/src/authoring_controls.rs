@@ -118,6 +118,19 @@ impl AuthoringTab {
         }
     }
 
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Project => "M3 7h7l2 2h9v11H3Z M3 7V4h7l2 3",
+            Self::Terrain => "M2 20 9 5l4 8 3-5 6 12Z M6 11l3 2 3-2",
+            Self::Nature => "M12 22v-6 M12 2 5 11h4l-5 6h16l-5-6h4Z",
+            Self::Routes => "M3 21c0-8 15-4 15-10S7 7 7 2 M8 21c0-5 15-2 15-10",
+            Self::Water => "M12 2C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-13Z",
+            Self::Objects => "m12 2 9 5v10l-9 5-9-5V7Z M3 7l9 5 9-5 M12 12v10",
+            Self::Buildings => "m2 11 10-8 10 8 M5 9v12h14V9 M10 21v-7h4v7",
+            Self::FollowUp => "m8 4 12 8-12 8Z",
+        }
+    }
+
     const fn key(self) -> &'static str {
         match self {
             Self::Project => "project",
@@ -380,29 +393,7 @@ pub fn AuthoringControls() -> impl IntoView {
                     <div class="authoring-context" aria-live="polite">{move || state.get().and_then(|session| session.document.map(|doc| doc.name)).unwrap_or_else(|| "Aucune carte ouverte".into())}</div>
                     <CommandBar state=state busy=busy preview=preview difference=difference status=status send=Callback::new(send) cancel_preview=cancel_preview/>
                     <super::authoring_native_game::LaunchGame state=state busy=busy preview=preview/>
-                    <Show when=super::embedded_playtest_available>
-                        <super::authoring_playtest_controls::PlaytestActions state=state busy=busy send=Callback::new(send)/>
-                    </Show>
-                    <nav class="authoring-main-tabs" aria-label="Choisir un outil d’édition">
-                        {AuthoringTab::ALL.into_iter().map(move |tab| view! {
-                            <button type="button" data-authoring-tab-button=tab.key() title=tab.label()
-                                aria-current=move || if active_tab.get() == tab { "page" } else { "false" }
-                                on:click=move |_| {
-                                    super::authoring_brush_pointer::cancel();
-                                    remember_panel_scroll(scroll_positions, active_tab);
-                                    active_tab.set(tab);
-                                }><svg class="authoring-tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=match tab {
-                                    AuthoringTab::Project => "M3 7h7l2 2h9v11H3Z M3 7V4h7l2 3",
-                                    AuthoringTab::Terrain => "M2 20 9 5l4 8 3-5 6 12Z M6 11l3 2 3-2",
-                                    AuthoringTab::Nature => "M12 22v-6 M12 2 5 11h4l-5 6h16l-5-6h4Z",
-                                    AuthoringTab::Routes => "M3 21c0-8 15-4 15-10S7 7 7 2 M8 21c0-5 15-2 15-10",
-                                    AuthoringTab::Water => "M12 2C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-13Z",
-                                    AuthoringTab::Objects => "m12 2 9 5v10l-9 5-9-5V7Z M3 7l9 5 9-5 M12 12v10",
-                                    AuthoringTab::Buildings => "m2 11 10-8 10 8 M5 9v12h14V9 M10 21v-7h4v7",
-                                    AuthoringTab::FollowUp => "m8 4 12 8-12 8Z",
-                                }/></svg><span>{tab.label()}</span></button>
-                        }).collect_view()}
-                    </nav>
+                    <AuthoringTabs active_tab=active_tab scroll_positions=scroll_positions/>
 
                 </div>
                 <aside class="authoring-scene-tree" aria-label="Scène">
@@ -430,7 +421,9 @@ pub fn AuthoringControls() -> impl IntoView {
                     <super::authoring_zone::hierarchy::Hierarchy state=state busy=busy active_tab=active_tab path=path river=river building=building placement=placement_selection vegetation=vegetation_selection/>
                 </aside>
                 <div class="forge-topic-window" data-dock=move || panel_layout.current().dock.key()
-                    data-collapsed=move || panel_layout.current().collapsed.to_string() style=move || panel_layout.style()>
+                    data-collapsed=move || panel_layout.current().collapsed.to_string()
+                    style=("--panel-x",move || format!("{}px", panel_layout.current().x))
+                    style=("--panel-y",move || format!("{}px", panel_layout.current().y))>
                     <super::authoring_dock::PanelHeader layout=panel_layout/>
                 <div class="authoring-panel-scroll" hidden=move || panel_layout.current().collapsed
                     on:scroll=move |_|remember_panel_scroll(scroll_positions, active_tab)>
@@ -463,12 +456,7 @@ pub fn AuthoringControls() -> impl IntoView {
                     </section>
                     <section class="authoring-panel" data-authoring-tab="follow-up" hidden=move || active_tab.get() != AuthoringTab::FollowUp>
                         <super::module_export_ui::ModuleExportControls state=state busy=busy/>
-                        <super::authoring_playtest_controls::PlaytestControls state=state busy=busy send=Callback::new(send)/>
-                        <Show when=super::embedded_playtest_available>
-                            <super::authoring_gameplay::GameplayControls state=state busy=busy send=Callback::new(send)/>
-                            <super::authoring_input::PlaytestStatus/>
-                        </Show>
-                        <p>{super::EMBEDDED_PLAYTEST_RETIRED}</p>
+                        <super::authoring_playtest_controls::ZoneStartControls state=state busy=busy send=Callback::new(send)/>
                         <super::authoring_history::HistoryControls state=state/>
                         <details><summary>"Aide et raccourcis"</summary>
                             <p>"Ctrl+Entrée applique l’aperçu · Ctrl+S sauvegarde · Ctrl+Z examine l’annulation · Ctrl+Y ou Ctrl+Maj+Z examine le rétablissement. Dans un module, Appliquer confirme l’historique. Les champs de texte gardent leur annulation habituelle."</p>
@@ -490,6 +478,26 @@ pub fn AuthoringControls() -> impl IntoView {
                 </section>
             </div>
         </details>
+    }
+}
+
+#[component]
+fn AuthoringTabs(
+    active_tab: RwSignal<AuthoringTab>,
+    scroll_positions: StoredValue<[i32; 8]>,
+) -> impl IntoView {
+    view! {
+        <nav class="authoring-main-tabs" aria-label="Choisir un outil d’édition">
+            {AuthoringTab::ALL.into_iter().map(move |tab| view! {
+                <button type="button" data-authoring-tab-button=tab.key() title=tab.label()
+                    aria-current=move || if active_tab.get() == tab { "page" } else { "false" }
+                    on:click=move |_| {
+                        super::authoring_brush_pointer::cancel();
+                        remember_panel_scroll(scroll_positions, active_tab);
+                        active_tab.set(tab);
+                    }><svg class="authoring-tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=tab.icon()/></svg><span>{tab.label()}</span></button>
+            }).collect_view()}
+        </nav>
     }
 }
 
@@ -674,7 +682,7 @@ fn replace_session_projection(
     // A different session is not the next revision of the existing terrain.
     // Invalidate only after host acceptance; never enqueue its document into
     // the old Bevy world. The fresh mount inspects the retained native session.
-    super::authoring_viewport::observe(None, None);
+    super::authoring_viewport::observe(None);
     state.set(Some(result));
     status.set("Changement de session : reconstruction de la projection".into());
     if let Err(error) = reload_projection() {
@@ -830,12 +838,11 @@ fn restore_session(authoring_route: bool, send: Callback<Result<AuthoringRequest
 fn observe_result(state: &AuthoringState) -> Result<(), String> {
     super::authoring_raster::observe(state);
     let terrain = super::authoring_scene::observe(state)?;
-    let identity = super::authoring_playtest::observe(state)?;
     super::authoring_vegetation::observe(state);
     super::authoring_path_projection::observe(state);
     super::authoring_building_projection::observe(state);
     super::authoring_assets::placements::observe(state);
-    super::authoring_viewport::observe(terrain.as_ref(), identity);
+    super::authoring_viewport::observe(terrain.as_ref());
     Ok(())
 }
 
@@ -933,22 +940,6 @@ fn session_status(state: &AuthoringState) -> &'static str {
     } else {
         "Carte sauvegardée · brouillons locaux non inclus"
     }
-}
-
-pub(super) fn prepare_playtest(state: Option<AuthoringState>) -> Result<AuthoringRequest, String> {
-    if !super::embedded_playtest_available() {
-        return Err(super::EMBEDDED_PLAYTEST_RETIRED.into());
-    }
-    let state = state.ok_or("Ouvrir une zone avant de jouer")?;
-    let document = state
-        .document
-        .as_ref()
-        .ok_or("Ouvrir une zone avant de jouer")?;
-    let expected_hash = state.zone_head.as_ref().map_or_else(
-        || document.content_hash().map_err(|error| error.to_string()),
-        forge_project::zone_authoring::ZoneAuthoringHead::content_hash,
-    )?;
-    Ok(AuthoringRequest::StartPlaytest { expected_hash })
 }
 
 fn prepare_brush(

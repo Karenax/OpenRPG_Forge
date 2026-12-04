@@ -22,15 +22,16 @@ use std::{
 };
 
 const LIMIT: usize = 16 * 1024;
+const MAX_CONFIG_BYTES: usize = 8 * 1024;
 const CAMPAIGN_IDENTITY_VERSION: u16 = 1;
-const TWO_PLAYER_WIRE_VERSION: u16 = 5;
-const PARTY_WIRE_VERSION: u16 = 6;
+const TWO_PLAYER_WIRE_VERSION: u16 = 7;
+const PARTY_WIRE_VERSION: u16 = 8;
 const HOST_DISCONNECTED_REASON: &str = "L’hôte vous a déconnecté. Demandez-lui un nouveau code.";
 const COOPERATIVE_ACCELERATION_MPS2: f32 = 96.0;
 
 pub(super) fn configure_motion_start(
     profile: &mut forge_project::PlayerControllerProfileDocument,
-    _endpoint: &str,
+    #[cfg_attr(not(feature = "qualification"), allow(unused_variables))] endpoint: &str,
 ) -> Result<(), String> {
     #[cfg(feature = "qualification")]
     if let Some(variant) = std::env::var_os("FORGE_COOP_QUALIFY_MOTION_START") {
@@ -45,7 +46,7 @@ pub(super) fn configure_motion_start(
             }
         }
         eprintln!(
-            "Cooperative motion qualification endpoint={_endpoint} variant={} acceleration_mps2={} walk_speed_mps={} braking_mps2={}",
+            "Cooperative motion qualification endpoint={endpoint} variant={} acceleration_mps2={} walk_speed_mps={} braking_mps2={}",
             variant.to_string_lossy(),
             controller.acceleration_mps2,
             controller.walk_speed_mps,
@@ -68,11 +69,17 @@ fn wire_version(player_count: usize) -> u16 {
     if std::env::var_os("FORGE_COOP_QUALIFY_MOTION_START").is_some_and(|mode| mode == "baseline") {
         return if player_count == 2 { 3 } else { 4 };
     }
-    if player_count == 2 {
+    let base = if player_count == 2 {
         TWO_PLAYER_WIRE_VERSION
     } else {
         PARTY_WIRE_VERSION
-    }
+    };
+    let movement = super::configured_movement().unwrap_or_default();
+    // Campaign identity stays stable. Clients must share the host's motion settings.
+    base + 2
+        * (u16::from(movement.sprint_speed - 1)
+            * u16::from(forge_project::workspace::launcher::PlayerMovement::MAX_MULTIPLIER)
+            + u16::from(movement.jump_height - 1))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -128,6 +135,10 @@ enum Request {
     },
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a field reference to skip_serializing_if."
+)]
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -256,7 +267,7 @@ impl Snapshot {
         )
     }
 
-    fn apply_motion(&mut self, motion: MotionState) -> bool {
+    fn apply_motion(&mut self, motion: &MotionState) -> bool {
         if self.presence_revision != Some(motion.presence_revision)
             || self.tick >= motion.tick
             || self.players.len() != motion.players().len()
@@ -360,6 +371,13 @@ enum Link {
 }
 
 impl Link {
+    fn complete_admission(&mut self) -> bool {
+        match self {
+            Self::Tcp(_) => true,
+            Self::Quic(link) => link.complete_admission(),
+        }
+    }
+
     fn disconnect_by_host(&mut self) {
         let _ = self.queue(&Response::Refused {
             reason: HOST_DISCONNECTED_REASON.into(),
@@ -396,7 +414,7 @@ impl Link {
         matches!(self, Self::Quic(link) if link.supports_motion_datagrams())
     }
 
-    fn queue_motion(&self, datagram: MotionDatagram) -> io::Result<()> {
+    fn queue_motion(&self, datagram: &MotionDatagram) -> io::Result<()> {
         match self {
             Self::Quic(link) => link.queue_motion(datagram),
             Self::Tcp(_) => Err(io::ErrorKind::Unsupported.into()),
@@ -482,21 +500,31 @@ impl TcpLink {
 }
 
 fn read_config<T: DeserializeOwned>(path: &Path) -> Result<T, Box<dyn std::error::Error>> {
-    let mut data = Vec::new();
-    File::open(path)?.take(8193).read_to_end(&mut data)?;
-    if data.len() > 8192 {
-        return Err("Cooperative configuration exceeds limit".into());
-    }
-    let config = serde_json::from_slice(&data)?;
-    if std::env::var_os("FORGE_COOPERATIVE_CONFIG").as_deref() == Some(path.as_os_str()) {
+    Ok(serde_json::from_slice(&read_config_bytes(path)?)?)
+}
+
+pub(super) fn read_config_bytes(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let transient =
+        std::env::var_os("FORGE_COOPERATIVE_CONFIG").as_deref() == Some(path.as_os_str());
+    if transient {
         let expected = std::env::current_dir()?.join("cooperative-launch.json");
         forge_delivery::manifest::safe_chain(path)?;
         if path.canonicalize()? != expected.canonicalize()? {
             return Err("Configuration temporaire hors session.".into());
         }
+    }
+    let mut data = Vec::new();
+    let read = File::open(path)?
+        .take((MAX_CONFIG_BYTES + 1) as u64)
+        .read_to_end(&mut data);
+    if transient {
         std::fs::remove_file(path)?;
     }
-    Ok(config)
+    read?;
+    if data.len() > MAX_CONFIG_BYTES {
+        return Err("Cooperative configuration exceeds limit".into());
+    }
+    Ok(data)
 }
 
 fn valid_key(key: &str) -> bool {
@@ -555,6 +583,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "The snapshot must copy the exact received coordinates."
+    )]
     fn newer_motion_cannot_replace_presence_or_durable_state() {
         let player = Player {
             online: true,
@@ -584,14 +616,14 @@ mod tests {
         moved.applied = 5;
         let motion = MotionState::new(12, 3, [moved, player.motion()].into_iter()).unwrap();
         let wrong_roster = MotionState::new(12, 3, [moved; 4].into_iter()).unwrap();
-        assert!(!snapshot.apply_motion(wrong_roster));
+        assert!(!snapshot.apply_motion(&wrong_roster));
         let mut old_presence = motion;
         old_presence.presence_revision = 2;
-        assert!(!snapshot.apply_motion(old_presence));
-        assert!(snapshot.apply_motion(motion));
+        assert!(!snapshot.apply_motion(&old_presence));
+        assert!(snapshot.apply_motion(&motion));
         let mut old_motion = motion;
         old_motion.tick = 11;
-        assert!(!snapshot.apply_motion(old_motion));
+        assert!(!snapshot.apply_motion(&old_motion));
         assert_eq!(snapshot.players[0].position, [2.0, 0.0, 0.0]);
         assert_eq!(snapshot.players[0].applied, 5);
         assert!(snapshot.players[0].online);

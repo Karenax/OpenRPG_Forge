@@ -1,23 +1,9 @@
-//! Persistent zone start and explicit temporary launch overrides use separate commands.
+//! Edit the persisted starting point of the current zone.
 use forge_project::authoring::{AuthoringRequest, AuthoringState, playtest::PlaytestStart};
 use leptos::prelude::*;
 
 #[component]
-pub(super) fn PlaytestActions(
-    state: RwSignal<Option<AuthoringState>>,
-    busy: RwSignal<bool>,
-    send: Callback<Result<AuthoringRequest, String>>,
-) -> impl IntoView {
-    view! {
-        <div class="authoring-play-actions" role="group" aria-label="Tester la zone">
-            <button class="authoring-play" disabled=move || busy.get() || state.get().is_none_or(|s| s.document.is_none() || s.playtest_hash.is_some()) on:click=move |_| send.run(super::authoring_controls::prepare_playtest(state.get_untracked()))>"Jouer"</button>
-            <button disabled=move || busy.get() || state.get().is_none_or(|s| s.playtest_hash.is_none()) on:click=move |_| send.run(stop(state.get_untracked()))>"Retour à l’édition"</button>
-        </div>
-    }
-}
-
-#[component]
-pub(super) fn PlaytestControls(
+pub(super) fn ZoneStartControls(
     state: RwSignal<Option<AuthoringState>>,
     busy: RwSignal<bool>,
     send: Callback<Result<AuthoringRequest, String>>,
@@ -65,27 +51,13 @@ pub(super) fn PlaytestControls(
                 .is_none_or(|s| s.document.is_none() || s.playtest_hash.is_some())
     };
     view! {
-        <div class="authoring-playtest-settings" style="display:grid;gap:0.5rem">
-            <Show when=move || state.get().and_then(|s| s.last_playtest_diagnostics).is_some()>
-                <details><summary>"Bilan du dernier test"</summary>
-                <output aria-live="polite">{move || state.get().and_then(|s| s.last_playtest_diagnostics).map(|report| format!(
-                    "Dernier playtest · tick {} · position finale ({:.2}, {:.2}, {:.2}) m · au sol {} · simulation prête {} · {} contact(s) · {} · {}",
-                    report.fixed_tick,
-                    report.final_position_m[0], report.final_position_m[1], report.final_position_m[2],
-                    report.grounded, report.simulation_ready, report.collisions,
-                    report.end_reason, report.runtime_status,
-                ))}</output>
-                </details>
-            </Show>
-            <details style="grid-column:1/-1">
+        <div class="authoring-playtest-settings">
+            <details>
                 <summary>"Départ de la zone"</summary>
                 <output>{move || state.get().and_then(|s| s.zone_head).and_then(|h| h.corrections.start)
                     .map_or_else(|| "Aucun départ enregistré pour cette zone.".into(), |p| format!("Départ de zone accepté : {}", super::authoring_start_label::describe(Some(&p))))}</output>
                 <label>"Départ X (m)"<input type="number" step="0.1" disabled=disabled prop:value=move || x.get() on:input=move |e| { x.set(event_target_value(&e)); super::authoring_shortcuts::cancel_preview(); }/></label>
                 <label>"Départ Z (m)"<input type="number" step="0.1" disabled=disabled prop:value=move || z.get() on:input=move |e| { z.set(event_target_value(&e)); super::authoring_shortcuts::cancel_preview(); }/></label>
-                <Show when=super::embedded_playtest_available>
-                    <button disabled=disabled on:click=move |_| send.run(prepare(state.get_untracked(), &x.get_untracked(), &z.get_untracked()))>"Jouer à cet endroit"</button>
-                </Show>
                 <label>"Cap du départ enregistré (°)"<input type="number" step="1" disabled=disabled prop:value=move || facing.get() on:input=move |e| { facing.set(event_target_value(&e)); super::authoring_shortcuts::cancel_preview(); }/></label>
                 <button disabled=disabled on:click=move |_| {
                     if let Err(error) = super::authoring_start_pick::arm(state, busy, x, z, facing, pick_message) {
@@ -108,16 +80,6 @@ pub(super) fn PlaytestControls(
             </details>
         </div>
     }
-}
-
-fn stop(state: Option<AuthoringState>) -> Result<AuthoringRequest, String> {
-    let state = state.ok_or("Aucune zone")?;
-    let identity = state.playtest_identity.ok_or("Playtest non initialisé")?;
-    let diagnostics = super::authoring_input::exit_diagnostics(identity)
-        .ok_or("Aucun bilan runtime disponible : attendre l’initialisation du playtest")?;
-    Ok(AuthoringRequest::StopPlaytest {
-        diagnostics: Some(diagnostics),
-    })
 }
 
 fn prepare_saved(
@@ -146,36 +108,4 @@ fn prepare_saved(
         serde_json::to_string(&(head.content_hash()?, start)).map_err(|e| e.to_string())?;
     head.prepare_start(start, forge_core::CommandId::deterministic(identity))
         .map(|request| AuthoringRequest::PreviewZone { request })
-}
-
-fn prepare(state: Option<AuthoringState>, x: &str, z: &str) -> Result<AuthoringRequest, String> {
-    let start = PlaytestStart {
-        x_m: x.parse().map_err(|_| "Coordonnée X invalide")?,
-        z_m: z.parse().map_err(|_| "Coordonnée Z invalide")?,
-        facing_degrees: None,
-    };
-    prepare_at(state, start)
-}
-
-pub(super) fn prepare_at(
-    state: Option<AuthoringState>,
-    start: PlaytestStart,
-) -> Result<AuthoringRequest, String> {
-    if state.as_ref().is_some_and(|s| s.playtest_hash.is_some()) {
-        return Err("Revenir en édition avant de choisir un autre départ".into());
-    }
-    let document = state
-        .as_ref()
-        .and_then(|s| s.document.as_ref())
-        .ok_or("Aucune zone")?;
-    start.validate(document)?;
-    let AuthoringRequest::StartPlaytest { expected_hash } =
-        super::authoring_controls::prepare_playtest(state)?
-    else {
-        return Err("Préparation du playtest incohérente".into());
-    };
-    Ok(AuthoringRequest::StartPlaytestAt {
-        expected_hash,
-        start,
-    })
 }

@@ -16,9 +16,9 @@ use bevy::{
     window::ExitCondition,
     winit::WinitPlugin,
 };
+use forge_assets::source_ocean_package::OceanPackage;
 use forge_engine::source_ocean::{self, PreparedOcean, Targets};
 use forge_engine::source_water_schedule::OceanComputeSet;
-use forge_assets::source_ocean_package::OceanPackage;
 use std::{
     error::Error,
     fs,

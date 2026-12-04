@@ -17,11 +17,22 @@ use std::{
 };
 
 type AssetKey = (forge_core::AssetId, forge_core::ContentHash);
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CarrierKind {
     Ordinary,
     Graph,
     Decal,
+    Fragment,
+}
+
+impl CarrierKind {
+    const fn uses_source_route(self) -> bool {
+        matches!(self, Self::Graph | Self::Decal)
+    }
+
+    const fn uses_world_asset_loader(self) -> bool {
+        matches!(self, Self::Ordinary | Self::Fragment)
+    }
 }
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PlacementSystems {
@@ -327,25 +338,6 @@ pub(super) fn preview_active() -> bool {
             .with(|desired| ACCEPTED.with(|accepted| *desired.borrow() == *accepted.borrow()))
 }
 
-pub(crate) fn accepted_projection(
-    expected: &[ManualPlacement],
-    head_hash: forge_core::ContentHash,
-) -> bool {
-    !PREVIEW_ACTIVE.with(Cell::get)
-        && ACCEPTED_HEAD.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .is_none_or(|head| head.content_hash() == Ok(head_hash))
-        })
-        && ACCEPTED.with(|accepted| accepted.borrow().as_slice() == expected)
-        && DESIRED.with(|desired| desired.borrow().as_slice() == expected)
-        && REQUEST.with(|request| request.borrow().is_none())
-        && READY.with(Cell::get)
-        && super::imported_scene::ready() == Ok(true)
-        && super::fish_stand_scene::ready() == Ok(true)
-        && super::fish_props_scene::ready() == Ok(true)
-}
-
 pub(crate) fn proposal(
     state: &AuthoringState,
     receipt: &forge_project::zone_authoring::session::ZoneReceipt,
@@ -615,6 +607,11 @@ fn placement_budget_bytes() -> usize {
         ) else {
             return FALLBACK;
         };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "The browser reports a finite nonnegative estimate, rounded down and saturated to addressable bytes."
+        )]
         let read = |key: &str| {
             js_sys::Reflect::get(&memory, &wasm_bindgen::JsValue::from_str(key))
                 .ok()
@@ -625,10 +622,10 @@ fn placement_budget_bytes() -> usize {
         let (Some(limit), Some(used)) = (read("jsHeapSizeLimit"), read("usedJSHeapSize")) else {
             return FALLBACK;
         };
-        return limit
+        limit
             .saturating_sub(used)
             .saturating_div(2)
-            .min(HALF_HEAP_CAP);
+            .min(HALF_HEAP_CAP)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1080,6 +1077,10 @@ fn sync_visibility(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The Bevy system provides separate views of ordinary, source graph and decal entities."
+)]
 fn qualify(
     state: &mut Projection,
     commands: &mut Commands,
@@ -1094,6 +1095,7 @@ fn qualify(
     )>,
     decal_status: &Query<&super::source_decal_placement::Status>,
 ) -> Result<bool, String> {
+    use super::source_graph_placement::DrawStatus;
     let (instances, spawner) = instance_lookup;
     for object in &mut state.objects {
         if object.kind == CarrierKind::Decal {
@@ -1116,7 +1118,6 @@ fn qualify(
         if object.handle.is_none() {
             if let Ok((status, frame, draw)) = source_status.get(object.root) {
                 qualify_source(status, frame)?;
-                use super::source_graph_placement::DrawStatus;
                 match draw {
                     Some(DrawStatus::Refused(reason)) => {
                         return Err(format!("Rendu du placement source refusé : {reason}"));
@@ -1169,65 +1170,68 @@ fn qualify(
             commands,
         )?;
         if frame.is_some() {
-            let mut primitives = Vec::new();
-            let parts = spawner
-                .iter_instance_entities(**instance)
-                .collect::<Vec<_>>();
-            for &entity in &parts {
-                if nodes
-                    .get(entity)
-                    .is_ok_and(|(_, _, mesh, _, _)| mesh.is_some())
-                    && super::preview::is_collision(
-                        entity,
-                        object.root,
-                        &object.name,
-                        object.layout,
-                        nodes,
-                    )
-                {
-                    let geometry = super::preview::collision_geometry(
-                        entity,
-                        object.root,
-                        &object.name,
-                        object.layout,
-                        nodes,
-                        collision_extras,
-                    )?
-                    .ok_or("Collision refusée : rôle source non résolu.")?;
-                    primitives.push(entity);
-                    commands
-                        .entity(entity)
-                        .insert((forge_engine::ManualPlacementCollision(object.id), geometry));
-                }
-                if nodes
-                    .get(entity)
-                    .is_ok_and(|(_, _, mesh, _, _)| mesh.is_some())
-                    && super::preview::is_renderable(
-                        entity,
-                        object.root,
-                        &object.name,
-                        object.layout,
-                        nodes,
-                    )
-                {
-                    commands
-                        .entity(entity)
-                        .insert(selection::PlacementPart(object.id));
-                }
-            }
-            commands
-                .entity(object.root)
-                .insert(forge_engine::ManualPlacementCollisionExpected {
-                    placement: object.id,
-                    primitives,
-                });
-            object.parts = parts;
+            let parts = spawner.iter_instance_entities(**instance).collect();
+            register_placement_parts(object, parts, commands, nodes, collision_extras)?;
         }
         // A failed source collision declaration must be retried/refused, never
         // skipped next frame because visual framing alone was already cached.
         object.frame = frame;
     }
     Ok(state.objects.iter().all(|o| o.frame.is_some()))
+}
+
+fn register_placement_parts(
+    object: &mut Object,
+    parts: Vec<Entity>,
+    commands: &mut Commands,
+    nodes: &super::preview::PreviewNodes,
+    collision_extras: &Query<&bevy::gltf::GltfExtras>,
+) -> Result<(), String> {
+    let mut primitives = Vec::new();
+    for &entity in &parts {
+        if nodes
+            .get(entity)
+            .is_ok_and(|(_, _, mesh, _, _)| mesh.is_some())
+            && super::preview::is_collision(entity, object.root, &object.name, object.layout, nodes)
+        {
+            let geometry = super::preview::collision_geometry(
+                entity,
+                object.root,
+                &object.name,
+                object.layout,
+                nodes,
+                collision_extras,
+            )?
+            .ok_or("Collision refusée : rôle source non résolu.")?;
+            primitives.push(entity);
+            commands
+                .entity(entity)
+                .insert((forge_engine::ManualPlacementCollision(object.id), geometry));
+        }
+        if nodes
+            .get(entity)
+            .is_ok_and(|(_, _, mesh, _, _)| mesh.is_some())
+            && super::preview::is_renderable(
+                entity,
+                object.root,
+                &object.name,
+                object.layout,
+                nodes,
+            )
+        {
+            commands
+                .entity(entity)
+                .insert(selection::PlacementPart(object.id));
+        }
+    }
+    commands
+        .entity(object.root)
+        .insert(forge_engine::ManualPlacementCollisionExpected {
+            placement: object.id,
+            primitives,
+        });
+    object.parts = parts;
+    Ok(())
 }
 
 fn object_id(id: forge_core::EntityId) -> String {
@@ -1340,6 +1344,56 @@ fn publish_diagnostic(state: &Projection, nodes: &DiagnosticNodes) {
 
 type PreparedAssets =
     BTreeMap<AssetKey, (String, Vec<u8>, super::preview::SceneLayout, CarrierKind)>;
+
+fn layout_for_carrier(
+    kind: CarrierKind,
+    layout: super::preview::SceneLayout,
+) -> super::preview::SceneLayout {
+    if kind == CarrierKind::Fragment {
+        super::preview::SceneLayout::SourceFragment
+    } else {
+        layout
+    }
+}
+
+fn classify_carrier(bytes: &[u8]) -> Result<CarrierKind, String> {
+    let budget = forge_engine::source_graph_route::carrier_budget();
+    let decal = forge_assets::source_decal_glb::source_decal_declared_in_glb(bytes, budget)?;
+    let fragment =
+        forge_assets::source_fragment_glb::source_fragment_declared_in_glb(bytes, budget)?;
+    let graph_declared =
+        forge_assets::source_graph_glb::source_graph_declared_in_glb(bytes, budget)?;
+    if decal && fragment {
+        return Err(
+            "GLB refusé : il déclare simultanément un carrier source decal et source fragment."
+                .into(),
+        );
+    }
+    if graph_declared && (decal || fragment) {
+        return Err("GLB refusé : plusieurs carriers source se disputent le rendu.".into());
+    }
+    if decal {
+        return Ok(CarrierKind::Decal);
+    }
+    if fragment {
+        if !forge_assets::source_fragment_glb::source_fragment_has_only_lod0_in_glb(bytes, budget)?
+        {
+            return Err(
+                "GLB source fragment refusé : les LOD non zéro ne peuvent pas être superposés."
+                    .into(),
+            );
+        }
+        return Ok(CarrierKind::Fragment);
+    }
+    Ok(
+        if forge_engine::source_graph_route::read(bytes)?.is_some() {
+            CarrierKind::Graph
+        } else {
+            CarrierKind::Ordinary
+        },
+    )
+}
+
 async fn prepare_geometry(
     placements: &[ManualPlacement],
     epoch: u64,
@@ -1385,17 +1439,9 @@ async fn prepare_geometry(
                     .await
                     .map_err(|e| format!("Catalogue : {kit_error}; Modèle installé : {e}"))?,
             };
-            let kind = if forge_assets::source_decal_glb::source_decal_declared_in_glb(
-                &bytes,
-                forge_engine::source_graph_route::carrier_budget(),
-            )? {
-                CarrierKind::Decal
-            } else if forge_engine::source_graph_route::read(&bytes)?.is_some() {
-                CarrierKind::Graph
-            } else {
-                CarrierKind::Ordinary
-            };
-            if kind != CarrierKind::Ordinary
+            let kind = classify_carrier(&bytes)?;
+            let layout = layout_for_carrier(kind, layout);
+            if kind.uses_source_route()
                 && matches!(
                     layout,
                     super::preview::SceneLayout::ModuleStaticTriangles { .. }
@@ -1429,14 +1475,15 @@ impl Projection {
                 key.0,
                 key.1
             );
-            let (handle, source) = if kind != CarrierKind::Ordinary {
-                (None, Some(std::sync::Arc::<[u8]>::from(bytes)))
-            } else {
+            let (handle, source) = if kind.uses_world_asset_loader() {
                 super::preview::insert(&path, bytes);
                 let handle: Handle<WorldAsset> = server.load(
                     GltfAssetLabel::Scene(0).from_asset(format!("authoring-preview://{path}")),
                 );
                 (Some(handle), None)
+            } else {
+                debug_assert!(kind.uses_source_route());
+                (None, Some(std::sync::Arc::<[u8]>::from(bytes)))
             };
             self.assets.insert(
                 key,
@@ -1451,6 +1498,84 @@ impl Projection {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glb(document: &serde_json::Value) -> Vec<u8> {
+        let mut json = serde_json::to_vec(document).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let total = 12 + 8 + json.len();
+        let mut raw = Vec::with_capacity(total);
+        raw.extend_from_slice(b"glTF");
+        raw.extend_from_slice(&2_u32.to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(total).unwrap().to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(json.len()).unwrap().to_le_bytes());
+        raw.extend_from_slice(b"JSON");
+        raw.extend_from_slice(&json);
+        raw
+    }
+
+    #[test]
+    fn source_fragment_stays_on_world_asset_route_and_gets_own_layout() {
+        assert!(!CarrierKind::Fragment.uses_source_route());
+        assert!(CarrierKind::Fragment.uses_world_asset_loader());
+        assert!(CarrierKind::Graph.uses_source_route());
+        assert!(!CarrierKind::Graph.uses_world_asset_loader());
+        assert_eq!(
+            layout_for_carrier(
+                CarrierKind::Fragment,
+                super::super::preview::SceneLayout::CatalogLod0,
+            ),
+            super::super::preview::SceneLayout::SourceFragment
+        );
+        assert_eq!(
+            layout_for_carrier(
+                CarrierKind::Ordinary,
+                super::super::preview::SceneLayout::CatalogLod0,
+            ),
+            super::super::preview::SceneLayout::CatalogLod0
+        );
+    }
+
+    #[test]
+    fn mixed_decal_and_fragment_carriers_are_refused_before_route_selection() {
+        let mixed = glb(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_fragment"
+            ],
+            "extensionsRequired": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_fragment"
+            ],
+            "materials": [{
+                "extensions": {
+                    "OPENRPG_source_decal": {},
+                    "OPENRPG_source_fragment": {}
+                }
+            }]
+        }));
+        let error = classify_carrier(&mixed).unwrap_err();
+        assert!(error.contains("simultanément"));
+    }
+
+    #[test]
+    fn source_fragment_with_nonzero_lod_is_refused_before_world_loader() {
+        let fragment = glb(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["OPENRPG_source_fragment"],
+            "extensionsRequired": ["OPENRPG_source_fragment"],
+            "materials": [{"extensions": {"OPENRPG_source_fragment": {}}}],
+            "nodes": [{"name": "sm_Anvil_01a_LOD0"}, {"name": "sm_Anvil_01a_LOD1"}],
+            "meshes": [{"name": "sm_Anvil_01a_LOD0"}]
+        }));
+        let error = classify_carrier(&fragment).unwrap_err();
+        assert!(error.contains("LOD non zéro"));
     }
 }
 

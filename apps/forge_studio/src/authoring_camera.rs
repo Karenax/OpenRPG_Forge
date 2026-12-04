@@ -21,6 +21,7 @@ struct Navigation {
 enum PreviewNavigation {
     Frame(Vec3, f32),
     FrameFrom(Vec3, Vec3),
+    FocusObject(Vec3, f32),
     Focus(Vec3, Vec3),
     Leave,
 }
@@ -41,7 +42,7 @@ pub(super) fn frame_preview(pivot: Vec3, distance: f32) {
 pub(super) fn frame_preview_from(pivot: Vec3, eye: Vec3) {
     if pivot.is_finite() && eye.is_finite() && (eye - pivot).xz().length_squared() > 0.0001 {
         INPUT.with(|input| {
-            input.borrow_mut().preview = Some(PreviewNavigation::FrameFrom(pivot, eye))
+            input.borrow_mut().preview = Some(PreviewNavigation::FrameFrom(pivot, eye));
         });
     }
 }
@@ -53,10 +54,9 @@ pub(super) fn leave_preview() {
 /// Focus a real object without entering the disposable-asset preview camera mode.
 pub(super) fn focus_object(pivot: Vec3, distance: f32) {
     if pivot.is_finite() && distance.is_finite() && distance > 0.0 {
-        focus_from(
-            pivot,
-            pivot + Vec3::new(0.6, 0.3, 1.0).normalize() * distance,
-        );
+        INPUT.with(|input| {
+            input.borrow_mut().preview = Some(PreviewNavigation::FocusObject(pivot, distance));
+        });
     }
 }
 
@@ -186,11 +186,12 @@ pub(super) struct CameraState {
     initial: Option<Transform>,
     pivot: Vec3,
     before_preview: Option<(Transform, Vec3)>,
+    distance: super::authoring_camera_distance::DistanceState,
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
 pub(super) fn navigate(
-    mut cameras: Query<&mut Transform, EditorCameraFilter>,
+    mut cameras: Query<(&mut Transform, Option<&Projection>), EditorCameraFilter>,
     terrain: Option<Res<forge_engine::TerrainRuntimeState>>,
     sampled: Option<Res<forge_engine::sampled_terrain_physics::SampledTerrainPhysicsState>>,
     streamed: Option<Res<forge_engine::cell_streaming::ResidentSampledTerrain>>,
@@ -202,7 +203,7 @@ pub(super) fn navigate(
         cancel();
         return;
     }
-    let Ok(mut camera) = cameras.single_mut() else {
+    let Ok((mut camera, projection)) = cameras.single_mut() else {
         return;
     };
     let plan = sampled
@@ -218,7 +219,13 @@ pub(super) fn navigate(
             return;
         }
     };
-    navigate_camera(&mut camera, &mut state, bounds);
+    let near = match projection {
+        Some(Projection::Perspective(lens)) if lens.near.is_finite() && lens.near > 0.0 => {
+            lens.near
+        }
+        _ => 0.25,
+    };
+    navigate_camera(&mut camera, &mut state, bounds, near);
     if let Some(observer) = observer.as_mut() {
         observer.position_xz_m = [f64::from(state.pivot.x), f64::from(state.pivot.z)];
         for (index, coordinate) in observer.position_xz_m.iter_mut().enumerate() {
@@ -278,7 +285,12 @@ impl CameraBounds {
     }
 }
 
-fn navigate_camera(camera: &mut Transform, state: &mut CameraState, bounds: CameraBounds) {
+fn navigate_camera(
+    camera: &mut Transform,
+    state: &mut CameraState,
+    bounds: CameraBounds,
+    near: f32,
+) {
     if state.initial.is_none() {
         state.initial = Some(*camera);
         state.pivot = bounds.pivot;
@@ -291,33 +303,54 @@ fn navigate_camera(camera: &mut Transform, state: &mut CameraState, bounds: Came
         pending
     });
     if let Some(preview) = input.preview {
-        let focus = matches!(preview, PreviewNavigation::Focus(..));
+        let focus = matches!(
+            preview,
+            PreviewNavigation::Focus(..) | PreviewNavigation::FocusObject(..)
+        );
         let framing = match preview {
-            PreviewNavigation::Frame(pivot, distance) => Some((
-                pivot,
-                pivot + Vec3::new(0.6, 0.3, 1.0).normalize() * distance,
-            )),
-            PreviewNavigation::FrameFrom(pivot, eye) | PreviewNavigation::Focus(pivot, eye) => {
-                Some((pivot, eye))
+            PreviewNavigation::Frame(pivot, distance)
+            | PreviewNavigation::FocusObject(pivot, distance) => {
+                let (distance, minimum) = if distance < 4.0 {
+                    super::authoring_camera_distance::inspection_distances(distance, near)
+                } else {
+                    (distance, None)
+                };
+                Some((
+                    pivot,
+                    pivot + Vec3::new(0.6, 0.3, 1.0).normalize() * distance,
+                    minimum,
+                ))
             }
+            PreviewNavigation::FrameFrom(pivot, eye) => Some((
+                pivot,
+                eye,
+                super::authoring_camera_distance::oriented_preview_minimum((eye - pivot).length()),
+            )),
+            PreviewNavigation::Focus(pivot, eye) => Some((pivot, eye, None)),
             PreviewNavigation::Leave => None,
         };
-        if let Some((pivot, eye)) = framing {
+        if let Some((pivot, eye, minimum)) = framing {
             if focus {
                 state.before_preview = None;
+                state.distance.focus(minimum);
             } else if state.before_preview.is_none() {
                 state.before_preview = Some((*camera, state.pivot));
+            }
+            if !focus {
+                state.distance.preview(minimum);
             }
             state.pivot = pivot;
             *camera = Transform::from_translation(eye).looking_at(pivot, Vec3::Y);
         } else if let Some((previous, pivot)) = state.before_preview.take() {
             *camera = previous;
             state.pivot = pivot;
+            state.distance.leave_preview();
         }
         return;
     }
     if input.reset {
         state.before_preview = None;
+        state.distance.reset();
         if let Some(initial) = state.initial {
             *camera = initial;
         }
@@ -329,7 +362,8 @@ fn navigate_camera(camera: &mut Transform, state: &mut CameraState, bounds: Came
         return;
     }
     let offset = camera.translation - state.pivot;
-    let distance = offset.length().max(4.0);
+    let minimum = state.distance.minimum();
+    let distance = offset.length().max(minimum);
     let yaw = offset.x.atan2(offset.z) - input.orbit.x.clamp(-200.0, 200.0) * 0.005;
     let pitch = ((offset.y / distance).clamp(-1.0, 1.0).asin()
         + input.orbit.y.clamp(-200.0, 200.0) * 0.005)
@@ -340,10 +374,15 @@ fn navigate_camera(camera: &mut Transform, state: &mut CameraState, bounds: Came
         + forward * input.pan.y.clamp(-200.0, 200.0))
         * distance
         * 0.002;
-    state.pivot.x = state.pivot.x.clamp(bounds.minimum.x, bounds.maximum.x);
-    state.pivot.z = state.pivot.z.clamp(bounds.minimum.y, bounds.maximum.y);
-    let distance =
-        (distance * input.zoom.clamp(-1.0, 1.0).exp()).clamp(4.0, bounds.maximum_distance.max(4.0));
+    let [x, z] = state.distance.clamp_pivot(
+        [state.pivot.x, state.pivot.z],
+        [bounds.minimum.x, bounds.minimum.y],
+        [bounds.maximum.x, bounds.maximum.y],
+    );
+    state.pivot.x = x;
+    state.pivot.z = z;
+    let distance = (distance * input.zoom.clamp(-1.0, 1.0).exp())
+        .clamp(minimum, bounds.maximum_distance.max(minimum));
     camera.translation = state.pivot
         + distance
             * Vec3::new(

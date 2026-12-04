@@ -92,7 +92,7 @@ pub(crate) fn AssetReferences(selection: RwSignal<Option<AssetSelection>>) -> im
         <button type="button" disabled=move||busy.get() || page.get().is_none_or(|page|page.offset+page.assets.len()>=page.matched) on:click=move |_|if let Some(page)=page.get_untracked(){search(page.offset+12);}>"Résultats suivants"</button>
         <button type="button" disabled=move||selection.get().is_none() on:click=move |_|selection.set(None)>"Retirer les références du plan"</button>
         <label><input type="checkbox" disabled=move||selection.get().is_none() prop:checked=move||selection.get().is_some_and(|selected|selected.allow_placement) on:change=move|event|selection.update(|selected|if let Some(selected)=selected {selected.allow_placement=event_target_checked(&event);})/>"Autoriser l’ajout de ces modèles dans la région choisie"</label>
-        <Show when=move||!diagnostic.get().is_empty()><details><summary>"Diagnostics de la bibliothèque"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{move||diagnostic.get()}</pre></details></Show>
+        <Show when=move||!diagnostic.get().is_empty()><details><summary>"Diagnostics de la bibliothèque"</summary><pre class="forge-diagnostic-output">{move||diagnostic.get()}</pre></details></Show>
     </details>}
 }
 

@@ -1,6 +1,49 @@
 #![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
 
+#[must_use]
+pub fn has_embedded_script_reference(html: &str, name: &str, script: &[u8]) -> bool {
+    if script.is_empty() {
+        return false;
+    }
+    if html.contains(&format!("src=\"{name}\"")) {
+        return true;
+    }
+    let hash = forge_core::bytes_sha256(script).to_string();
+    html.contains(&format!("src=\"{name}?v={}\"", &hash[..16]))
+}
+
+#[must_use]
+pub fn has_codex_payloads(
+    script: &[u8],
+    has_asset: impl Fn(&str) -> bool,
+    require_text_only: bool,
+) -> bool {
+    let Some(manifest) = std::str::from_utf8(script)
+        .ok()
+        .and_then(|script| script.lines().next())
+        .and_then(|line| line.strip_prefix("window.FORGE_CODEX = "))
+        .and_then(|line| line.strip_suffix(';'))
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    else {
+        return false;
+    };
+    if require_text_only && manifest["illustrationsWithheld"].as_bool() != Some(true) {
+        return false;
+    }
+    ["guide", "bestiaire"].into_iter().all(|section| {
+        let Some(name) = manifest["files"][section].as_str() else {
+            return false;
+        };
+        let fingerprint = name
+            .strip_prefix(&format!("codex-{section}."))
+            .and_then(|name| name.strip_suffix(".json"));
+        fingerprint.is_some_and(|hash| {
+            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) && has_asset(name)
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum QualityPreset {
@@ -91,6 +134,9 @@ pub enum LauncherCommand {
     Snapshot,
     GameView,
     InstallerStatus,
+    BrowseInstallFolder {
+        destination: String,
+    },
     PrepareInstall {
         destination: String,
     },
@@ -140,12 +186,16 @@ pub enum LauncherCommand {
         address: Option<String>,
         code: Option<String>,
         player_count: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_campaign: bool,
     },
     HostInternetCooperative {
         address: String,
         code: Option<String>,
         internet: CooperativeInternet,
         player_count: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_campaign: bool,
     },
     RecoverCooperative {
         address: Option<String>,
@@ -211,6 +261,11 @@ pub enum LauncherResponse {
     InstallerReady {
         title: String,
         destination: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browse_supported: bool,
+    },
+    InstallFolderSelected {
+        destination: Option<String>,
     },
     InstallPrepared {
         destination: String,
@@ -334,6 +389,57 @@ pub struct CooperativeResources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_script_versions_match_the_embedded_bytes() {
+        let script = b"const bridgeVersion = 2;";
+        let hash = forge_core::bytes_sha256(script).to_string();
+        let versioned = format!(
+            "<script defer src=\"desktop.js?v={}\"></script>",
+            &hash[..16]
+        );
+        let legacy = "<script defer src=\"desktop.js\"></script>";
+        assert!(has_embedded_script_reference(
+            &versioned,
+            "desktop.js",
+            script
+        ));
+        assert!(has_embedded_script_reference(legacy, "desktop.js", script));
+        assert!(!has_embedded_script_reference(
+            &versioned, "aube.js", script
+        ));
+        assert!(!has_embedded_script_reference(
+            &versioned,
+            "desktop.js",
+            b"old"
+        ));
+        assert!(!has_embedded_script_reference(legacy, "desktop.js", b""));
+    }
+
+    #[test]
+    fn codex_bundle_requires_both_versioned_payloads() {
+        let guide = "codex-guide.0123456789abcdef.json";
+        let bestiary = "codex-bestiaire.fedcba9876543210.json";
+        let header = format!(
+            "window.FORGE_CODEX = {{\"files\":{{\"guide\":\"{guide}\",\"bestiaire\":\"{bestiary}\"}}}};\n/* app */"
+        );
+        let both_payloads = |name: &str| name == guide || name == bestiary;
+        assert!(has_codex_payloads(header.as_bytes(), both_payloads, false));
+        assert!(!has_codex_payloads(header.as_bytes(), both_payloads, true));
+        let text_only = header.replace("\"files\":", "\"illustrationsWithheld\":true,\"files\":");
+        assert!(has_codex_payloads(
+            text_only.as_bytes(),
+            both_payloads,
+            true
+        ));
+        assert!(!has_codex_payloads(
+            text_only.as_bytes(),
+            |name| name == guide,
+            true
+        ));
+        let stale = header.replace(bestiary, "content.js");
+        assert!(!has_codex_payloads(stale.as_bytes(), |_| true, false));
+    }
 
     #[test]
     fn default_settings_are_valid_and_accessible() {

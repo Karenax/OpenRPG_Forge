@@ -10580,10 +10580,9 @@ produit et ne sont pas réécrits par cette séparation.
 4. Lire l'état courant de la [roadmap](planning/MIGRATION_ROADMAP.md), puis le
    README du sous-système concerné.
 
-La branche active est `Rust`, dans `E:\OpenRPG_Forge\OpenRPG_Forge-Rust` sur le
-poste actuel. `main` est la référence historique C#/Godot, sans dépendance
-d'exécution du produit Rust. Sur un autre poste, utiliser un clone de `Rust` et
-adapter les chemins ; sur ce poste, conserver le checkout commun.
+La branche active est `Rust` dans `H:\OpenRPG`, l’unique checkout de travail
+sur ce poste. Le clone sur G: sert au transport. `main` est la référence
+historique C#/Godot.
 
 Gate 3 est clôturée le 15 octobre ; Gate 4 est **clôturée localement** le
 16 octobre, lot `0.1.0-preview.20261016.019`. Les
@@ -10617,14 +10616,11 @@ un chantier déjà autorisé, établir son objectif, ses fichiers et ses preuves
 actuelles avant toute modification ; une ancienne conversation n'est pas requise
 pour comprendre les règles du dépôt.
 
-La répartition propriétaire du 20 octobre remplace celle de l'ouverture : E:
+Historique du 20 octobre sur l’ancien poste. E:
 porte les sources, outils, téléchargements, compilations, caches et temporaires ;
 F: conserve les preuves, l'historique et la bibliothèque d'assets convertis.
-Compiler le checkout commun avec `scripts/Invoke-ForgeCargo.ps1`, la cible
-`E:/OpenRPG_Forge/.build/cargo-target`, `CARGO_HOME` sous `.build/cargo-home`,
-`CARGO_INCREMENTAL=0` et `TEMP`/`TMP` sous `.build/tmp` sur E:.
-Neutraliser les anciennes variables pointant vers F:, sans recopier les caches
-historiques. Les preuves sont centralisées sous
+Les caches et les temporaires de cette campagne étaient sous `E:/OpenRPG_Forge/.build`.
+Les preuves sont centralisées sous
 `E:/OpenRPG_Forge/Preuves-et-analyses/actives/gate5/20261019/`, physiquement sur F:.
 L'archive vérifiée est `F:/OpenRPG_Forge/Preuves-et-analyses/archives/gate5-20261022-e-001.zip` ;
 son catalogue est `E:/OpenRPG_Forge/Preuves-et-analyses/rapports/gate5-closure-20261022-e-001.json`.
@@ -10711,48 +10707,41 @@ La supply-chain conserve une réserve GLib/Linux ; lire le résultat effectif.
 
 ## Données et lancement du poste actuel
 
-Le point d'entrée du propriétaire reste `E:\OpenRPG_Forge\Lancer-Editeur.cmd`.
-Il lance le Studio commun et définit `OPENRPG_ASSET_VAULT`. Préserver ce lanceur
-et son profil ; changer d'éditeur de code ne nécessite pas de les remplacer.
-Les valeurs suivantes ont été lues dans le lanceur, le profil et les scripts le
-17 octobre ; elles sont des chemins du poste actuel, pas des valeurs universelles.
+Depuis le 29 novembre 2026, ces chemins ont été vérifiés sur le poste de reprise.
 
-| Élément à conserver ou remapper | Emplacement actuel / rôle |
-|---|---|
-| Studio et profil côte à côte | `E:\OpenRPG_Forge\.gate3-ntfs-cargo-20261002\release\forge-studio.exe` et `forge-studio.local.json` |
-| Projets et cartes auteur | champ `authoring_root` du profil : `E:\OpenRPG_Forge\.gate3-evidence\20261011\p05-human-review-shared019-rpg007-001\authoring-data` |
-| Vault privé | `F:\OpenRPG_AssetVault`, référencé par le lanceur et `asset_vault` |
-| Assets du frontend | `E:\OpenRPG_Forge\.forge-local\studio-assets`, avec `frontend-static-inputs.json` |
-| Données du jeu et des scènes | `E:\OpenRPG_Forge\.forge-local\runtime-data` ; `module_assets.root` vise `data\scene` et son catalogue épinglé |
-| Jeu natif séparé | `game.executable` : `E:\OpenRPG_Forge\.gate3-ntfs-cargo-20261002\release\examples\tidewater_plant_probe.exe` |
-| Rapports des parties | `game.session_root` : `E:\OpenRPG_Forge\.forge-local\game-sessions` |
-| Preuves et livraisons locales | dossiers voisins `.gate3-evidence`, `.gate4-evidence`, installateur et contenus référencés par les rapports |
-| Travaux privés d'import | `F:\OpenRPG_ImportWork` et les emplacements indiqués par les suivis d'import |
+| Rôle | Chemin |
+| --- | --- |
+| Checkout, caches Cargo, temporaires et travail de conversion | `H:\OpenRPG`, `.build\cargo-target`, `.build\cargo-home`, `.build\tmp` et `.build\asset-conversion` |
+| Lanceur et profil Studio | `H:\OpenRPG\Lancer-Editeur.cmd` et `.build\frontend\studio-native\forge-studio.local.json` |
+| Espace auteur et assets du frontend | `.forge-local\studio-reprise\workspace` et `.forge-local\studio-assets` |
+| Vault de référence | `H:\OpenRPG\OpenRPG_AssetVault`, sélectionné par le lanceur et le profil local |
+| Import et preuves actives | `H:\OpenRPG\OpenRPG_ImportWork` pour les dossiers importés, `H:\OpenRPG\Preuves-et-analyses\actives` pour les campagnes |
+| Archives locales et clone de transport | `G:\OpenRPG_Forge\Preuves-et-analyses\archives` et `G:\OpenRPG_Forge\OpenRPG_Forge-Rust` |
+| Outils de conversion | Python sous `D:\OpenRPG-Tools\conversion-python`, Blender 5.3 sur D: et Unity 6000.5.8f1 sous `G:\Unity\6000.5.8f1` |
+| Copie USB de reprise | `I:\Reprise-conversion-OpenRPG-20261129` |
+| Archives et preuves historiques sur le NAS | `\\DS218\home\Sauvegarde\OpenRPG\Preuves-et-historiques`. Le ZIP de clôture Gate 5 se trouve sous `archives/source-F/gate5-20261022-e-001.zip`. |
 
-Sur une autre machine, rétablir les données nécessaires puis préparer un profil
-pour cette machine avec ses chemins. Les chemins relatifs du profil se résolvent
-par rapport à l'EXE. Ne pas retirer les vérifications de catalogue/hash pour
-compenser une donnée absente. Les projets, sauvegardes, sources privées et leurs
-licences doivent être transférés de manière autorisée ; ils ne sont pas inclus
-automatiquement dans Git. Les liens des rapports vers les preuves voisines ne
-seront utilisables qu'après restauration de ces dossiers.
+Le profil reste relatif au dossier de son exécutable. Il référence le catalogue
+épinglé et les données de session du workspace repris. Le Studio et l'exemple
+Tidewater doivent être compilés aux emplacements définis par ce profil.
+Suivre le [README Studio](../apps/forge_studio/README.md#current-authoring-launch-and-native-game).
+Les reçus, manifestes scellés et scripts de campagnes historiques consignent les
+chemins d’origine. Avant leur rejeu, retrouver les entrées épinglées et adapter
+les chemins dans une nouvelle exécution. Certains pilotes de conversion copient
+ou publient dans le Vault. Leur lancement exige le contrôle de leurs cibles.
+Les anciens essais qui attendent des intermédiaires absents doivent les reconstruire
+ou les retrouver dans la sauvegarde de leur campagne.
 
 ## Compiler le Studio et préparer une livraison
 
 Le hook [Trunk](../apps/forge_studio/Trunk.toml) compile le worker de navigation
-et prépare les assets. Il exige `CARGO_TARGET_DIR` explicitement ; le staging
-utilise `FORGE_STUDIO_LOCAL_ASSETS` ou, par défaut, le dossier voisin
-`.forge-local/studio-assets`. Il contrôle le manifeste et refuse certaines
-jonctions. Un répertoire vide ne remplace pas les données authentifiées.
-La présence du manifeste frontend a été constatée pendant la revue ; son contenu
-n'a pas été requalifié. L'accès au Vault `F:` a été refusé par l'environnement
-de cette session : sa disponibilité et son contenu restent à vérifier sur le
-poste de reprise. Ne pas confondre refus d'accès et absence du dossier.
+et prépare les assets. Il reçoit `CARGO_TARGET_DIR` du wrapper Studio et lit
+`FORGE_STUDIO_LOCAL_ASSETS` ou, par défaut, `.forge-local/studio-assets`
+dans le checkout. Il contrôle le manifeste et refuse certaines jonctions.
 
-Sur le poste actuel, la consigne propriétaire du 20 octobre remplace celle de
-l'ouverture de Gate 5 : développer et compiler sur E:, conserver preuves,
-historique et bibliothèque d'assets sur F:. Les chemins installés déjà constatés
-plus haut restent des références de l'installation existante.
+### Historique de compilation Gate 5 sur l’ancien poste
+
+Les valeurs suivantes documentent les conditions de la campagne Gate 5 sur E: et F:.
 
 ```powershell
 $env:CARGO_TARGET_DIR = 'E:\OpenRPG_Forge\.build\cargo-target'
@@ -10886,13 +10875,13 @@ seule réussite d’un test ou d’un build.
 
 Ajouter la section `assistant` au profil `forge-studio.local.json` adjacent à
 l’exécutable. **Conserver les autres sections du profil existant**, notamment
-les chemins d’auteur, de Vault et du jeu. Exemple correspondant au serveur local
-fourni pour cette qualification :
+les chemins d’auteur, de Vault et du jeu. Renseigner l’adresse du fournisseur
+dans ce profil. L’exemple ci-dessous utilise un serveur sur le poste du Studio :
 
 ```json
 {
   "assistant": {
-    "base_url": "http://192.168.1.41:8080/v1",
+    "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3.8-flash-next-iq4-xs",
     "api_kind": "chat_completions",
     "enable_reasoning": true,

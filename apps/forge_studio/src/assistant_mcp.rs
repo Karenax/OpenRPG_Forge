@@ -1,5 +1,6 @@
 //! Bounded MCP stdio framing and lifecycle. No approval or mutation tool exists.
 //! A native backend supplies a scope already authorized in the Studio.
+use crate::assistant_asset_protocol::AssetQuery;
 use forge_project::assistant::{
     planning::PlanProposal, provider::proposal_schema, selection::PlanningContext,
 };
@@ -15,11 +16,15 @@ const VERSION: &str = "2025-11-25";
 pub enum ToolCall {
     InspectSelection,
     ProposeEdits(Box<PlanProposal>),
+    SearchAssets(AssetQuery),
 }
 
 /// Implemented by the native application, never deserialized from MCP.
 pub trait Backend {
     fn context(&self) -> Result<Option<PlanningContext>, String>;
+    fn allows_asset_search(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn execute(&mut self, call: ToolCall) -> Result<Value, String>;
 }
 
@@ -98,7 +103,9 @@ impl Server {
                 let params: Empty = serde_json::from_value(params).map_err(invalid)?;
                 let _ = params;
                 let context = backend.context().map_err(internal)?;
-                Ok(json!({"tools":tools(context.as_ref()).map_err(internal)?}))
+                Ok(
+                    json!({"tools":tools(context.as_ref(), backend.allows_asset_search().map_err(internal)?).map_err(internal)?}),
+                )
             }
             "tools/call" => call(params, backend),
             _ => Err((-32601, "Method not supported".into())),
@@ -173,6 +180,14 @@ fn call(params: Value, backend: &mut impl Backend) -> Result<Value, (i32, String
             let bytes = serde_json::to_vec(&call.arguments).map_err(invalid)?;
             ToolCall::ProposeEdits(Box::new(PlanProposal::from_bytes(&bytes).map_err(invalid)?))
         }
+        "forge_search_assets" => {
+            if !backend.allows_asset_search().map_err(internal)? {
+                return Ok(tool_result(Err(
+                    "Authorize library search in Studio first".into()
+                )));
+            }
+            ToolCall::SearchAssets(serde_json::from_value(call.arguments).map_err(invalid)?)
+        }
         _ => {
             return Err((
                 -32602,
@@ -192,14 +207,30 @@ fn tool_result(result: Result<Value, String>) -> Value {
     }
 }
 
-fn tools(context: Option<&PlanningContext>) -> Result<Vec<Value>, String> {
+fn tools(
+    context: Option<&PlanningContext>,
+    allow_asset_search: bool,
+) -> Result<Vec<Value>, String> {
     let Some(context) = context else {
         return Ok(Vec::new());
     };
-    Ok(vec![
+    let mut tools = vec![
         json!({"name":"forge_inspect_selection","description":"Read only the selection and region authorized in Studio.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"forge_propose_edits","description":"Stage a proposal for Studio review; does not approve or apply any source mutation.","inputSchema":proposal_schema(context)?,"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
-    ])
+    ];
+    if allow_asset_search {
+        tools.push(json!({
+            "name":"forge_search_assets",
+            "description":"Search the Studio asset library for read-only metadata, with exact matches first and semantic matches above a relevance threshold when available. Up to 12 results per page. Returned references require separate Studio authorization before placement.",
+            "inputSchema":{"type":"object","properties":{
+                "text":{"type":"string","maxLength":256,"description":"Search words, or an empty string to browse."},
+                "pack":{"type":"string","maxLength":256,"description":"Exact pack identifier, or an empty string for all packs."},
+                "offset":{"type":"integer","minimum":0,"maximum":100_000}
+            },"required":["text","pack","offset"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"openWorldHint":false}
+        }));
+    }
+    Ok(tools)
 }
 
 fn invalid(error: impl std::fmt::Display) -> (i32, String) {

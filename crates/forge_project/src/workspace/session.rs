@@ -157,7 +157,23 @@ impl WorkspaceSession {
         if self.audit.len() >= 1024 {
             return Err(SessionError::HistoryLimit);
         }
-        let mut after = match &request.action {
+        let mut after = self.preview_action(&request.action)?;
+        after.revision = self.head.revision.next()?;
+        if self.history_bytes + after.to_bytes()?.len() + self.head.to_bytes()?.len()
+            > 32 * 1024 * 1024
+        {
+            return Err(SessionError::HistoryLimit);
+        }
+        Ok(WorkspaceReceipt {
+            request: request.clone(),
+            before: self.head.clone(),
+            after,
+            audit,
+        })
+    }
+
+    fn preview_action(&self, action: &WorkspaceAction) -> Result<WorkspaceHead, SessionError> {
+        let head = match action {
             WorkspaceAction::CreateProject { id, name } => {
                 self.head.with_project(*id, name.clone())?
             }
@@ -232,18 +248,7 @@ impl WorkspaceSession {
                 .cloned()
                 .ok_or(SessionError::EmptyHistory)?,
         };
-        after.revision = self.head.revision.next()?;
-        if self.history_bytes + after.to_bytes()?.len() + self.head.to_bytes()?.len()
-            > 32 * 1024 * 1024
-        {
-            return Err(SessionError::HistoryLimit);
-        }
-        Ok(WorkspaceReceipt {
-            request: request.clone(),
-            before: self.head.clone(),
-            after,
-            audit,
-        })
+        Ok(head)
     }
 
     fn updated_zone(

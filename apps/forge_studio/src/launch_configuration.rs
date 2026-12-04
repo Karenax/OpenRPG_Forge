@@ -9,6 +9,7 @@ use std::{
 };
 
 pub const FILE_NAME: &str = "forge-studio.local.json";
+pub const ASSET_EMBEDDING_TOKEN_ENV: &str = "FORGE_ASSET_EMBEDDINGS_TOKEN";
 const MAX_BYTES: u64 = 65_536;
 const GAME_ENV_NAMES: [&str; 3] = [
     "FORGE_NATIVE_GAME_EXECUTABLE",
@@ -23,6 +24,7 @@ struct Configuration {
     schema_version: u32,
     authoring_root: Option<PathBuf>,
     asset_vault: Option<PathBuf>,
+    asset_vault_previous_root: Option<PathBuf>,
     module_assets: Option<ModuleConfiguration>,
     game: Option<GameConfiguration>,
     assistant: Option<AssistantConfiguration>,
@@ -206,14 +208,79 @@ pub fn authoring_root() -> Result<Option<PathBuf>, String> {
     Ok(configuration()?.and_then(|c| c.authoring_root.clone()))
 }
 
-pub fn asset_vault() -> Result<Option<PathBuf>, String> {
-    if let Some(root) = std::env::var_os("OPENRPG_ASSET_VAULT") {
-        return Ok(Some(root.into()));
+pub struct AssetVaultConfiguration {
+    pub root: PathBuf,
+    pub previous_root: Option<PathBuf>,
+}
+
+fn select_asset_vault(
+    override_root: Option<OsString>,
+    configuration: Result<Option<&Configuration>, String>,
+) -> Result<Option<AssetVaultConfiguration>, String> {
+    if let Some(root) = override_root {
+        // Keep an explicit installer/automation root authoritative. A bad
+        // adjacent profile must not make that root unusable. Its migration
+        // alias applies only when the override resolves to the configured Vault.
+        let root: PathBuf = root.into();
+        let previous_root = configuration.ok().flatten().and_then(|config| {
+            config
+                .asset_vault
+                .as_deref()
+                .filter(|configured_root| same_vault_root(&root, configured_root))
+                .and_then(|_| config.asset_vault_previous_root.clone())
+        });
+        return Ok(Some(AssetVaultConfiguration {
+            root,
+            previous_root,
+        }));
     }
-    Ok(configuration()?.and_then(|c| c.asset_vault.clone()))
+    Ok(configuration?.and_then(|config| {
+        config
+            .asset_vault
+            .clone()
+            .map(|root| AssetVaultConfiguration {
+                root,
+                previous_root: config.asset_vault_previous_root.clone(),
+            })
+    }))
+}
+
+fn same_vault_root(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (left.canonicalize(), right.canonicalize()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+pub fn asset_vault() -> Result<Option<AssetVaultConfiguration>, String> {
+    select_asset_vault(std::env::var_os("OPENRPG_ASSET_VAULT"), configuration())
 }
 
 pub type ModuleInputs = (Option<OsString>, Option<OsString>, Option<OsString>);
+
+fn configured_module_inputs(configuration: Option<&Configuration>) -> Result<ModuleInputs, String> {
+    let Some(module) = configuration.and_then(|config| config.module_assets.as_ref()) else {
+        return Ok((None, None, None));
+    };
+    crate::module_asset_native::validate_catalog_filename(&module.catalog).map_err(|reason| {
+        format!(
+            "module_assets.catalog doit être un nom de fichier JSON simple, directement sous module_assets.root; les catalogues d’import gouvernés sont fournis via authoring_root ({reason})"
+        )
+    })?;
+    Ok((
+        Some(module.root.clone().into_os_string()),
+        Some(module.catalog.clone().into()),
+        Some(module.catalog_sha256.clone().into()),
+    ))
+}
 
 fn has_module_override(inputs: &ModuleInputs) -> bool {
     inputs.0.is_some() || inputs.1.is_some() || inputs.2.is_some()
@@ -229,15 +296,7 @@ pub fn module_inputs() -> Result<ModuleInputs, String> {
     if has_module_override(&inputs) {
         return Ok(inputs);
     }
-    Ok(configuration()?
-        .and_then(|c| c.module_assets.as_ref())
-        .map_or((None, None, None), |module| {
-            (
-                Some(module.root.clone().into_os_string()),
-                Some(module.catalog.clone().into()),
-                Some(module.catalog_sha256.clone().into()),
-            )
-        }))
+    configured_module_inputs(configuration()?)
 }
 
 #[cfg(test)]
@@ -309,6 +368,138 @@ mod tests {
         .unwrap();
         assert_eq!(config.authoring_root, Some(directory.join("workspace")));
         assert_eq!(config.asset_vault, Some(directory.join("vault")));
+    }
+
+    #[test]
+    fn explicit_asset_vault_override_keeps_priority_and_matching_migration_root() {
+        let configured_root = std::env::current_dir().unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "asset_vault": configured_root.to_string_lossy(),
+            "asset_vault_previous_root": r"F:\OpenRPG_AssetVault",
+        }))
+        .unwrap();
+        let config = parse_configuration(&bytes, &configured_root).unwrap();
+        let override_root = configured_root.join(".");
+        let selected = select_asset_vault(
+            Some(override_root.clone().into_os_string()),
+            Ok(Some(&config)),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.root, override_root);
+        assert_eq!(
+            selected.previous_root,
+            Some(PathBuf::from(r"F:\OpenRPG_AssetVault"))
+        );
+    }
+
+    #[test]
+    fn explicit_asset_vault_override_does_not_rebase_a_different_vault() {
+        let configured_root = std::env::current_dir().unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "asset_vault": configured_root.to_string_lossy(),
+            "asset_vault_previous_root": r"F:\OpenRPG_AssetVault",
+        }))
+        .unwrap();
+        let config = parse_configuration(&bytes, &configured_root).unwrap();
+        let override_root = std::env::temp_dir();
+        assert!(!same_vault_root(&override_root, &configured_root));
+
+        let selected = select_asset_vault(
+            Some(override_root.clone().into_os_string()),
+            Ok(Some(&config)),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.root, override_root);
+        assert_eq!(selected.previous_root, None);
+    }
+
+    #[test]
+    fn explicit_asset_vault_override_survives_an_unreadable_profile() {
+        let override_root = PathBuf::from(r"G:\Override Vault");
+        let selected = select_asset_vault(
+            Some(override_root.clone().into_os_string()),
+            Err("profile invalide".into()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.root, override_root);
+        assert_eq!(selected.previous_root, None);
+    }
+
+    #[test]
+    fn profile_asset_vault_keeps_migration_root_without_override() {
+        let directory = std::env::temp_dir().join("forge-vault-profile");
+        let config = parse_configuration(
+            br#"{"schema_version":1,"asset_vault":"vault","asset_vault_previous_root":"F:\\OpenRPG_AssetVault"}"#,
+            &directory,
+        )
+        .unwrap();
+        let selected = select_asset_vault(None, Ok(Some(&config)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.root, directory.join("vault"));
+        assert_eq!(
+            selected.previous_root,
+            Some(PathBuf::from(r"F:\OpenRPG_AssetVault"))
+        );
+    }
+
+    #[test]
+    fn nested_module_catalog_paths_fail_lazily_without_disabling_workspace_or_vault() {
+        let directory = std::env::temp_dir().join("forge-module-catalog-profile");
+        for catalog in [
+            "catalogs/71d7932e1295700900299edad0ff9491a6e9a7e616c26969a930e3225693108b.json",
+            "catalogs\\71d7932e1295700900299edad0ff9491a6e9a7e616c26969a930e3225693108b.json",
+        ] {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "authoring_root": "workspace",
+                "asset_vault": "vault",
+                "module_assets": {
+                    "root": "workspace/asset-imports",
+                    "catalog": catalog,
+                    "catalog_sha256": "0".repeat(64),
+                },
+            }))
+            .unwrap();
+            let config = parse_configuration(&bytes, &directory)
+                .expect("an invalid optional module catalog must not reject the workspace profile");
+            assert_eq!(config.authoring_root, Some(directory.join("workspace")));
+            assert_eq!(config.asset_vault, Some(directory.join("vault")));
+
+            let error = configured_module_inputs(Some(&config)).unwrap_err();
+            assert!(error.contains("module_assets.catalog"));
+            assert!(error.contains("directement sous module_assets.root"));
+            assert!(error.contains("catalogues d’import gouvernés"));
+        }
+    }
+
+    #[test]
+    fn valid_flat_module_catalog_profile_keeps_its_configured_inputs() {
+        let directory = std::env::temp_dir().join("forge-valid-module-catalog-profile");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "authoring_root": "workspace",
+            "asset_vault": "vault",
+            "module_assets": {
+                "root": "workspace/module-assets",
+                "catalog": "static-assets.json",
+                "catalog_sha256": "0".repeat(64),
+            },
+        }))
+        .unwrap();
+        let config = parse_configuration(&bytes, &directory).unwrap();
+        let (root, catalog, pin) = configured_module_inputs(Some(&config)).unwrap();
+        assert_eq!(
+            root,
+            Some(directory.join("workspace/module-assets").into_os_string())
+        );
+        assert_eq!(catalog, Some("static-assets.json".into()));
+        assert_eq!(pin, Some("0".repeat(64).into()));
     }
 
     #[test]

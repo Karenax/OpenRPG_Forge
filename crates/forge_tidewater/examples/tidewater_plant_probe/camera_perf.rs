@@ -165,16 +165,15 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(Last, finish_frame);
     asset_perf::install(app);
-    app.sub_app_mut(RenderApp)
-        .add_systems(
-            Render,
-            (
-                residency
-                    .after(RenderSystems::QueueMeshes)
-                    .before(RenderSystems::PhaseSort),
-                render_end.after(TimingSet::RenderEnd),
-            ),
-        );
+    app.sub_app_mut(RenderApp).add_systems(
+        Render,
+        (
+            residency
+                .after(RenderSystems::QueueMeshes)
+                .before(RenderSystems::PhaseSort),
+            render_end.after(TimingSet::RenderEnd),
+        ),
+    );
 }
 pub(crate) fn start(world: &World) -> Option<Instant> {
     world.contains_resource::<Perf>().then(Instant::now)

@@ -22,6 +22,19 @@ entry. The normal runtime still
 rejects declared ocean inputs until the shared water path is qualified; the
 candidate has not yet replaced the existing delivered game executable.
 
+## Placement collision walk qualification
+
+In a qualification build, `--walk-collisions <report.json>` drives the normal
+player controller toward each admitted manual placement and records its real
+KCC contacts. The existing `ModuleSourceGraph` attribution is preserved. The
+probe also covers ordinary `WorldAssetRoot` mesh instances after their exact
+`ManualPlacementCollision` set is registered. For those instances, a contact
+counts only when the contacted collider carries the target placement ID and
+its parent chain reaches that exact placement root; terrain and other
+placements cannot satisfy the target. The probe does not change collision
+shapes or contact thresholds. If a bounded run ends before the walk writes its
+report, the collision result is incomplete.
+
 `--quality high --prewarm-quality` explicitly prepares Low/Medium/High/Ultra for
 the current scene and weather, then restores the initial quality (and adaptation
 if requested), reapplying that global profile rather than individual preview overrides.

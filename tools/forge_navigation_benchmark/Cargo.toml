@@ -4,7 +4,7 @@ default-run = "forge_navigation_benchmark"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 publish = false
 description = "Isolated provider benchmark for the OpenRPG Forge navigation contract."
 
@@ -81,6 +81,9 @@ bevy_rerecast = { path = "vendor/bevy_rerecast-0.5.0" }
 # Keep only the public raw conversion; the upstream Bevy asset bridge is unused by this lab and
 # would force the asset loader edge back into the dependency graph.
 landmass_rerecast = { path = "vendor/landmass_rerecast-0.3.0" }
+# Share the product backports across the benchmark's Geo and Parry graphs.
+rstar_012 = { package = "rstar", path = "../../third_party/rstar-0.12.2" }
+rstar_013 = { package = "rstar", path = "../../third_party/rstar-0.13.0" }
 
 [lints.rust]
 unsafe_code = "deny"

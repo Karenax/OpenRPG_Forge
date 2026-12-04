@@ -18,6 +18,8 @@ pub struct ScopeRequest {
     pub region: Region,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<crate::assistant_asset_protocol::AssetSelection>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_asset_search: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

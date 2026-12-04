@@ -2,6 +2,7 @@ use super::super::motion::MotionInput;
 use super::super::zone::tests::{linked_fixture, passage_quest};
 use super::*;
 use forge_core::{CommandId, EntityId, bytes_sha256, canonical_json_bytes, canonical_json_sha256};
+use forge_delivery::cooperative_status::{invitations::InvitationCommand, polling::StatusReader};
 use forge_delivery::module_runtime::prepare_cooperative_party;
 use forge_gameplay::{ActionObservation, GameAction, GameRequest, QuestStatus};
 use serde_json::{Value, json};
@@ -183,6 +184,10 @@ fn await_snapshot(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follows the original and replaced invitations across one campaign recovery."
+)]
 fn previous_session_invitation_cannot_claim_the_restored_guest() {
     let (fixture, route, loaded, _) = linked_fixture();
     let pickup = EntityId::deterministic("coop-worlds/pickup");
@@ -251,9 +256,6 @@ fn previous_session_invitation_cannot_claim_the_restored_guest() {
         server.worlds.area_mut(1).zone.state().seats[1].actor,
         saved_actor
     );
-    use forge_delivery::cooperative_status::{
-        invitations::InvitationCommand, polling::StatusReader,
-    };
     let mut admin = StatusReader::connect(control.address(), [8; 16]).unwrap();
     let replacement = vec![fresh[0].clone(), "7".repeat(32)];
     admin
@@ -314,6 +316,11 @@ fn previous_session_invitation_cannot_claim_the_restored_guest() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    clippy::float_cmp,
+    reason = "Both peers share a single reconnection and routing scenario."
+)]
 fn split_party_resumes_one_physical_body_and_one_network_route_per_seat() {
     let (fixture, route, loaded, _) = linked_fixture();
     let campaign = fixture.root.join("two-zone-campaign");
@@ -421,7 +428,7 @@ fn split_party_resumes_one_physical_body_and_one_network_route_per_seat() {
     assert_eq!(accepted.taken, [pickup]);
     assert_eq!(accepted.players[1].inventory, 1);
     guest
-        .queue_motion(MotionDatagram::Input(MotionInput {
+        .queue_motion(&MotionDatagram::Input(MotionInput {
             sequence: 2,
             axis: [1.0, 0.0],
             heading: 0.0,
@@ -539,6 +546,10 @@ fn refuse_unpaired_inventory_save(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Checks durable state, body movement and the client notification in order."
+)]
 fn crossing_persists_before_moving_the_body_or_notifying_the_client() {
     for interrupt in [false, true] {
         let (fixture, route, loaded, _) = linked_fixture();
@@ -614,7 +625,7 @@ fn crossing_persists_before_moving_the_body_or_notifying_the_client() {
             if now >= next_motion {
                 input_sequence += 1;
                 guest
-                    .queue_motion(MotionDatagram::Input(MotionInput {
+                    .queue_motion(&MotionDatagram::Input(MotionInput {
                         sequence: input_sequence,
                         axis: [0.0, 1.0],
                         heading: 0.0,
@@ -792,6 +803,10 @@ fn crossing_persists_before_moving_the_body_or_notifying_the_client() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "The retained wire input must preserve its exact axis values."
+)]
 fn reliable_action_after_newer_motion_is_retained_once() {
     let now = Instant::now();
     let actor = EntityId::deterministic("cooperative-player");

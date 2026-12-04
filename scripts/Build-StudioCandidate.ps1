@@ -5,8 +5,8 @@ param(
     [Parameter(Mandatory)][string]$Frontend,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedWasmSha256,
     [Parameter(Mandatory)][string]$Output,
-    [string]$BuildCacheDirectory = 'E:/OpenRPG_Forge/.build/cargo-target',
-    [string]$TemporaryDirectory = 'E:/OpenRPG_Forge/.build/tmp',
+    [string]$BuildCacheDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) '.build/cargo-target'),
+    [string]$TemporaryDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) '.build/tmp'),
     [string]$GovernedKit,
     [ValidateSet('debug','release')][string]$ExpectedNavigationWorkerConfiguration = 'release',
     [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$BinaryName = 'forge-studio',
@@ -66,12 +66,8 @@ if ($CandidateView -and -not (Test-Path -LiteralPath (Join-Path $frontendRoot 'f
     throw 'Candidate view document missing'
 }
 $outputRoot = [IO.Path]::GetFullPath($Output)
-$importWorkRoot = [IO.Path]::GetFullPath('F:/OpenRPG_ImportWork').TrimEnd('\') + '\'
-$forgeStorageRoot = [IO.Path]::GetFullPath('F:/OpenRPG_Forge').TrimEnd('\') + '\'
-if ([IO.Path]::GetPathRoot($outputRoot) -ne 'E:\' -and
-    -not $outputRoot.StartsWith($importWorkRoot, [StringComparison]::OrdinalIgnoreCase) -and
-    -not $outputRoot.StartsWith($forgeStorageRoot, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Candidate output must stay on E:, inside F:/OpenRPG_Forge or F:/OpenRPG_ImportWork'
+if ([IO.Path]::GetPathRoot($outputRoot) -ne [IO.Path]::GetPathRoot($repository)) {
+    throw 'Candidate output must stay on the checkout drive'
 }
 if (Test-Path -LiteralPath $outputRoot) { throw 'Output already exists; refusing overwrite' }
 $branch = & git -C $repository branch --show-current
@@ -174,7 +170,13 @@ $expectedWorkerArtifacts = @('forge_navigation.js','forge_navigation_bg.wasm','f
 $expectedWorkerInputs = @('Cargo.toml','Cargo.lock','crates/forge_navigation/Cargo.toml','crates/forge_navigation/build.rs',
     'third_party/rerecast-0.4.0/Cargo.toml','apps/forge_studio/forge-navigation-worker.js')
 if ($workerManifest.version -eq 2) { $expectedWorkerInputs += '.cargo/config.toml' }
-foreach ($workerSourceDirectory in @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src')) {
+$workerSourceDirectories = @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src')
+$rstarManifest = 'third_party/rstar-0.12.2/Cargo.toml'
+if (-not $FrozenSourceDirectory -or (Test-Path -LiteralPath (Join-Path $repository $rstarManifest) -PathType Leaf)) {
+    $expectedWorkerInputs += $rstarManifest
+    $workerSourceDirectories += 'third_party/rstar-0.12.2/src'
+}
+foreach ($workerSourceDirectory in $workerSourceDirectories) {
     $expectedWorkerInputs += @(Get-ChildItem -LiteralPath (Join-Path $repository $workerSourceDirectory) -Recurse -File | ForEach-Object {
         [IO.Path]::GetRelativePath($repository,$_.FullName).Replace('\','/')
     })
@@ -321,7 +323,7 @@ foreach ($name in @('CARGO_TARGET_DIR', 'CARGO_HOME', 'CARGO_INCREMENTAL', 'RUST
 }
 try {
     $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath($BuildCacheDirectory)
-    $env:CARGO_HOME = 'E:\OpenRPG_Forge\.build\cargo-home'
+    $env:CARGO_HOME = (Join-Path $repository '.build/cargo-home')
     $env:CARGO_INCREMENTAL = '0'
     # Keep the caller's flags and the shared dev profile instead of rebuilding
     # the dependency graph under a second, forced debug-information setting.

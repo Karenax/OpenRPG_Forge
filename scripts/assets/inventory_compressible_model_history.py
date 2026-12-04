@@ -46,8 +46,8 @@ def inventory(vault):
 
 
 if __name__ == '__main__':
-    vault = Path(r'F:\OpenRPG_AssetVault')
-    output = Path(r'E:\OpenRPG_Forge\.build\asset-conversion\compressible-model-history-20261115.json')
+    vault = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+    output = (Path(__file__).resolve().parents[2] / '.build/asset-conversion/compressible-model-history-20261115.json')
     result = inventory(vault)
     with output.open('x', encoding='utf8') as out:
         json.dump(result, out, indent=2)

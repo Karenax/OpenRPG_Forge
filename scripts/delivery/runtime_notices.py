@@ -5,7 +5,7 @@ All inputs are read and checked before the caller creates a delivery output.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import importlib.util
 import json
@@ -32,6 +32,7 @@ MAX_FILES = 4096
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 RUNTIME_TARGETS = frozenset((WINDOWS_TARGET, LINUX_TARGET))
+LOCAL_NOTICE_REFERENCE = re.compile(r"(?<![\w/])(?:[a-z]:[/\\]|file:[/\\]|\\\\[^\\\s]+\\)", re.I)
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class PreparedNotices:
     project_notice: bytes
     project_links: tuple[tuple[str, bytes], ...]
     receipt: dict
+    portable_indices: tuple[tuple[str, bytes], ...] = ()
 
 
 def sha(data):
@@ -211,7 +213,7 @@ def prepare(bundle, candidate_receipt, graph_receipt, source_manifest, project_n
     if target != WINDOWS_TARGET:
         receipt["runtime_target"] = target
     return PreparedNotices(tuple((PREFIX + name, data) for name, data in sorted(files.items())),
-                           project_data, tuple(links), receipt)
+                           project_data, tuple(links), receipt, _portable_notice_indices(indices, source_manifest))
 
 
 def prepare_for_assembly(args, repo, source_manifest):
@@ -257,7 +259,7 @@ def prepare_for_assembly(args, repo, source_manifest):
         raise ValueError("Current runtime Cargo closure differs from the notice candidate")
     receipt = {**prepared.receipt, "current_runtime_package_count": len(current),
                "current_runtime_package_ids_sha256": sha(json.dumps(sorted(current)).encode())}
-    return PreparedNotices(prepared.files, prepared.project_notice, prepared.project_links, receipt)
+    return replace(prepared, receipt=receipt)
 
 
 def _snapshot_file(root, manifest, name, *, label="Linux snapshot"):
@@ -417,6 +419,79 @@ def _local_cargo_id(package_id, origin, files, *, windows_origin):
     canonical_manifest = matches[0]
     canonical_directory = canonical_manifest.removesuffix("Cargo.toml").rstrip("/")
     return canonical_directory, value.fragment, canonical_manifest
+
+
+def _portable_notice_indices(indices, source_manifest):
+    """Derive distributable indices after validating the original candidate byte for byte."""
+    origin = source_manifest.get("source_root") or source_manifest.get("repository")
+    windows_origin = isinstance(origin, str) and bool(ntpath.splitdrive(origin)[0])
+    files = source_manifest["files"]
+    documents = {name: document(data, name) for name, data in indices.items()}
+    changed = False
+    original_identities = {}
+
+    def require_origin():
+        if not isinstance(origin, str) or not (
+            ntpath.isabs(origin) if windows_origin else PurePosixPath(origin).is_absolute()
+        ):
+            raise ValueError("Notice source root is missing or not absolute")
+
+    def translate(value):
+        nonlocal changed
+        if isinstance(value, dict):
+            return {key: translate(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [translate(child) for child in value]
+        if isinstance(value, str) and value.startswith("path+file:"):
+            require_origin()
+            directory, fragment, _ = _local_cargo_id(value, origin, files, windows_origin=windows_origin)
+            portable = f"path+workspace:{directory or '.'}#{fragment}"
+            if original_identities.setdefault(portable, value) != value:
+                raise ValueError("Notice package identities collide after source-root normalization")
+            changed = True
+            return portable
+        return value
+
+    documents = {name: translate(value) for name, value in documents.items()}
+    base = documents["INDEX.json"]
+    for request in base.get("requests", []):
+        if not isinstance(request, dict):
+            raise ValueError("Notice request is invalid")
+        manifest_path = request.get("manifest")
+        if not isinstance(manifest_path, str) or not (ntpath.isabs(manifest_path)
+                                                      or PurePosixPath(manifest_path).is_absolute()):
+            continue
+        require_origin()
+        try:
+            relative = (ntpath.relpath(manifest_path, origin).replace("\\", "/") if windows_origin else
+                        PurePosixPath(manifest_path).relative_to(PurePosixPath(origin)).as_posix())
+        except ValueError as error:
+            raise ValueError("Notice request is outside the verified source root") from error
+        matches = [name for name in files if name.casefold() == relative.casefold()] if windows_origin else [
+            name for name in files if name == relative]
+        if len(matches) != 1 or PurePosixPath(matches[0]).name != "Cargo.toml":
+            raise ValueError("Notice request manifest is absent or ambiguous in the snapshot")
+        request["manifest"] = matches[0]
+        changed = True
+
+    def encode(name):
+        data = json.dumps(documents[name], ensure_ascii=False, indent=2) + "\n"
+        if LOCAL_NOTICE_REFERENCE.search(data):
+            raise ValueError(f"Local filesystem reference in notice index {name}")
+        return data.encode("utf-8")
+
+    base_data = encode("INDEX.json")
+    if not changed:
+        for name in INDEX_NAMES[1:]:
+            encode(name)
+        return ()
+    derived = {"INDEX.json": base_data}
+    for name in INDEX_NAMES[1:]:
+        documents[name]["base_index_sha256"] = sha(base_data)
+        if name == "FORGE-ORIGINAL-NOTICES.json":
+            documents[name]["supplement_index_sha256"] = sha(derived["SUPPLEMENT-NOTICES.json"])
+        derived[name] = encode(name)
+    return tuple((PREFIX + name, data) for name, data in derived.items())
 
 
 def _canonical_packages(packages, source_root, manifest, *, windows_origin, current=False):
@@ -617,7 +692,7 @@ def prepare_for_linux_snapshot(args, snapshot_root, source_zip, source_manifest_
                "path_package_root_normalized":True, "distribution_qualified":False}
     if launcher_scope is not None:
         receipt["launcher_standalone_scope"] = launcher_scope
-    return PreparedNotices(prepared.files, prepared.project_notice, prepared.project_links, receipt)
+    return replace(prepared, receipt=receipt)
 
 
 def stage(prepared, core):
@@ -645,12 +720,17 @@ def stage(prepared, core):
                 output.write(data)
         if read_regular(destination, MAX_FILE, "staged project reference") != data:
             raise ValueError(f"Staged project notice reference changed: {relative}")
+    portable = dict(prepared.portable_indices)
     for relative, data in prepared.files:
+        data = portable.get(relative, data)
         destination = core / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as output:
             output.write(data)
         if read_regular(destination, MAX_FILE, "staged candidate notice") != data:
             raise ValueError(f"Staged candidate notice changed: {relative}")
-    return {**prepared.receipt, "project_notice_path": notice.relative_to(core).as_posix(),
-            "candidate_index_path": PREFIX + "INDEX.json", "candidate_asset_index_path": PREFIX + "ASSET-NOTICES.json"}
+    receipt = {**prepared.receipt, "project_notice_path": notice.relative_to(core).as_posix(),
+               "candidate_index_path": PREFIX + "INDEX.json", "candidate_asset_index_path": PREFIX + "ASSET-NOTICES.json"}
+    if portable:
+        receipt["portable_index_sha256"] = {name.removeprefix(PREFIX): sha(data) for name, data in portable.items()}
+    return receipt

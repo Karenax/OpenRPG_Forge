@@ -6,15 +6,18 @@ Il complète les consignes du 20 octobre sans modifier les verdicts historiques.
 
 ## Une destination par rôle
 
-| Données | Destination | Conservation |
+| Données | Destination sur le poste repris le 29 novembre | Conservation |
 | --- | --- | --- |
-| Sources, code, outils et compilations | E: ; cache Cargo commun `.build/cargo-target` | Selon leur usage courant |
-| Travail de conversion | E:/OpenRPG_Forge/.build/asset-conversion | Lot stable, reprise minimale, clôture obligatoire |
-| Modèles livrés, sources conservées, licences et fiches | F:/OpenRPG_AssetVault | Référence fonctionnelle, avec hashes et droits |
-| Blocs partagés des modèles | Vault/.forge-storage | Données fonctionnelles indispensables |
-| Preuves de développement et historique | Point d'entrée Preuves-et-analyses ; données physiques F: | ZIP64 vérifiés pour les campagnes closes |
-| Gestion du stockage et reçus de retrait | Preuves-et-analyses/rapports sur E: | Petits rapports, listes et empreintes ; aucune copie de modèles |
-| Sauvegarde | G: | E: ; conserver les liens F: sans parcourir leurs cibles |
+| Sources, compilations et caches | `H:/OpenRPG`, cache commun `.build/cargo-target` | Selon leur usage courant |
+| Travail de conversion | `H:/OpenRPG/.build/asset-conversion` | Lot stable, reprise minimale, clôture obligatoire |
+| Modèles livrés, sources conservées, licences et fiches | `H:/OpenRPG/OpenRPG_AssetVault` | Référence fonctionnelle, avec hashes et droits |
+| Blocs partagés des modèles | `Vault/.forge-storage` | Données fonctionnelles indispensables |
+| Preuves actives et reçus de retrait | `H:/OpenRPG/Preuves-et-analyses` | Campagnes actives, petits rapports et empreintes |
+| Archives de campagnes | `G:/OpenRPG_Forge/Preuves-et-analyses/archives` et catalogue NAS | ZIP64 vérifiés pour les campagnes closes |
+
+Dans les exemples datés ci-dessous, E: désigne le volume de travail de l’ancien
+poste et F: son Vault ou ses preuves. Sur ce poste, utiliser les destinations
+du tableau selon le rôle du dossier.
 
 Une conversion close ne produit pas une nouvelle archive de ses diagnostics.
 Captures RenderDoc, dumps, rendus intermédiaires et copies de travail devenus
@@ -94,10 +97,10 @@ encore nécessaires ni substituer une limite numérique à ce tri.
    rôle et le dernier consommateur de chaque grosse sortie avant production.
    La conservation dépend de l'utilité des données, sans quota arbitraire de
    volume ou de nombre de fichiers.
-2. **Convertir sur E:** : passer explicitement `--work-root
-   E:/OpenRPG_Forge/.build/asset-conversion` au pilote déterministe. Vérifier
+2. **Convertir dans le dossier de travail** : passer explicitement `--work-root
+   H:/OpenRPG/.build/asset-conversion` au pilote déterministe. Vérifier
    ses variables héritées. Ne pas recopier les anciens lots F: pour les reprendre.
-3. **Livrer sur F:** : vérifier intégralement le transfert avant tout retrait
+3. **Livrer dans le Vault** : vérifier intégralement le transfert avant tout retrait
    E:. Les chemins utilisés par Studio/catalogues doivent viser le Vault, jamais
    un dossier temporaire E:. Publier les métadonnées avec
    `scripts/assets/publish_assets.py`, qui conserve les contrôles de l'importeur
@@ -135,6 +138,25 @@ Ne pas dédupliquer des variantes métier ni remplacer une copie modifiable par
 un lien physique partagé. Les packs, l'index et les manifests de `.forge-storage`
 ne sont jamais purgés comme un cache. La migration progressive ne vaut pas
 qualification visuelle, indexation Studio ou achèvement de toute la bibliothèque.
+
+## Indexation sémantique
+
+Chaque publication de nouveaux assets et chaque modification de fiches du
+Vault inclut la mise à jour de l’index sémantique du catalogue actif entier.
+Forge réutilise les vecteurs des descripteurs identiques et calcule les
+vecteurs manquants avec EmbeddingGemma 2. Le Studio et le MCP partagent le
+même cache dans le dossier auteur.
+
+Après publication, ouvrir ou actualiser la bibliothèque dans le Studio
+lancé avec Kiara. Le chargement de la révision déclenche le traitement
+intégral en arrière-plan, même sans saisir de texte. Pour une publication
+sans Studio ouvert, lancer
+`library_probe VAULT hybrid-search ANCIEN_VAULT DOSSIER_AUTEUR "" REQUETES_JSON`
+via `Start-StudioWithKiara.py`. Utiliser le dossier auteur réel et un tableau
+JSON contenant une requête non vide. Régler `FORGE_ASSET_INDEX_WAIT_SECONDS` selon
+la durée de l’indexation et attendre une réponse avec `coverage: "hybrid"`
+et la révision publiée. Consigner ce résultat à la clôture du lot.
+Le guide Studio décrit l’accès à Kiara. [Guide Studio](../apps/forge_studio/README.md#asset-search-from-a-local-mcp-client)
 
 ## Outil de retrait contrôlé des GLB de travail
 

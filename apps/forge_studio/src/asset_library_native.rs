@@ -15,6 +15,7 @@ mod legacy;
 mod module_export;
 mod particle_transport;
 mod physics_transport;
+mod semantic;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -39,6 +40,7 @@ const MAX_SOURCE_SUPPORT: u64 = 256 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 24;
 const MAX_LIMIT: usize = 48;
 const SOURCE_SUPPORT_REGISTRY: &str = "metadata/asset-source-support-registry.v1.json";
+const ASSET_IMPORT_LOCK: &str = "metadata/asset-import.lock";
 
 // A source card and a converted model may use the same original identity in
 // different pipeline packs. Remove only the syntactic pack-variant marker;
@@ -213,7 +215,9 @@ struct Snapshot {
 pub struct Library {
     root: PathBuf,
     reference_root: PathBuf,
+    previous_root: Option<PathBuf>,
     snapshot: Option<Snapshot>,
+    semantic: Option<semantic::SemanticSearch>,
     #[cfg(test)]
     physical_access_checks: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -287,6 +291,19 @@ impl BuildCache {
 
 impl Library {
     pub fn new(root: &Path) -> Result<Self, String> {
+        Self::with_previous_root(root, None)
+    }
+
+    pub fn with_previous_root(root: &Path, previous_root: Option<PathBuf>) -> Result<Self, String> {
+        if previous_root.as_ref().is_some_and(|path| {
+            !path.is_absolute()
+                || path.file_name().is_none()
+                || path
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir))
+        }) {
+            return Err("la racine précédente du Vault doit être un dossier absolu".to_owned());
+        }
         // Keep the configured spelling for metadata produced through a root
         // alias (including Windows short paths). Physical reads use `root`.
         let reference_root = std::path::absolute(root)
@@ -300,7 +317,9 @@ impl Library {
         Ok(Self {
             root,
             reference_root,
+            previous_root,
             snapshot: None,
+            semantic: None,
             #[cfg(test)]
             physical_access_checks: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -310,11 +329,28 @@ impl Library {
         })
     }
 
+    /// Configure only from a native workspace, outside the private Vault.
+    pub fn enable_semantic_search(&mut self, workspace: &Path) {
+        if let Ok(workspace) = workspace.canonicalize()
+            && workspace.is_dir()
+            && !workspace.starts_with(&self.root)
+        {
+            self.semantic =
+                semantic::SemanticSearch::configured(workspace.join("asset-search-eg2-v1.bin"));
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "Request routing retains validation and errors beside each read-only library operation"
     )]
     pub fn execute(&mut self, request: LibraryRequest) -> Result<LibraryResponse, String> {
+        // A consolidation swaps the source-support pointer before the model
+        // registry. The writer holds this lock for that whole transition;
+        // refuse an external read instead of exposing the incomplete pair.
+        // The final pin check below still closes the race where a writer
+        // acquires the lock after this check.
+        self.ensure_no_active_publication()?;
         // An unreadable registry must invalidate the metadata snapshot even on
         // an ordinary request. Restoring identical registry bytes after an
         // error must not permit reuse of stale details or profiles.
@@ -362,6 +398,15 @@ impl Library {
         }
         let response = {
             let snapshot = self.snapshot.as_ref().expect("snapshot was populated");
+            if let Some(semantic) = &self.semantic {
+                semantic.prepare(&snapshot.revision, || {
+                    snapshot
+                        .assets
+                        .iter()
+                        .map(|asset| (asset.card.id.clone(), embedding_text(asset)))
+                        .collect()
+                });
+            }
             match request {
                 LibraryRequest::Search { query } => LibraryResponse::Page {
                     page: self.search(snapshot, &query)?,
@@ -559,12 +604,44 @@ impl Library {
     }
 
     fn verify_registry_pins(&self, expected: &[u8], support: Option<&[u8]>) -> Result<(), String> {
-        if self.read_registry()? != expected
-            || self.read_source_support_registry()?.as_deref() != support
-        {
+        let registry = self.read_registry()?;
+        let source_support = self.read_source_support_registry()?;
+        // A lock appearing while the two pins are being read means that a
+        // writer may have started the two-pointer swap. If it completed
+        // between reads, the byte comparison still rejects the stale view.
+        let locked = self.publication_lock_present()?;
+        if locked || registry != expected || source_support.as_deref() != support {
+            if locked {
+                return Err(
+                    "bibliothèque temporairement indisponible pendant la publication ; réessayez"
+                        .to_owned(),
+                );
+            }
             return Err("registre modifié pendant la lecture ; relancez la recherche".to_owned());
         }
         Ok(())
+    }
+
+    fn ensure_no_active_publication(&self) -> Result<(), String> {
+        if self.publication_lock_present()? {
+            return Err(
+                "bibliothèque temporairement indisponible pendant la publication ; réessayez"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn publication_lock_present(&self) -> Result<bool, String> {
+        // This is a fixed control path, not client input. Do not use
+        // `safe_relative`: an absent lock is the normal quiescent state and
+        // canonicalizing it would turn that state into a read error.
+        let path = self.root.join(ASSET_IMPORT_LOCK);
+        match fs::read(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("verrou de publication inaccessible: {error}")),
+        }
     }
 
     /// Explicit read-only audit of indexed model/source-support/preview payloads.
@@ -575,6 +652,7 @@ impl Library {
         // snapshot. Any initial or final registry failure therefore leaves no
         // stale snapshot available for a subsequent interactive request.
         self.snapshot = None;
+        self.ensure_no_active_publication()?;
         let registry = self.read_registry()?;
         let support_registry = self.read_source_support_registry()?;
         let support = self.read_source_support_catalog(support_registry.as_deref())?;
@@ -1352,24 +1430,7 @@ impl Library {
         {
             return Err("filtre ou tri non pris en charge".to_owned());
         }
-        let mut matched: Vec<&StoredAsset> = snapshot
-            .assets
-            .iter()
-            .filter(|asset| matches_query(asset, query))
-            .collect();
-        matched.sort_by(|a, b| match query.sort.as_str() {
-            "triangles" => a
-                .card
-                .triangles
-                .cmp(&b.card.triangles)
-                .then_with(|| a.card.id.cmp(&b.card.id)),
-            "height" => a.card.dimensions[1]
-                .total_cmp(&b.card.dimensions[1])
-                .then_with(|| a.card.id.cmp(&b.card.id)),
-            _ => normalized(&a.card.name)
-                .cmp(&normalized(&b.card.name))
-                .then_with(|| a.card.id.cmp(&b.card.id)),
-        });
+        let (matched, search_coverage) = self.ranked_assets(snapshot, query);
         let limit = if query.limit == 0 {
             DEFAULT_LIMIT
         } else {
@@ -1395,7 +1456,85 @@ impl Library {
             limit,
             facets,
             assets,
+            search_coverage,
         })
+    }
+
+    fn ranked_assets<'a>(
+        &self,
+        snapshot: &'a Snapshot,
+        query: &LibraryQuery,
+    ) -> (
+        Vec<&'a StoredAsset>,
+        Option<crate::asset_library_protocol::SearchCoverage>,
+    ) {
+        let eligible: Vec<_> = snapshot
+            .assets
+            .iter()
+            .filter(|asset| matches_filters(asset, query))
+            .collect();
+        let needle = normalized(query.text.trim());
+        let (search_coverage, scores) = if let Some(semantic) = self
+            .semantic
+            .as_ref()
+            .filter(|_| !needle.is_empty() && !eligible.is_empty())
+        {
+            let (coverage, scores) = semantic.scores(
+                query.text.trim(),
+                eligible.iter().map(|asset| asset.card.id.as_str()),
+            );
+            (Some(coverage), scores)
+        } else {
+            (None, HashMap::new())
+        };
+        let mut matched: Vec<_> = eligible
+            .into_iter()
+            .filter_map(|asset| {
+                let exact = !needle.is_empty()
+                    && (normalized(&asset.card.id) == needle
+                        || normalized(&asset.card.name) == needle
+                        || ["fr", "en"].iter().any(|locale| {
+                            asset.details["names"][locale]
+                                .as_str()
+                                .is_some_and(|name| normalized(name) == needle)
+                        }));
+                if exact {
+                    return Some((asset, 0, 0.0));
+                }
+                if needle.is_empty() || matches_words(asset, &needle) {
+                    return Some((asset, 1, 0.0));
+                }
+                scores
+                    .get(asset.card.id.as_str())
+                    .map(|score| (asset, 2, *score))
+            })
+            .collect();
+        matched.sort_by(|(a, tier_a, score_a), (b, tier_b, score_b)| {
+            let relevance = if query.sort.is_empty() {
+                score_b.total_cmp(score_a)
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            tier_a.cmp(tier_b).then_with(|| match query.sort.as_str() {
+                "triangles" => a
+                    .card
+                    .triangles
+                    .cmp(&b.card.triangles)
+                    .then_with(|| a.card.id.cmp(&b.card.id)),
+                "height" => a.card.dimensions[1]
+                    .total_cmp(&b.card.dimensions[1])
+                    .then_with(|| a.card.id.cmp(&b.card.id)),
+                _ => relevance.then_with(|| {
+                    normalized(&a.card.name)
+                        .cmp(&normalized(&b.card.name))
+                        .then_with(|| a.card.id.cmp(&b.card.id))
+                }),
+            })
+        });
+        (
+            matched.into_iter().map(|(asset, _, _)| asset).collect(),
+            search_coverage,
+        )
     }
 
     fn pinned_asset<'a>(
@@ -1438,6 +1577,7 @@ impl Library {
             .collect();
         let suffix = [&self.root, &self.reference_root]
             .into_iter()
+            .chain(self.previous_root.iter())
             .find_map(|base| {
                 let base: Vec<_> = base
                     .components()
@@ -1587,7 +1727,13 @@ impl Library {
         if !path.is_absolute() {
             return Err("chemin absolu attendu".to_owned());
         }
-        let path = path
+        let relocated = self
+            .previous_root
+            .as_ref()
+            .and_then(|_| self.lexical_absolute(value).ok());
+        let path = relocated
+            .as_deref()
+            .unwrap_or(path)
             .canonicalize()
             .map_err(|error| format!("chemin introuvable: {error}"))?;
         inside(&self.root, &path)?;
@@ -1756,7 +1902,7 @@ fn taxonomy(item: &Value, field: &str) -> String {
         .unwrap_or_default()
         .to_owned()
 }
-fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
+fn matches_filters(asset: &StoredAsset, query: &LibraryQuery) -> bool {
     let eq = |left: &str, right: &str| right.is_empty() || normalized(left) == normalized(right);
     let primary = eq(&asset.card.pack, &query.pack)
         && eq(&asset.card.family, &query.family)
@@ -1783,16 +1929,36 @@ fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
     if !(primary || legacy) || !eq(&asset.card.availability, &query.availability) {
         return false;
     }
-    let status_matches = match query.status.as_str() {
+    match query.status.as_str() {
         "" => true,
         "metadata_ready" => asset.card.metadata_ready,
         "needs_review" => !asset.card.metadata_ready || !asset.card.runtime_qualified,
         "runtime_qualified" => asset.card.runtime_qualified,
         _ => false,
-    };
-    if !status_matches {
-        return false;
     }
+}
+
+fn embedding_text(asset: &StoredAsset) -> String {
+    let field = |key: &str, fallback: &str| {
+        let fr = asset.details[key]["fr"].as_str().unwrap_or(fallback);
+        let en = asset.details[key]["en"].as_str().filter(|en| *en != fr);
+        en.map_or_else(|| fr.to_owned(), |en| format!("{en} / {fr}"))
+    };
+    format!(
+        "title: {} | text: {} {} {} {} {}",
+        field("names", &asset.card.name),
+        field("descriptions", &asset.card.description),
+        asset.card.family,
+        asset.card.asset_type,
+        asset.card.subtype,
+        asset.card.tags.join(", ")
+    )
+    .chars()
+    .take(4000)
+    .collect()
+}
+
+fn matches_words(asset: &StoredAsset, query: &str) -> bool {
     let mut text = format!(
         "{} {} {} {} {} {} {} {} {}",
         asset.card.id,
@@ -1852,9 +2018,7 @@ fn matches_query(asset: &StoredAsset, query: &LibraryQuery) -> bool {
         }
     }
     let haystack = normalized(&text);
-    normalized(&query.text)
-        .split_whitespace()
-        .all(|term| haystack.contains(term))
+    query.split_whitespace().all(|term| haystack.contains(term))
 }
 
 fn facets(items: &[&StoredAsset]) -> LibraryFacets {
@@ -2441,6 +2605,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires the published consolidation and private Vault"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Follows the same published model aliases from resolution to export."
+    )]
     fn published_consolidation_resolves_and_exports_all_legacy_models() {
         let stage = std::env::var("OPENRPG_CONSOLIDATION_STAGE").unwrap();
         let vault = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
@@ -3251,6 +3419,99 @@ mod tests {
     }
 
     #[test]
+    fn mcp_asset_search_requires_reviewed_permission_and_keeps_results_read_only() {
+        use crate::{
+            assistant_asset_protocol::{AssetQuery, AssetSearchPage},
+            assistant_assets_native,
+            assistant_mcp::ToolCall,
+            mcp_protocol::McpRequest,
+        };
+        let (root, _) = fixture();
+        valid_model_fixture(&root);
+        let mut library = Library::new(&root).unwrap();
+        let (mut host, mut scope) = mcp_asset_fixture(&root, &mut library);
+        scope.assets = None;
+        let mut controller = mcp_asset_controller(&root);
+        let preview = controller
+            .ui(
+                &mut host,
+                McpRequest::Preview {
+                    scope: scope.clone(),
+                },
+            )
+            .unwrap();
+        let authorize = |scope| McpRequest::Authorize {
+            scope,
+            expected_context_hash: preview.context_hash.unwrap(),
+        };
+        let search = || {
+            ToolCall::SearchAssets(AssetQuery {
+                text: "Arbre".into(),
+                pack: "demo".into(),
+                offset: 0,
+            })
+        };
+        let utc = "2026-10-22T20:00:00Z";
+        scope.allow_asset_search = true;
+        assert!(controller.ui(&mut host, authorize(scope.clone())).is_err());
+        assert!(!controller.allows_asset_search(&mut host).unwrap());
+        let preview = controller
+            .ui(
+                &mut host,
+                McpRequest::Preview {
+                    scope: scope.clone(),
+                },
+            )
+            .unwrap();
+        assert!(
+            controller
+                .tool_with_asset_search(&mut host, utc, search(), |_| panic!(
+                    "search before approval"
+                ))
+                .is_err()
+        );
+        controller
+            .ui(
+                &mut host,
+                McpRequest::Authorize {
+                    scope,
+                    expected_context_hash: preview.context_hash.unwrap(),
+                },
+            )
+            .unwrap();
+        assert!(controller.allows_asset_search(&mut host).unwrap());
+        let result = controller
+            .tool_with_asset_search(&mut host, utc, search(), |query| {
+                assistant_assets_native::search(&mut library, query)
+            })
+            .unwrap();
+        let page: AssetSearchPage = serde_json::from_value(result).unwrap();
+        assert_eq!(page.assets.len(), 1);
+        assert!(!page.assets[0].asset.model_verified);
+        assert!(
+            controller
+                .context(&mut host)
+                .unwrap()
+                .unwrap()
+                .asset_catalog
+                .is_none()
+        );
+        assert!(controller.status().unwrap().proposals.is_empty());
+        controller.revoke_view().unwrap();
+        assert!(!controller.allows_asset_search(&mut host).unwrap());
+        assert!(
+            controller
+                .tool_with_asset_search(&mut host, utc, search(), |_| panic!(
+                    "search after revocation"
+                ))
+                .is_err()
+        );
+        drop(host);
+        drop(library);
+        discard_assistant_fixture(&root);
+    }
+
+    #[test]
     fn assistant_asset_resolution_verifies_model_pins_and_rejects_corruption_or_stale_catalog() {
         use crate::{
             assistant_asset_protocol::{AssetQuery, AssetSelection},
@@ -3338,6 +3599,7 @@ mod tests {
             })
             .unwrap();
         let scope = crate::mcp_protocol::ScopeRequest {
+            allow_asset_search: false,
             expected_head: state.zone_head.unwrap().content_hash().unwrap(),
             selection: Selection {
                 zone_properties: true,
@@ -3554,6 +3816,33 @@ mod tests {
         fs::create_dir_all(root.join("metadata")).unwrap();
         fs::write(root.join("metadata/asset-import-registry.v1.json"), &raw).unwrap();
         (root, snapshot_revision(&raw, None))
+    }
+
+    #[test]
+    fn moved_vault_opens_pinned_metadata_from_its_previous_root() {
+        let (previous_root, _) = fixture();
+        let bytes = valid_model_fixture(&previous_root);
+        let root = previous_root.with_extension("moved");
+        fs::rename(&previous_root, &root).unwrap();
+        let mut library = Library::with_previous_root(&root, Some(previous_root.clone())).unwrap();
+        assert_eq!(
+            search_page(&mut library, LibraryQuery::default()).total_assets,
+            1
+        );
+        let response = library.execute(LibraryRequest::ModelReference {
+            asset_id: vault_asset_id("demo.arbre-eclaire"),
+            sha256: forge_core::ContentHash::from_bytes(Sha256::digest(&bytes).into()),
+        });
+        let LibraryResponse::Model { model } = response.unwrap() else {
+            panic!("model expected from the moved Vault");
+        };
+        assert_eq!(model.bytes, bytes);
+        assert!(
+            library
+                .safe_absolute(&previous_root.join("../secret.glb").to_string_lossy())
+                .is_err()
+        );
+        discard_assistant_fixture(&root);
     }
 
     #[test]
@@ -4096,7 +4385,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    fn attach_lod_alias(root: &Path, old_id: &str, old: Value, owner_id: &str) {
+    fn attach_lod_alias(root: &Path, old_id: &str, old: &Value, owner_id: &str) {
         let pack_dir = root.join("metadata/rev/demo/one");
         let cat_path = root.join("normalized/demo/catalog.v1.json");
         let mut details: Value =
@@ -4143,7 +4432,7 @@ mod tests {
         pointer["sha256"] = Value::String(hash.clone());
         pointer["revision"] = Value::String(hash);
         fs::write(&pointer_path, serde_json::to_vec(&pointer).unwrap()).unwrap();
-        attach_lod_alias(&root, &old_id, old, owner_id);
+        attach_lod_alias(&root, &old_id, &old, owner_id);
         let mut library = Library::new(&root).unwrap();
         let page = search_page(
             &mut library,
@@ -4188,7 +4477,7 @@ mod tests {
         let mut old = details["assets"][0].clone();
         old["id"] = old_id.clone().into();
         old["consolidated_sources"] = serde_json::json!([]);
-        attach_lod_alias(&root, &old_id, old, owner_id);
+        attach_lod_alias(&root, &old_id, &old, owner_id);
         let mut library = Library::new(&root).unwrap();
         let page = search_page(
             &mut library,
@@ -4216,7 +4505,7 @@ mod tests {
                     .unwrap();
             let mut old = details["assets"][0].clone();
             old["id"] = Value::String(retired.into());
-            attach_lod_alias(&root, retired, old, "demo.arbre-eclaire");
+            attach_lod_alias(&root, retired, &old, "demo.arbre-eclaire");
             assert!(
                 Library::new(&root)
                     .unwrap()
@@ -5073,6 +5362,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires a private Vault and staged shared preview metadata"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Uses one staging sequence for source, preview and model aliases."
+    )]
     fn staged_shared_preview_deltas_keep_source_and_model_aliases() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SHARED_PREVIEW_STAGE").unwrap();
@@ -5213,6 +5506,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires an explicit private Vault and staged source aliases"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Verifies search and details against the same staged alias fixture."
+    )]
     fn staged_source_aliases_preserve_search_and_details() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SOURCE_ALIAS_STAGE").unwrap();
@@ -5329,6 +5626,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires an explicit private Vault and published staged source aliases"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Verifies search and thumbnails after publishing the same alias fixture."
+    )]
     fn published_source_aliases_preserve_search_and_thumbnails() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_SOURCE_ALIAS_STAGE").unwrap();
@@ -5521,6 +5822,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires an explicit private Vault and materialized preview catalogs"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Verifies all thumbnails after relinking previews in one staged catalog."
+    )]
     fn staged_model_preview_relinks_load_all_thumbnails() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
@@ -5687,6 +5992,10 @@ mod tests {
 
     #[test]
     #[ignore = "Requires an explicit private Vault and materialized catalog redirects"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Follows staged redirects through both browse cards and thumbnail resolution."
+    )]
     fn staged_model_catalog_redirects_preserve_cards_and_thumbnails() {
         let root = std::env::var("OPENRPG_ASSET_VAULT").unwrap();
         let stage = std::env::var("OPENRPG_MODEL_PREVIEW_STAGE").unwrap();
@@ -6130,6 +6439,45 @@ mod tests {
         let mut raw = fs::read(&path).unwrap();
         raw.push(b' ');
         fs::write(path, raw).unwrap();
+    }
+    fn create_publication_lock(root: &Path) {
+        fs::write(root.join(ASSET_IMPORT_LOCK), b"fixture-writer").unwrap();
+    }
+    #[test]
+    fn active_publication_lock_refuses_reads_until_the_swap_is_complete() {
+        let (root, _) = fixture();
+        fs::write(root.join(ASSET_IMPORT_LOCK), b"fixture-writer").unwrap();
+        let mut library = Library::new(&root).unwrap();
+        let error = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap_err();
+        assert!(error.contains("publication"));
+        assert!(library.audit_indexed_integrity(false).is_err());
+
+        fs::remove_file(root.join(ASSET_IMPORT_LOCK)).unwrap();
+        let page = search_page(&mut library, LibraryQuery::default());
+        assert_eq!(page.total_assets, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn publication_lock_appearing_during_build_refuses_the_partial_view() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.after_build_hook = Some(create_publication_lock);
+        let error = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap_err();
+        assert!(error.contains("publication"));
+        assert!(library.snapshot.is_none());
+
+        fs::remove_file(root.join(ASSET_IMPORT_LOCK)).unwrap();
+        let page = search_page(&mut library, LibraryQuery::default());
+        assert_eq!(page.total_assets, 1);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn missing_model_outside_page_does_not_block_index_or_valid_page() {

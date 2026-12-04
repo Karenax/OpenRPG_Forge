@@ -20,7 +20,7 @@ d’intégration sont conservés comme références de source.
 
 Recette : [export-boat-assets.mjs](../../../../scripts/tidewater/export-boat-assets.mjs).
 Paquet final :
-[manifest.json](<F:/OpenRPG_Forge/.build/boat-source-acquisition-319/manifest.json>).
+manifest.json (pièce historique `.build/boat-source-acquisition-319/manifest.json`).
 Les 154 payloads représentent 7 742 667 octets, hors manifeste.
 Les noms sont triés en ASCII, les chemins physiques contrôlés, et la sortie
 est vérifiée dans un répertoire de staging avant renommage vers un nouveau
@@ -93,51 +93,51 @@ déclaration `NoHullsInScene`.
 
 [verify-boat-assets.mjs](../../../../scripts/tidewater/verify-boat-assets.mjs)
 passe sur le candidat final :
-[résultat 320](<F:/OpenRPG_Forge/.build/boat-acquisition-verification-320/result.json>).
+résultat 320 (pièce historique `.build/boat-acquisition-verification-320/result.json`).
 Les 154 fichiers sont conformes à leurs hashes/tailles ; les **72 accessors
 GLB sont identiques octet par octet** aux payloads source. Les 14 nœuds,
 leurs transformations et les sept associations de matériaux sont préservés.
 Khronos glTF Validator `2.0.0-dev.3.10` rapporte 0 erreur, 0 avertissement
 et 12 informations d’UV inutilisés par les matériaux d’inspection.
-Les [trois contrôles de refus 325](<F:/OpenRPG_Forge/.build/boat-export-negative-checks-325/result.json>)
+Les trois contrôles de refus 325 (pièce historique `.build/boat-export-negative-checks-325/result.json`)
 passent aussi : destination déjà existante, sortie dans les sources et premier
 payload altéré sont refusés avec code 1. Aucun résultat interdit n’est créé,
 et le manifeste final conserve son hash après le refus d’écrasement.
 
-La [fiche FR/EN](<F:/OpenRPG_Forge/.build/boat-import-profile-324/profile.json>)
+La fiche FR/EN (pièce historique `.build/boat-import-profile-324/profile.json`)
 décrit le bateau, ses mesures et ses ancres avec leurs statuts distincts.
 Elle est locale et n’est pas encore indexée dans le Vault.
 
 [inspect-boat-blender.py](../../../../scripts/tidewater/inspect-boat-blender.py)
 réouvre le GLB dans **Blender 5.2.1 LTS**, build `9e2066aef7ef` :
-[résultat 321](<F:/OpenRPG_Forge/.build/boat-blender-inspection-321/result.json>).
+résultat 321 (pièce historique `.build/boat-blender-inspection-321/result.json`).
 Les douze meshes, 46 845 triangles, la hiérarchie et les slots matériau sont
 retrouvés. Toutes les erreurs de bornes composées sont nulles ; l’erreur de
 matrice maximale est environ `2.98e-8` sur la roue, sous le seuil `2e-6`.
 Le changement de repère Blender est explicite : `(x,y,z) → (x,−z,y)`.
 
-Le [rendu d’inspection des ancres](<F:/OpenRPG_Forge/.build/boat-blender-inspection-321/boat-origin-anchors.png>)
+Le rendu d’inspection des ancres (pièce historique `.build/boat-blender-inspection-321/boat-origin-anchors.png`)
 est inspecté par l’agent : bateau entier visible, annotations d’embarquement,
 conduite, hélice/gouvernail et repère lisibles. Le repère dessiné est déplacé
 pour la lisibilité, avec un trait vers l’origine source réelle. Cette image
 utilise les paramètres PBR et couleurs de vertices d’inspection ; elle ne
 reproduit pas les shaders procéduraux et n’est pas une acceptation humaine.
-La [revue agent](<F:/OpenRPG_Forge/.build/boat-import-profile-324/visual-review.json>)
+La revue agent (pièce historique `.build/boat-import-profile-324/visual-review.json`)
 conserve le hash de l’image et ces limites sans modifier le reçu Blender.
 Deux avertissements Blender de dépréciation `use_nodes` pour la version 6.0
 sont conservés ; ils n’affectent pas les contrôles géométriques.
 
 Les recettes exactes sont figées dans
-[reçu 323](<F:/OpenRPG_Forge/.build/boat-source-receipts-323/recipes.json>).
+reçu 323 (pièce historique `.build/boat-source-receipts-323/recipes.json`).
 Les revues indépendantes sont conservées dans
-[308](<F:/OpenRPG_Forge/.build/boat-source-map-308/NOTES.md>),
-[309](<F:/OpenRPG_Forge/.build/boat-descriptor-api-309/NOTES.md>),
-[310](<F:/OpenRPG_Forge/.build/boat-validation-map-310/NOTES.md>),
-[312](<F:/OpenRPG_Forge/.build/boat-export-review-312/NOTES.md>) et
-[317](<F:/OpenRPG_Forge/.build/boat-acquisition-audit-317/NOTES.md>).
+308 (pièce historique `.build/boat-source-map-308/NOTES.md`),
+309 (pièce historique `.build/boat-descriptor-api-309/NOTES.md`),
+310 (pièce historique `.build/boat-validation-map-310/NOTES.md`),
+312 (pièce historique `.build/boat-export-review-312/NOTES.md`) et
+317 (pièce historique `.build/boat-acquisition-audit-317/NOTES.md`).
 L’audit 317 concerne le candidat intermédiaire 314 ; il ne doit pas être
 présenté comme l’audit du manifeste final 319.
-L’[audit final 322](<F:/OpenRPG_Forge/.build/boat-final-export-audit-322/NOTES.md>)
+L’audit final 322 (pièce historique `.build/boat-final-export-audit-322/NOTES.md`)
 confirme les corrections du candidat 319 et les limites du contrôle 320 :
 snapshot hashé, containment physique, ordre ASCII, staging/renommage,
 topologie mesurée et référence explicite au nœud parent.

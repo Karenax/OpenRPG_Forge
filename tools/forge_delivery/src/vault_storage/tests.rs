@@ -96,7 +96,10 @@ fn embedded_descriptor_reconstructs_and_enforces_identity_and_budget() {
     let data = b"embedded legacy payload".repeat(128);
     let (path, descriptor) = f.packed(&data, "zlib");
     fs::remove_file(path).unwrap();
-    assert_eq!(read_embedded_descriptor(&f.0, &descriptor, data.len() as u64).unwrap(), data);
+    assert_eq!(
+        read_embedded_descriptor(&f.0, &descriptor, data.len() as u64).unwrap(),
+        data
+    );
     assert!(read_embedded_descriptor(&f.0, &descriptor, data.len() as u64 - 1).is_err());
     let mut bad = descriptor.clone();
     bad.vault_id = "0".repeat(32);

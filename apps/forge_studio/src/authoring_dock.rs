@@ -91,10 +91,6 @@ impl PanelLayout {
         self.placements.update(|panels| edit(&mut panels[index]));
         self.save();
     }
-    pub(super) fn style(self) -> String {
-        let panel = self.current();
-        format!("--panel-x:{}px;--panel-y:{}px", panel.x, panel.y)
-    }
 }
 
 #[component]

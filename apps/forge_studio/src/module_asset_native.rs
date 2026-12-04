@@ -71,15 +71,7 @@ impl ModuleAssetResolver {
         catalog: &str,
         catalog_sha256: ContentHash,
     ) -> Result<Self, ModuleModelError> {
-        safe_name(catalog).map_err(ModuleModelError::Rejected)?;
-        if !Path::new(catalog)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            return Err(ModuleModelError::Rejected(
-                "Le catalogue doit être un fichier JSON".into(),
-            ));
-        }
+        validate_catalog_filename(catalog).map_err(ModuleModelError::Rejected)?;
         let root = root.canonicalize().map_err(reject)?;
         if !root.is_dir() {
             return Err(ModuleModelError::Rejected(
@@ -311,9 +303,9 @@ pub fn export_reference_models(
         let length = if let Some(bytes) = files.get(&path) {
             bytes.len() as u64
         } else {
-            let limit = usize::try_from(remaining.min(MAX_MODEL_BYTES as u64)).map_err(|_| {
-                "Le budget des ressources de référence dépasse la capacité de la plateforme."
-            })?;
+            let limit = usize::try_from(remaining.min(MAX_MODEL_BYTES as u64)).map_err(
+                |_| "Le budget des ressources de référence dépasse la capacité de la plateforme.",
+            )?;
             let bytes = reference.read(&entry.file, limit)?;
             validate_model(entry, &bytes).map_err(|error| error.to_string())?;
             let length = bytes.len() as u64;
@@ -383,6 +375,17 @@ fn safe_name(name: &str) -> Result<(), String> {
         || name.chars().any(char::is_control)
     {
         return Err("Nom de fichier relatif simple attendu".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_catalog_filename(name: &str) -> Result<(), String> {
+    safe_name(name)?;
+    if !Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("Le catalogue doit être un fichier JSON".into());
     }
     Ok(())
 }

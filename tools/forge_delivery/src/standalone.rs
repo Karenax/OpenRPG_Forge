@@ -34,6 +34,8 @@ pub struct VerifiedGameModule {
 pub struct GameView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_cooperative: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cooperative_places: Option<u8>,
     pub game_id: ProjectId,
     pub title: String,
     pub summary: String,
@@ -612,6 +614,7 @@ pub fn game_view_for_profile(
         }
         Ok(GameView {
             local_cooperative: application.allows_local_cooperation(),
+            max_cooperative_places: configuration.max_cooperative_places,
             game_id: application.game.game_id(),
             title: configuration.title.clone(),
             summary: configuration.summary.clone(),

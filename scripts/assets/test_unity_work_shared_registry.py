@@ -8,6 +8,23 @@ from unity_work_shared_registry import assert_not_retained, load
 
 
 class WorkRegistryTests(unittest.TestCase):
+    def test_missing_historical_manifest_keeps_retirement_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, work = root / 'vault', root / 'work'
+            (vault / 'metadata').mkdir(parents=True)
+            work.mkdir()
+            registry = {
+                'schema': 'openrpg.unity-work-shared-paths-registry.v1',
+                'manifests': [],
+                'retirement_protection_incomplete': True,
+            }
+            path = vault / 'metadata/unity-work-shared-paths-registry.v1.json'
+            path.write_text(json.dumps(registry), encoding='utf8')
+            self.assertEqual(load(vault, work)[2], [])
+            with self.assertRaisesRegex(ValueError, 'protection manifests are missing'):
+                assert_not_retained(vault, work, [work / 'asset.png'])
+
     def test_distinct_original_metadata_is_protected_and_checked_on_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();vault=root/'vault';work=root/'work'

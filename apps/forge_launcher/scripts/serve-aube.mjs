@@ -1,10 +1,14 @@
 import './build-aube.mjs';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const root = realpathSync(fileURLToPath(new URL('../dist/', import.meta.url)));
+const outsideRoot = path => {
+  const relativePath = relative(root, path);
+  return isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith(`..${sep}`);
+};
 const mime = {
   '.css': 'text/css',
   '.html': 'text/html',
@@ -23,14 +27,19 @@ createServer((request, response) => {
     return;
   }
   const file = resolve(join(root, name === '/' ? 'index.html' : `.${name}`));
-  if (relative(root, file).startsWith('..')) {
+  if (outsideRoot(file)) {
     response.writeHead(403).end();
     return;
   }
   try {
-    if (!statSync(file).isFile()) throw new Error('Not a file');
+    const actual = realpathSync(file);
+    if (outsideRoot(actual)) {
+      response.writeHead(403).end();
+      return;
+    }
+    if (!statSync(actual).isFile()) throw new Error('Not a file');
     response.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream' });
-    createReadStream(file).pipe(response);
+    createReadStream(actual).on('error', () => response.destroy()).pipe(response);
   } catch {
     response.writeHead(404).end();
   }

@@ -100,6 +100,11 @@ class UnityOverlayTests(unittest.TestCase):
             registry.write_text(json.dumps({'schema':'openrpg.unity-shared-overlay-registry.v1','overlays':[item]}))
             self.assertIsNotNone(configured_resolver(vault,vault/'pack/source'))
             self.assertIsNone(configured_resolver(vault,vault/'other'))
+            missing = dict(item, source_root='other/missing/review')
+            registry.write_text(json.dumps({'schema':'openrpg.unity-shared-overlay-registry.v1','overlays':[missing,item]}))
+            self.assertIsNotNone(configured_resolver(vault,vault/'pack/source'))
+            with self.assertRaises(FileNotFoundError):
+                configured_resolver(vault,vault/'other')
             manifest.write_text('{}')
             with self.assertRaisesRegex(ValueError,'manifest SHA'):configured_resolver(vault,vault/'pack/source')
             item['sha256']=storage.sha(manifest.read_bytes());registry.write_text(json.dumps({'schema':'openrpg.unity-shared-overlay-registry.v1','overlays':[item,item]}))

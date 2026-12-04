@@ -290,7 +290,13 @@ fn command_for_state(
                 .into_owned(),
         );
     }
-    let mut command = Command::new(manifest::executable_path(&executable)?.as_os_str());
+    let executable =
+        if definition.schema == manifest::STANDALONE_PRODUCT_SCHEMA && app_name == "launcher" {
+            manifest::webview_executable_path(&executable)?
+        } else {
+            manifest::executable_path(&executable)?
+        };
+    let mut command = Command::new(executable.as_os_str());
     command.current_dir(&app_root);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(|key| {
@@ -901,7 +907,10 @@ mod studio_start_tests {
         let reinstall = install::prepare_studio_installer(&root, &app, None).unwrap();
         assert_eq!(reinstall.inputs.len(), 1);
         let restored = install::apply_studio_installer(&reinstall).unwrap();
-        assert_eq!(&restored.active.packs[manifest::STUDIO_REFERENCE_ASSETS], pack);
+        assert_eq!(
+            &restored.active.packs[manifest::STUDIO_REFERENCE_ASSETS],
+            pack
+        );
         start_with(&root, "editor", |command| {
             let env: BTreeMap<_, _> = command.get_envs().collect();
             let value = |name| env[std::ffi::OsStr::new(name)].unwrap();

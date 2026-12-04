@@ -9,7 +9,7 @@ thread_local! {
 pub(super) fn begin(message: &str) {
     OUTPUT.with(|slot| {
         if let Some(output) = slot.get() {
-            output.set(Some(message.to_owned()));
+            let _ = output.try_set(Some(message.to_owned()));
         }
     });
 }
@@ -17,7 +17,7 @@ pub(super) fn begin(message: &str) {
 pub(super) fn finish() {
     OUTPUT.with(|slot| {
         if let Some(output) = slot.get() {
-            output.set(None);
+            let _ = output.try_set(None);
         }
     });
 }
@@ -25,7 +25,9 @@ pub(super) fn finish() {
 pub(super) fn pending() -> bool {
     OUTPUT.with(|slot| {
         slot.get()
-            .is_some_and(|output| output.get_untracked().is_some())
+            .and_then(|output| output.try_get_untracked())
+            .flatten()
+            .is_some()
     })
 }
 
@@ -65,7 +67,13 @@ pub(super) fn MapLoading() -> impl IntoView {
         on_cleanup(move || handle.clear());
     }
     OUTPUT.with(|slot| slot.set(Some(phase)));
-    on_cleanup(|| OUTPUT.with(|slot| slot.set(None)));
+    on_cleanup(move || {
+        OUTPUT.with(|slot| {
+            if slot.get() == Some(phase) {
+                slot.set(None);
+            }
+        });
+    });
     view! {
         <Show when=move || phase.get().is_some()>
             <div class="forge-map-loading" data-compact=move ||compact.get().to_string() aria-busy="true">

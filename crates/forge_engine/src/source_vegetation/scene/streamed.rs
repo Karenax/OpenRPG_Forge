@@ -16,9 +16,9 @@ pub mod host;
 mod prepare;
 mod resident;
 mod shadow_range;
-pub(super) use shadow_range::plant_culling_intact;
 pub use bounds::WorldEnvelopes;
 pub use resident::Resident;
+pub(super) use shadow_range::plant_culling_intact;
 #[cfg(test)]
 mod tests;
 

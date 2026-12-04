@@ -13,8 +13,9 @@ from pathlib import Path
 import vault_storage as storage
 from compare_unity_local_ids import local_id_mapping
 
-IMPORT_EVIDENCE_ROOT = Path('F:/OpenRPG_ImportWork/hivemind-run')
-WORK_ROOT = Path('E:/OpenRPG_Forge/.build/asset-conversion')
+CHECKOUT = Path(__file__).resolve().parents[2]
+IMPORT_EVIDENCE_ROOT = CHECKOUT / 'OpenRPG_ImportWork/hivemind-run'
+WORK_ROOT = CHECKOUT / '.build/asset-conversion'
 
 
 def counterpart_identity(value):
@@ -234,7 +235,7 @@ def main():
     p.add_argument('--ids', type=Path, required=True, help='JSON array of explicitly selected source IDs')
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args()
-    allowed = Path(r'E:\OpenRPG_Forge\.build\asset-conversion').resolve(strict=True)
+    allowed = WORK_ROOT.resolve(strict=True)
     if not args.output.parent.resolve(strict=True).is_relative_to(allowed) or args.output.exists():
         raise ValueError('stage must be new and inside the conversion workspace')
     ids_raw, mapping_raw = args.ids.read_bytes(), args.mapping.read_bytes()

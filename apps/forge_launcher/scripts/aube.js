@@ -3,31 +3,72 @@
   'use strict';
   const bridge = window.ForgeDesktop;
   if (!bridge) return;
-  const {invoke, main, statusText, appendText} = bridge;
+  const {invoke, main, statusText, appendText, readGameStatus, canLaunchZone, resumeDescription} = bridge;
   const readyLaunchButtons = new WeakSet();
   const moduleChoices = new WeakMap();
   let launching = false;
 
   function updateLaunchButtons() {
     for (const button of main.querySelectorAll('#launch-tidewater, .launch-module')) {
-      button.disabled = launching || !readyLaunchButtons.has(button);
+      const choice = moduleChoices.get(button);
+      const zone = choice?.module.zones[choice.select.selectedIndex];
+      button.disabled = launching || (choice
+        ? !canLaunchZone(zone, zone?.resume.status === 'ready')
+        : !readyLaunchButtons.has(button));
     }
   }
 
-  async function loadModules(container, refresh) {
+  function reportLaunch(status, message) {
+    if (status?.isConnected) status.textContent = message;
+    statusText.textContent = message;
+  }
+
+  function finishLaunch() {
+    launching = false;
+    updateLaunchButtons();
+  }
+
+  async function followLaunch(launchId, status, refreshModule) {
+    try {
+      const current = await readGameStatus(launchId);
+      if (current.state === 'running') {
+        setTimeout(() => followLaunch(launchId, status, refreshModule), 2000);
+        return;
+      }
+      const message = current.state === 'superseded' ? 'Le suivi de ce lancement a changé.' :
+        current.success ? 'Le jeu est fermé.' :
+        'Le jeu s’est arrêté avec une erreur. Consultez le journal game dans le dossier de données utilisateur avant de réessayer.';
+      reportLaunch(status, message);
+      if (current.state === 'exited') refreshModule?.();
+    } catch (error) {
+      reportLaunch(status, `Le suivi du jeu est indisponible : ${String(error)}`);
+    }
+    finishLaunch();
+  }
+
+  async function loadModules(container, refresh, selected, restoreFocus = false) {
     refresh.disabled = true;
     container.replaceChildren();
     const status = appendText(container, 'p', 'Vérification des modules installés…');
     status.setAttribute('role', 'status');
     try {
-      const result = await invoke('execute_launcher_command', { command: { kind: 'list-modules' } });
-      if (!container.isConnected) return;
+      const view = await invoke('execute_launcher_command', { command: { kind: 'game-view' } });
+      if (!status.isConnected) return;
+      const tracksSaves = view.kind === 'game-view';
+      const result = tracksSaves
+        ? { kind: 'modules', modules: view.game.modules, rejected: [] }
+        : await invoke('execute_launcher_command', { command: { kind: 'list-modules' } });
+      if (!status.isConnected) return;
       if (result.kind !== 'modules') throw new Error(result.reason || 'Inventaire indisponible.');
       status.textContent = result.modules.length ? 'Choisissez un module et sa carte.' :
         'Aucun module prêt à jouer dans cette installation.';
       const list = document.createElement('ul');
       list.className = 'utility-list';
-      for (const module of result.modules) {
+      let focusTarget;
+      for (const entry of result.modules) {
+        const module = tracksSaves ? entry : {...entry, zones: entry.zones.map(selection => ({
+          selection, pending_resume: false, resume: {status: 'absent'},
+        }))};
         const item = document.createElement('li');
         appendText(item, 'h3', module.name);
         appendText(item, 'p', `Version ${module.version}`);
@@ -42,23 +83,38 @@
         const select = document.createElement('select');
         select.id = `installed-module-zone-${list.children.length}`;
         label.htmlFor = select.id;
-        for (const index of module.zones.keys()) {
-          const option = appendText(select, 'option', `Carte ${index + 1}`);
+        for (const [index, zone] of module.zones.entries()) {
+          const option = appendText(select, 'option', zone.name || `Carte ${index + 1}`);
           option.value = String(index);
         }
+        const selectedIndex = selected ? module.zones.findIndex(({selection}) =>
+          selection.module_id === selected.module_id && selection.area_id === selected.area_id) : -1;
+        if (selectedIndex >= 0) select.selectedIndex = selectedIndex;
         field.append(select);
         item.append(field);
-        const button = appendText(item, 'button', 'Lancer cette carte →', 'button primary launch-module');
+        const button = appendText(item, 'button', '', 'button primary launch-module');
         button.type = 'button';
-        button.setAttribute('aria-label', `Lancer une carte de ${module.name}`);
-        const launchStatus = appendText(item, 'p', 'Ce module est installé.');
+        const launchStatus = appendText(item, 'p', '');
         launchStatus.setAttribute('role', 'status');
-        moduleChoices.set(button, { module, select, status: launchStatus });
-        readyLaunchButtons.add(button);
-        button.disabled = launching;
+        const refreshModule = tracksSaves ? selection => {
+          if (container.isConnected) loadModules(container, refresh, selection, document.activeElement === button);
+        } : undefined;
+        moduleChoices.set(button, {module, select, status: launchStatus, refreshModule});
+        const showSelection = () => {
+          const zone = module.zones[select.selectedIndex];
+          const resume = zone?.resume.status === 'ready';
+          button.textContent = resume ? 'Reprendre' : 'Lancer cette carte →';
+          button.setAttribute('aria-label', resume ? `Reprendre ${module.name}` : `Lancer cette carte de ${module.name}`);
+          button.disabled = launching || !canLaunchZone(zone, resume);
+          launchStatus.textContent = resumeDescription(zone);
+        };
+        select.addEventListener('change', showSelection);
+        showSelection();
+        if (restoreFocus && selectedIndex >= 0) focusTarget = button.disabled ? select : button;
         list.append(item);
       }
       container.append(list);
+      focusTarget?.focus();
       if (result.rejected.length) {
         const details = document.createElement('details');
         appendText(details, 'summary', `Modules indisponibles (${result.rejected.length})`);
@@ -70,9 +126,9 @@
         container.append(details);
       }
     } catch (error) {
-      if (container.isConnected) status.textContent = `Impossible de lire les modules : ${String(error)}`;
+      if (status.isConnected) status.textContent = `Impossible de lire les modules : ${String(error)}`;
     } finally {
-      if (refresh.isConnected) refresh.disabled = false;
+      if (status.isConnected) refresh.disabled = false;
     }
   }
 
@@ -115,29 +171,31 @@
     const button = event.target.closest('#launch-tidewater, .launch-module');
     if (!button || button.disabled || launching) return;
     const choice = moduleChoices.get(button);
-    const selection = choice?.module.zones[choice.select.selectedIndex];
-    if (choice && !selection) return;
+    const zone = choice?.module.zones[choice.select.selectedIndex];
+    if (choice && !zone) return;
     const status = choice?.status || document.getElementById('launch-tidewater-status');
     launching = true;
     updateLaunchButtons();
-    status.textContent = choice ? `Ouverture de ${choice.module.name}…` : 'Ouverture de l’île…';
+    reportLaunch(status, choice ? `Ouverture de ${choice.module.name}…` : 'Ouverture de l’île…');
     try {
-      const command = choice ? { kind: 'request-module-launch', selection } : { kind: 'request-launch' };
+      const command = zone?.resume.status === 'ready'
+        ? { kind: 'request-resume', resume: {selection: zone.selection, saved_hash: zone.resume.saved_hash} }
+        : zone ? { kind: 'request-module-launch', selection: zone.selection } : { kind: 'request-launch' };
       const result = await invoke('execute_launcher_command', { command });
       if (result.kind === 'launch-started') {
-        status.textContent = choice ? `${choice.module.name} est ouvert dans une nouvelle fenêtre.` :
-          'L’île Tidewater est ouverte dans une nouvelle fenêtre.';
+        reportLaunch(status, 'Lancement demandé. Revenez ici après avoir fermé le jeu.');
+        if (Number.isSafeInteger(result.launch_id)) {
+          const refreshModule = choice?.refreshModule && (() => choice.refreshModule(zone.selection));
+          setTimeout(() => followLaunch(result.launch_id, status, refreshModule), 2000);
+          return;
+        }
       } else {
-        status.textContent = result.reason || 'Le jeu n’a pas pu démarrer.';
+        reportLaunch(status, result.reason || 'Le jeu n’a pas pu démarrer.');
       }
-      statusText.textContent = status.textContent;
     } catch (error) {
-      status.textContent = `Le jeu n’a pas pu démarrer : ${String(error)}`;
-      statusText.textContent = status.textContent;
-    } finally {
-      launching = false;
-      updateLaunchButtons();
+      reportLaunch(status, `Le jeu n’a pas pu démarrer : ${String(error)}`);
     }
+    finishLaunch();
   });
 
   const homeNote = document.querySelector('.home-note');

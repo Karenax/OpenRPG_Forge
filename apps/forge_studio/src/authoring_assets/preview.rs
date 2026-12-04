@@ -45,6 +45,9 @@ pub(super) enum PreviewSystems {
 pub(super) enum SceneLayout {
     CatalogLod0,
     AutonomousScene,
+    /// A source-fragment carrier owns its material contract; preserve its
+    /// primitive names instead of applying the catalog LOD naming convention.
+    SourceFragment,
     /// Authenticated catalog authority for all static Scene0 mesh primitives.
     ModuleStaticTriangles {
         catalog_sha256: forge_core::ContentHash,
@@ -62,6 +65,69 @@ impl SceneLayout {
             }
             None => Self::AutonomousScene,
         }
+    }
+
+    pub(super) const fn uses_catalog_lod0_name_filter(self) -> bool {
+        matches!(self, Self::CatalogLod0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewCarrier {
+    Ordinary,
+    Graph,
+    Decal,
+    Fragment,
+}
+
+fn classify_preview_carrier(bytes: &[u8]) -> Result<PreviewCarrier, String> {
+    let budget = forge_engine::source_graph_route::carrier_budget();
+    let decal = forge_assets::source_decal_glb::source_decal_declared_in_glb(bytes, budget)?;
+    let fragment =
+        forge_assets::source_fragment_glb::source_fragment_declared_in_glb(bytes, budget)?;
+    let graph_declared =
+        forge_assets::source_graph_glb::source_graph_declared_in_glb(bytes, budget)?;
+    if decal && fragment {
+        return Err(
+            "Aperçu refusé : le GLB déclare simultanément un carrier decal et fragment.".into(),
+        );
+    }
+    if decal && graph_declared {
+        return Err(
+            "Aperçu refusé : le GLB déclare simultanément un carrier decal et graph.".into(),
+        );
+    }
+    if fragment && graph_declared {
+        return Err(
+            "Aperçu refusé : le GLB déclare simultanément un carrier fragment et graph.".into(),
+        );
+    }
+    if fragment
+        && !forge_assets::source_fragment_glb::source_fragment_has_only_lod0_in_glb(bytes, budget)?
+    {
+        return Err(
+            "Aperçu refusé : les LOD non zéro d'un source fragment ne peuvent pas être superposés."
+                .into(),
+        );
+    }
+    if decal {
+        return Ok(PreviewCarrier::Decal);
+    }
+    match forge_engine::source_graph_route::read(bytes)? {
+        Some(_) if fragment => {
+            Err("Aperçu refusé : le GLB déclare plusieurs carriers source incompatibles.".into())
+        }
+        Some(_) => Ok(PreviewCarrier::Graph),
+        None if fragment => Ok(PreviewCarrier::Fragment),
+        None => Ok(PreviewCarrier::Ordinary),
+    }
+}
+
+fn layout_for_preview_carrier(carrier: PreviewCarrier, layout: SceneLayout) -> SceneLayout {
+    if carrier == PreviewCarrier::Fragment {
+        SceneLayout::SourceFragment
+    } else {
+        layout
     }
 }
 
@@ -208,11 +274,15 @@ fn update(
         state.clear(&mut commands);
         if let PreviewRequest::Show(id, bytes, layout, physics, particles) = request {
             let particles = particles.map(|payload| *payload);
-            match forge_assets::source_decal_glb::source_decal_declared_in_glb(
-                &bytes,
-                forge_engine::source_graph_route::carrier_budget(),
-            ) {
-                Ok(true) => {
+            let carrier = match classify_preview_carrier(&bytes) {
+                Ok(carrier) => carrier,
+                Err(reason) => {
+                    super::preview_status(&reason);
+                    return;
+                }
+            };
+            match carrier {
+                PreviewCarrier::Decal => {
                     if physics.is_some() || particles.is_some() {
                         super::preview_status(
                             "Aperçu refusé : la toile ne peut pas porter de physique ou de particules.",
@@ -222,18 +292,11 @@ fn update(
                     }
                     return;
                 }
-                Ok(false) => {}
-                Err(reason) => {
-                    super::preview_status(&format!("Aperçu refusé : {reason}"));
-                    return;
-                }
-            }
-            match forge_engine::source_graph_route::read(&bytes) {
-                Ok(Some(_)) => {
+                PreviewCarrier::Graph => {
                     super::source_graph_preview::submit(id, bytes, physics, particles);
                     return;
                 }
-                Ok(None) => {
+                PreviewCarrier::Fragment | PreviewCarrier::Ordinary => {
                     if physics.is_some() || particles.is_some() {
                         super::preview_status(
                             "Aperçu refusé : données physiques sans déclaration source.",
@@ -241,11 +304,8 @@ fn update(
                         return;
                     }
                 }
-                Err(reason) => {
-                    super::preview_status(&format!("Aperçu refusé : {reason}"));
-                    return;
-                }
             }
+            let layout = layout_for_preview_carrier(carrier, layout);
             let path = format!("{}.glb", EPOCH.with(Cell::get));
             ROOT.with(|root| root.insert_asset(Path::new(&path), bytes));
             let handle = server
@@ -363,7 +423,7 @@ pub(super) fn configure_layout(
     if !radius.is_finite() || radius > 300.0 {
         return Err("Aperçu refusé : gabarit supérieur à 600 mètres, hors vue individuelle.");
     }
-    Ok(Some(((min + max) * 0.5, (radius * 3.0).max(4.0))))
+    Ok(Some(((min + max) * 0.5, (radius * 3.0).max(0.001))))
 }
 
 pub(super) fn is_lod0(mut entity: Entity, root: Entity, id: &str, nodes: &PreviewNodes) -> bool {
@@ -403,7 +463,7 @@ pub(super) fn is_renderable(
     layout: SceneLayout,
     nodes: &PreviewNodes,
 ) -> bool {
-    if layout == SceneLayout::CatalogLod0 {
+    if layout.uses_catalog_lod0_name_filter() {
         return is_lod0(entity, root, id, nodes);
     }
     // A normalized Vault entry already selects its own scene and LOD variant.
@@ -422,6 +482,98 @@ pub(super) fn is_renderable(
         entity = parent.parent();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PreviewCarrier, SceneLayout, classify_preview_carrier, layout_for_preview_carrier,
+    };
+
+    fn glb(document: &serde_json::Value) -> Vec<u8> {
+        let mut json = serde_json::to_vec(document).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let total = 12 + 8 + json.len();
+        let mut raw = Vec::with_capacity(total);
+        raw.extend_from_slice(b"glTF");
+        raw.extend_from_slice(&2_u32.to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(total).unwrap().to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(json.len()).unwrap().to_le_bytes());
+        raw.extend_from_slice(b"JSON");
+        raw.extend_from_slice(&json);
+        raw
+    }
+
+    #[test]
+    fn source_fragment_does_not_use_catalog_lod0_name_filter() {
+        assert!(SceneLayout::CatalogLod0.uses_catalog_lod0_name_filter());
+        assert!(!SceneLayout::SourceFragment.uses_catalog_lod0_name_filter());
+        assert!(!SceneLayout::AutonomousScene.uses_catalog_lod0_name_filter());
+    }
+
+    #[test]
+    fn preview_routes_source_fragment_to_its_targeted_layout() {
+        let fragment = glb(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["OPENRPG_source_fragment"],
+            "extensionsRequired": ["OPENRPG_source_fragment"],
+            "materials": [{"extensions": {"OPENRPG_source_fragment": {}}}],
+            "nodes": [{"name": "sm_Anvil_01a_LOD0"}],
+            "meshes": [{"name": "sm_Anvil_01a_LOD0"}]
+        }));
+        let carrier = classify_preview_carrier(&fragment).unwrap();
+        assert_eq!(carrier, PreviewCarrier::Fragment);
+        assert_eq!(
+            layout_for_preview_carrier(carrier, SceneLayout::CatalogLod0),
+            SceneLayout::SourceFragment
+        );
+    }
+
+    #[test]
+    fn preview_refuses_mixed_decal_and_fragment_carriers() {
+        let mixed = glb(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_fragment"
+            ],
+            "extensionsRequired": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_fragment"
+            ],
+            "materials": [{
+                "extensions": {
+                    "OPENRPG_source_decal": {},
+                    "OPENRPG_source_fragment": {}
+                }
+            }]
+        }));
+        let error = classify_preview_carrier(&mixed).unwrap_err();
+        assert!(error.contains("simultanément"));
+    }
+
+    #[test]
+    fn preview_refuses_mixed_decal_and_graph_carriers() {
+        let mixed = glb(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_graph"
+            ],
+            "extensionsRequired": [
+                "OPENRPG_source_decal",
+                "OPENRPG_source_graph"
+            ],
+            "materials": [{
+                "extensions": {
+                    "OPENRPG_source_decal": {},
+                    "OPENRPG_source_graph": {}
+                }
+            }]
+        }));
+        let error = classify_preview_carrier(&mixed).unwrap_err();
+        assert!(error.contains("decal et graph"));
+    }
 }
 
 /// A host-admitted static module uses owned Scene0 primitives; otherwise only UCX/UTM roles apply.
@@ -484,6 +636,7 @@ pub(super) fn collision_geometry(
     nodes: &PreviewNodes,
     extras: &Query<&bevy::gltf::GltfExtras>,
 ) -> Result<Option<forge_engine::ManualPlacementCollisionGeometry>, &'static str> {
+    use forge_engine::ManualPlacementCollisionGeometry;
     if matches!(layout, SceneLayout::ModuleStaticTriangles { .. }) {
         return Ok(is_collision(entity, root, id, layout, nodes)
             .then_some(forge_engine::ManualPlacementCollisionGeometry::TriangleMesh));
@@ -538,7 +691,6 @@ pub(super) fn collision_geometry(
                 {
                     return Err(invalid);
                 }
-                use forge_engine::ManualPlacementCollisionGeometry;
                 let geometry = match shape["kind"].as_str() {
                     Some("triangle_mesh") if shape["source_convex"].as_bool() == Some(false) => {
                         ManualPlacementCollisionGeometry::TriangleMesh

@@ -5,11 +5,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$workspace = Split-Path -Parent $repository
-$buildRoot = Join-Path $workspace '.build'
-if ((Get-Item -LiteralPath $buildRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Build cache must be physical on E:.' }
+$buildRoot = Join-Path $repository '.build'
+if ((Get-Item -LiteralPath $buildRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Build cache must be a physical directory.' }
 $frontend = Join-Path $buildRoot 'frontend/studio'
-$evidence = 'F:/OpenRPG_Forge/Preuves-et-analyses/actives/gate6-ia-mcp'
+$evidence = (Join-Path $repository 'Preuves-et-analyses/actives/gate6-ia-mcp')
 New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 $log = Join-Path $evidence ($LogName + '.log')
 if (Test-Path -LiteralPath $log) { throw 'Existing evidence preserved: choose a new log name.' }

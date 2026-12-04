@@ -15,7 +15,7 @@ _stores=[]
 
 class VerifiedPayloadStore:
     def __init__(self,root,work_root=None):
-        work=Path(work_root) if work_root is not None else Path(__file__).resolve().parents[2].parent/'.build/asset-conversion'
+        work=Path(work_root) if work_root is not None else Path(__file__).resolve().parents[2]/'.build/asset-conversion'
         self.root=Path(os.path.abspath(root));self.root.relative_to(work)
         for p in [self.root,*self.root.parents]:
             if p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&1024):raise ValueError('Reparse point in decoding cache')

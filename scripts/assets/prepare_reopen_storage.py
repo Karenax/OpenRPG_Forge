@@ -43,7 +43,7 @@ def prepare(manifest,work):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--manifest',type=Path,required=True);a=p.parse_args()
-    work=Path(__file__).resolve().parents[2].parent/'.build/asset-conversion'
+    work=Path(__file__).resolve().parents[2]/'.build/asset-conversion'
     print(json.dumps(prepare(a.manifest,work)))
 
 

@@ -187,8 +187,15 @@ impl Inbox {
                 "MCP scope is stale; authorize the current selection again in Studio".into(),
             );
         }
-        let ToolCall::ProposeEdits(proposal) = call else {
-            return serde_json::to_value(self.scope.context()).map_err(|error| error.to_string());
+        let proposal = match call {
+            ToolCall::InspectSelection => {
+                return serde_json::to_value(self.scope.context())
+                    .map_err(|error| error.to_string());
+            }
+            ToolCall::ProposeEdits(proposal) => proposal,
+            ToolCall::SearchAssets(_) => {
+                return Err("Library search requires the Studio controller".into());
+            }
         };
         proposal.validate()?;
         // Even unsupported-capability reports must identify the authorized context.

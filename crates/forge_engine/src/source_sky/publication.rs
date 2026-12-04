@@ -282,7 +282,7 @@ mod tests {
             ..default()
         };
         let authored_pose = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
-        let authored = world.spawn((authored_light.clone(), authored_pose)).id();
+        let authored = world.spawn((authored_light, authored_pose)).id();
         let frame = *solar::Clock::new(default()).unwrap().frame();
         let scene = SceneLighting::new([0.0, 1.0, 0.0], [11.0, 5.5, 0.0], [[0.0; 3]; 9]).unwrap();
 

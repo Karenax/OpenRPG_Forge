@@ -5,8 +5,15 @@ use std::cell::Cell;
 use wasm_bindgen::JsValue;
 
 thread_local! {
-    static PAUSED: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static PHASE: Cell<Option<RwSignal<GamePhase>>> = const { Cell::new(None) };
     static DIAGNOSTICS: Cell<Option<RwSignal<Option<DiagnosticView>>>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GamePhase {
+    Editing,
+    Starting,
+    Playing,
 }
 
 #[derive(Clone)]
@@ -45,47 +52,84 @@ struct QuestWire {
 }
 
 pub(super) fn initialize() {
-    PAUSED.with(|slot| slot.set(Some(RwSignal::new(false))));
-    DIAGNOSTICS.with(|slot| slot.set(Some(RwSignal::new(None))));
-    on_cleanup(|| {
-        PAUSED.with(|slot| slot.set(None));
-        DIAGNOSTICS.with(|slot| slot.set(None));
+    let phase = RwSignal::new(GamePhase::Editing);
+    let diagnostics = RwSignal::new(None);
+    PHASE.with(|slot| slot.set(Some(phase)));
+    DIAGNOSTICS.with(|slot| slot.set(Some(diagnostics)));
+    on_cleanup(move || {
+        PHASE.with(|slot| {
+            if slot.get() == Some(phase) {
+                slot.set(None);
+            }
+        });
+        DIAGNOSTICS.with(|slot| {
+            if slot.get() == Some(diagnostics) {
+                slot.set(None);
+            }
+        });
     });
 }
 
 pub(super) fn paused() -> bool {
-    PAUSED.with(|slot| slot.get().is_some_and(|value| value.get()))
+    phase() != GamePhase::Editing
 }
 
-fn set_paused(value: bool) {
-    PAUSED.with(|slot| {
+fn phase() -> GamePhase {
+    PHASE.with(|slot| {
+        slot.get()
+            .and_then(|value| value.try_get())
+            .unwrap_or(GamePhase::Editing)
+    })
+}
+
+fn set_phase(value: GamePhase) {
+    PHASE.with(|slot| {
         if let Some(signal) = slot.get() {
-            signal.set(value);
+            let _ = signal.try_set(value);
         }
     });
 }
 
-pub(crate) fn exported_game_opened() {
+pub(crate) fn game_starting() -> bool {
+    if paused() {
+        return false;
+    }
     set_diagnostics(None);
-    set_paused(true);
+    set_phase(GamePhase::Starting);
+    true
 }
 
-pub(crate) fn exported_game_starting() {
-    set_diagnostics(None);
+pub(crate) async fn invoke_game(command: &str, arguments: &JsValue) -> Result<(), String> {
+    // Let Leptos publish the pause to the canvas pacing hook before native launch.
+    leptos::task::tick().await;
+    crate::web::invoke_tauri_raw(command, arguments)
+        .await
+        .map(|_| ())
 }
 
-pub(crate) async fn exported_game_refused() {
+pub(crate) fn game_opened() {
+    set_diagnostics(None);
+    set_phase(GamePhase::Playing);
+}
+
+pub(crate) async fn game_refused(error: &str) {
     match refresh_diagnostics().await {
         Ok(true) => (),
         Ok(false) => {
-            diagnostic_unavailable("aucun bilan fourni après le refus de lancement");
+            set_diagnostics(Some(DiagnosticView {
+                summary: "Le jeu n’a pas pu démarrer. Les détails indiquent la cause.".into(),
+                details: error.to_owned(),
+                exit_success: None,
+                attention: true,
+            }));
         }
         Err(error) => diagnostic_unavailable(&error),
     }
+    set_phase(GamePhase::Editing);
 }
 
 fn diagnostic_view() -> Option<DiagnosticView> {
-    DIAGNOSTICS.with(|slot| slot.get().and_then(|value| value.get()))
+    DIAGNOSTICS.with(|slot| slot.get().and_then(|value| value.try_get()).flatten())
 }
 
 pub(crate) fn closed_game_status() -> String {
@@ -186,6 +230,14 @@ async fn refresh_diagnostics() -> Result<bool, String> {
     Ok(true)
 }
 
+async fn native_game_running() -> Result<bool, String> {
+    let value =
+        crate::web::invoke_tauri_raw("native_game_running", js_sys::Object::new().as_ref()).await?;
+    value
+        .as_bool()
+        .ok_or_else(|| "État du jeu indisponible. Nouvelle vérification en cours…".into())
+}
+
 #[component]
 fn GameDiagnostics() -> impl IntoView {
     view! {
@@ -221,36 +273,27 @@ pub(super) fn LaunchGame(
                 launched.set(false);
                 let hash = state.with_untracked(|s| s.as_ref().and_then(|s| s.zone_head.as_ref()).ok_or("Ouvrir une carte de module").and_then(|head| head.content_hash().map_err(|_| "Identité de carte invalide")));
                 let Ok(hash) = hash else { status.set("Ouvrir une carte de module avant de lancer le jeu.".into()); return; };
-                set_diagnostics(None);
+                if !game_starting() { return; }
                 launching.set(true);
                 status.set("Préparation de la carte pour le jeu…".into());
                 wasm_bindgen_futures::spawn_local(async move {
                     let arguments = js_sys::Object::new();
                     let result = match js_sys::Reflect::set(&arguments, &JsValue::from_str("expectedHash"), &JsValue::from_str(&hash.to_string())) {
-                        Ok(_) => crate::web::invoke_tauri_raw("launch_native_game", arguments.as_ref()).await,
+                        Ok(_) => invoke_game("launch_native_game", arguments.as_ref()).await,
                         Err(_) => Err("Requête de lancement indisponible".into()),
                     };
                     match result {
-                        Ok(_) => {
-                            status.set("Le jeu est ouvert dans une fenêtre séparée.".into());
-                            set_paused(true);
-                            launched.set(true);
+                        Ok(()) => {
+                            let _ = status.try_set("Le jeu est ouvert dans une fenêtre séparée.".into());
+                            game_opened();
+                            let _ = launched.try_set(true);
                         }
                         Err(error) => {
-                            status.set(error.clone());
-                            match refresh_diagnostics().await {
-                                Ok(true) => (),
-                                Ok(false) => set_diagnostics(Some(DiagnosticView {
-                                    summary: "Le jeu n’a pas pu démarrer. Consulter les détails du refus.".into(),
-                                    details: error,
-                                    exit_success: None,
-                                    attention: true,
-                                })),
-                                Err(error) => diagnostic_unavailable(&error),
-                            }
+                            let _ = status.try_set(error.clone());
+                            game_refused(&error).await;
                         },
                     }
-                    launching.set(false);
+                    let _ = launching.try_set(false);
                 });
             }>{move || if launching.get() { "Lancement…" } else { "Lancer le jeu" }}</button>
         <output aria-live="polite">{move || if launched.get() && !paused() {
@@ -268,48 +311,40 @@ pub(super) fn PausedView() -> impl IntoView {
     let polling = RwSignal::new(false);
     wasm_bindgen_futures::spawn_local(async {
         // A WebView reload does not terminate the native child. Restore its pause.
-        if crate::web::invoke_tauri_raw("native_game_running", js_sys::Object::new().as_ref())
-            .await
-            .is_ok_and(|value| value.as_bool() == Some(true))
-        {
-            set_paused(true);
+        if matches!(native_game_running().await, Ok(true)) && phase() == GamePhase::Editing {
+            game_opened();
         }
         // Recover the last backend report after a UI remount, without resuming
         // or rebuilding the retained map.
         let _ = refresh_diagnostics().await;
     });
     let poll = move || {
-        if !paused() || polling.get_untracked() {
+        if phase() != GamePhase::Playing || polling.get_untracked() {
             return;
         }
         polling.set(true);
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::web::invoke_tauri_raw(
-                "native_game_running",
-                js_sys::Object::new().as_ref(),
-            )
-            .await
-            {
-                Ok(value) => {
-                    if let Some(value) = value.as_bool() {
-                        failure.set(String::new());
-                        running.set(value);
-                        if !value {
-                            match refresh_diagnostics().await {
-                                Ok(true) => (),
-                                Ok(false) => {
-                                    diagnostic_unavailable("aucun bilan de partie retourné");
-                                }
-                                Err(error) => diagnostic_unavailable(&error),
+            match native_game_running().await {
+                Ok(is_running) => {
+                    let _ = failure.try_set(String::new());
+                    let _ = running.try_set(is_running);
+                    if !is_running {
+                        match refresh_diagnostics().await {
+                            Ok(true) => (),
+                            Ok(false) => {
+                                diagnostic_unavailable("aucun bilan de partie retourné");
                             }
-                            set_paused(false);
+                            Err(error) => diagnostic_unavailable(&error),
                         }
+                        set_phase(GamePhase::Editing);
                     }
                 }
                 Err(error) => {
-                    failure.set(error);
+                    let _ = failure.try_set(error);
                     match refresh_diagnostics().await {
-                        Ok(true) => running.set(false),
+                        Ok(true) => {
+                            let _ = running.try_set(false);
+                        }
                         Ok(false) => {
                             // A polling error alone does not confirm that the
                             // backend's child has exited. Keep its last known state.
@@ -319,11 +354,11 @@ pub(super) fn PausedView() -> impl IntoView {
                     }
                 }
             }
-            polling.set(false);
+            let _ = polling.try_set(false);
         });
     };
     Effect::new(move |_| {
-        if paused() {
+        if phase() == GamePhase::Playing {
             running.set(true);
             failure.set(String::new());
             poll();
@@ -337,12 +372,14 @@ pub(super) fn PausedView() -> impl IntoView {
     }
     view! {
         <Show when=paused>
-            <div class="forge-map-loading" aria-busy="false">
-                <strong>"Le jeu utilise sa propre fenêtre"</strong>
-                <span>"La carte et la caméra restent chargées. Le rendu de l’éditeur est en pause pendant la partie."</span>
-                <span>{move || if running.get() { "Fermez la fenêtre du jeu pour reprendre l’édition." } else { "Le jeu est fermé. Vous pouvez reprendre l’édition." }}</span>
-                <output role="status" aria-live="polite">{move || failure.get()}</output>
-                <button disabled=move || running.get() on:click=move |_| set_paused(false)>"Revenir à la carte"</button>
+            <div class="forge-map-loading" aria-busy=move || (phase() == GamePhase::Starting).to_string()>
+                <strong>{move || if phase() == GamePhase::Starting { "Préparation du lancement…" } else { "Le jeu utilise sa propre fenêtre" }}</strong>
+                <span>"La carte et la caméra restent chargées. Le rendu de l’éditeur est en pause."</span>
+                <Show when=move || phase() == GamePhase::Playing>
+                    <span>{move || if running.get() { "Fermez la fenêtre du jeu pour reprendre l’édition." } else { "Le jeu est fermé. Vous pouvez reprendre l’édition." }}</span>
+                    <output role="status" aria-live="polite">{move || failure.get()}</output>
+                    <button disabled=move || running.get() on:click=move |_| set_phase(GamePhase::Editing)>"Revenir à la carte"</button>
+                </Show>
             </div>
         </Show>
     }

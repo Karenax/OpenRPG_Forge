@@ -100,10 +100,10 @@ fn before_present(windows: Res<ExtractedWindows>, mut probe: ResMut<Probe>) {
 fn after_present(windows: Res<ExtractedWindows>, mut probe: ResMut<Probe>) {
     // Bevy consumed the primary surface texture in its present stage.
     // This describes when the image was queued for presentation.
-    if !probe
+    if probe
         .window_with_texture
         .and_then(|entity| windows.get(&entity))
-        .is_some_and(|window| window.swap_chain_texture.is_none())
+        .is_none_or(|window| window.swap_chain_texture.is_some())
     {
         return;
     }

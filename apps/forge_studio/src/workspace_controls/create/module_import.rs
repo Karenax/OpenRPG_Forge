@@ -27,7 +27,8 @@ pub(super) fn ModuleImportControls(controls: Creation, blocked: Signal<bool>) ->
             error.set("Choisissez un fichier au format .orpmod.".into());
             return;
         }
-        if file.size() == 0.0 || file.size() > MAX_MODULE_ORIGIN_PACKAGE_BYTES as f64 {
+        let max_bytes = u32::try_from(MAX_MODULE_ORIGIN_PACKAGE_BYTES).unwrap_or(u32::MAX);
+        if file.size() == 0.0 || file.size() > f64::from(max_bytes) {
             error.set(size_error());
             return;
         }
@@ -96,8 +97,9 @@ async fn upload_file(
     upload: u32,
 ) -> Result<WorkspaceHostState, String> {
     let token = upload.to_string();
+    let chunk_bytes = u32::try_from(CHUNK_BYTES).map_err(|_| size_error())?;
     for offset in (0..length).step_by(CHUNK_BYTES) {
-        let end = length.min(offset + CHUNK_BYTES as u32);
+        let end = length.min(offset.saturating_add(chunk_bytes));
         let slice = file
             .slice_with_f64_and_f64(f64::from(offset), f64::from(end))
             .map_err(|_| "Impossible de lire le fichier sélectionné.")?;

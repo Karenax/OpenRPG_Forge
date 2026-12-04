@@ -238,7 +238,7 @@ pub(crate) fn AssistantControls(
             })}</p>
             <label>"Décrire la retouche"<textarea rows="4" maxlength="8192" prop:value=move||brief.get() on:input=move|event|brief.set(event_target_value(&event))/></label>
             <AllowedTargets state fields selected_placement/>
-            <details><summary>"Région autorisée en mètres"</summary><div class="assistant-region" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem">
+            <details><summary>"Région autorisée en mètres"</summary><div class="assistant-region">
                 {[(0,"X minimum"),(1,"X maximum"),(2,"Y minimum"),(3,"Y maximum"),(4,"Z minimum"),(5,"Z maximum")].into_iter().map(move|(index,label)|view!{
                     <label>{label}<input type="number" step="any" prop:value=move||bounds.get()[index].clone() on:input=move|event|bounds.update(|values|values[index]=event_target_value(&event))/></label>
                 }).collect_view()}
@@ -275,7 +275,7 @@ pub(crate) fn AssistantControls(
             </Show>
             <output aria-live="polite">{move||controls.status.get()}</output>
             <p>"Une génération n’est pas une sauvegarde. Après application, utiliser Sauvegarder ; Annuler et Rétablir restent disponibles dans l’historique commun."</p>
-            <Show when=move||!controls.diagnostic.get().is_empty()><details><summary>"Diagnostics de l’assistant"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{move||controls.diagnostic.get()}</pre></details></Show>
+            <Show when=move||!controls.diagnostic.get().is_empty()><details><summary>"Diagnostics de l’assistant"</summary><pre class="forge-diagnostic-output">{move||controls.diagnostic.get()}</pre></details></Show>
             <crate::mcp_ui::McpControls scope=mcp_scope state host_busy on_applied/>
         </details>
     }
@@ -372,7 +372,7 @@ fn PreparedData(
     let draft = move || controls.prepare_draft(fields, selected_placement, assets);
     view! {
             <Show when=move||controls.view.get().is_some_and(|view|view.outbound_body.is_some())>
-                <details><summary>"Données exactes proposées pour l’envoi"</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto">{move||controls.view.get().and_then(|view|view.outbound_body).and_then(|body|serde_json::to_string_pretty(&body).ok()).unwrap_or_default()}</pre></details>
+                <details><summary>"Données exactes proposées pour l’envoi"</summary><pre class="forge-diagnostic-output forge-scroll-tall">{move||controls.view.get().and_then(|view|view.outbound_body).and_then(|body|serde_json::to_string_pretty(&body).ok()).unwrap_or_default()}</pre></details>
                 <label><input type="checkbox" prop:checked=move||controls.sharing.get() on:change=move|event|controls.sharing.set(event_target_checked(&event))/>"J’autorise l’envoi de ces données à ce fournisseur"</label>
                 <button type="button" aria-busy=move||controls.generating.get().to_string() disabled=move||controls.unavailable() || controls.generating.get() || !controls.sharing.get() || controls.stale() || !parameters_match.get() || !matches!(controls.job_state(),Some(JobState::Prepared|JobState::Interrupted)) on:click=move |_|{
                     let Some(view)=controls.view.get_untracked() else{return;};
@@ -473,6 +473,7 @@ fn mcp_scope(
             selection: draft.selection,
             region: draft.region,
             assets: assets.get(),
+            allow_asset_search: false,
         })
     })
 }
@@ -688,21 +689,21 @@ fn source_changes(view: AssistantView) -> impl IntoView {
                         <li><strong>{placement.name}</strong>
                             <p>{format!("Position : X {} · Y {} · Z {} m. Échelle : {} · {} · {}.", position.x, position.y, position.z, scale.x, scale.y, scale.z)}</p>
                             <details><summary>"Modèle et orientation"</summary>
-                                <p style="overflow-wrap:anywhere">{format!("Objet : {} · asset : {} · SHA-256 : {}", placement.id, placement.asset_id, placement.asset_hash)}</p>
+                                <p class="forge-wrap-content">{format!("Objet : {} · asset : {} · SHA-256 : {}", placement.id, placement.asset_id, placement.asset_hash)}</p>
                                 <p>{format!("Rotation (x, y, z, w) : {}, {}, {}, {}. Verrouillé : {}.", rotation.x, rotation.y, rotation.z, rotation.w, placement.locked)}</p>
                             </details>
                         </li>
                     }
                 }).collect_view()}</ul>
                 <details><summary>"Diff exact et identité des données"</summary>
-                    <code style="overflow-wrap:anywhere">{change.path.clone()}</code>
-                    <p style="overflow-wrap:anywhere">{before}</p><p style="overflow-wrap:anywhere">{after}</p>
+                    <code class="forge-wrap-content">{change.path.clone()}</code>
+                    <p class="forge-wrap-content">{before}</p><p class="forge-wrap-content">{after}</p>
                 </details>
             }.into_any()
         } else {
             view! {
-                <p style="overflow-wrap:anywhere">{before}</p><p style="overflow-wrap:anywhere">{after}</p>
-                <details><summary>"Identité de la donnée"</summary><code style="overflow-wrap:anywhere">{change.path}</code></details>
+                <p class="forge-wrap-content">{before}</p><p class="forge-wrap-content">{after}</p>
+                <details><summary>"Identité de la donnée"</summary><code class="forge-wrap-content">{change.path}</code></details>
             }.into_any()
         };
         view! { <li><strong>{label}</strong>{content}</li> }

@@ -50,6 +50,16 @@ class NavigationWorkerProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'profile receipt differs'):
             DRIVER.validate_navigation_worker_header(receipt)
 
+    def test_local_rstar_sources_are_part_of_worker_pins(self):
+        manifest = 'third_party/rstar-0.12.2/Cargo.toml'
+        source = 'third_party/rstar-0.12.2/src/lib.rs'
+        physics_source = 'third_party/rstar-0.13.0/src/lib.rs'
+        pins = dict.fromkeys((manifest, source, physics_source), 'a' * 64)
+        paths = DRIVER.navigation_worker_source_paths(self.receipt(2), pins)
+        self.assertIn(manifest, paths)
+        self.assertIn(source, paths)
+        self.assertNotIn(physics_source, paths)
+
     def test_v1_and_v2_preserve_closed_frontend_pins(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

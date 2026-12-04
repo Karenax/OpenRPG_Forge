@@ -146,12 +146,13 @@ def main():
     parser.add_argument("--root", action="append", required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[2]
     home = args.home.resolve()
-    if home != Path("E:/OpenRPG_Forge/.build/cargo-home").resolve():
-        raise ValueError("Only the dedicated E: Cargo home is writable")
+    if home != (repo / ".build" / "cargo-home-gate5-replay"):
+        raise ValueError("Only the dedicated Gate 5 replay Cargo home is writable")
     if args.receipt.exists():
         raise ValueError("Existing receipt preserved")
-    args.receipt.resolve().relative_to(Path("F:/OpenRPG_Forge").resolve())
+    args.receipt.resolve().relative_to((repo / "Preuves-et-analyses" / "actives" / "gate5" / "rejeu-local").resolve())
     packages = tomllib.loads(args.lock.read_text(encoding="utf-8"))["package"]
     results = []
     for package in closure(packages, args.root):

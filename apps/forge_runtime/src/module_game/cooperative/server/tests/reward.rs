@@ -5,6 +5,10 @@ use crate::module_game::cooperative::zone::tests::{
 };
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Checks the disconnect, durable reward and acknowledgement ordering together."
+)]
 fn guest_disconnects_after_reward_is_written_and_before_acknowledgement() {
     let reward = EntityId::deterministic("coop-worlds/delivery-medal");
     let pickup = EntityId::deterministic("coop-worlds/pickup");

@@ -22,16 +22,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .and_then(Path::parent)
         .ok_or("missing workspace root")?;
-    let fork = repository.join("third_party/rerecast-0.4.0");
     let mut inputs = vec![
         repository.join("Cargo.toml"),
         repository.join("Cargo.lock"),
         crate_root.join("Cargo.toml"),
         crate_root.join("build.rs"),
-        fork.join("Cargo.toml"),
     ];
     files(&crate_root.join("src"), &mut inputs)?;
-    files(&fork.join("src"), &mut inputs)?;
+    for crate_path in ["third_party/rerecast-0.4.0", "third_party/rstar-0.12.2"] {
+        let crate_path = repository.join(crate_path);
+        inputs.push(crate_path.join("Cargo.toml"));
+        let source = crate_path.join("src");
+        println!("cargo:rerun-if-changed={}", source.display());
+        files(&source, &mut inputs)?;
+    }
     inputs.sort();
     let mut hash = Sha256::new();
     hash.update(b"forge-navigation/rerecast-0.4.0/landmass-0.9.2/v1\0");

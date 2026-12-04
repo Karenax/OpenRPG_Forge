@@ -7,10 +7,10 @@ et les identifiants consolidés. Chaque modèle restauré est reconstruit et vé
 par les lecteurs Python et natif. Le registre actif ne change pas.
 
 ```powershell
-python scripts/assets/restore_rollback_models.py --vault F:/OpenRPG_AssetVault `
+python scripts/assets/restore_rollback_models.py --vault H:/OpenRPG/OpenRPG_AssetVault `
   --pack PACK --expected-revision REVISION_ACTIVE `
-  --importer E:/CodexData/skills/openrpg-import-assets/scripts/asset_import.py `
-  --verify-cli E:/OpenRPG_Forge/.build/cargo-target/release/examples/vault_storage.exe
+  --importer "$env:USERPROFILE/.codex/skills/openrpg-import-assets/scripts/asset_import.py" `
+  --verify-cli H:/OpenRPG/.build/cargo-target/release/examples/vault_storage.exe
 ```
 
 Ensuite, utiliser la commande `rollback` de l'importeur canonique. Le préparateur

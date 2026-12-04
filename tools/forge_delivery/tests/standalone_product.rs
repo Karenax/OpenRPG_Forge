@@ -319,6 +319,8 @@ fn installed_v2_reader_verifies_exact_module_closure_before_any_activation() {
         version: GAME_CONFIGURATION_VERSION,
         title: "Jeu autonome".into(),
         summary: String::new(),
+        max_cooperative_places: None,
+        player_movement: None,
         icon: None,
         logo: None,
         background: None,

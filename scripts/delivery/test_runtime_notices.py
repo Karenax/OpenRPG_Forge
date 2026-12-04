@@ -147,6 +147,54 @@ class RuntimeNoticeCandidateTests(unittest.TestCase):
         self.assertEqual((core / receipt["candidate_asset_index_path"]).read_bytes(), (self.bundle / "ASSET-NOTICES.json").read_bytes())
         self.assertFalse(receipt["distribution_qualified"])
 
+    def test_stages_portable_indices_from_pinned_sources(self):
+        for root, manifest, cargo_id in (
+            (r"D:\Old Forge", r"d:\old forge\APPS\forge_runtime\Cargo.toml",
+             "path+file:///D:/Old%20Forge/apps/forge_runtime#0.1.0"),
+            ("/workspace/old", "/workspace/old/apps/forge_runtime/Cargo.toml",
+             "path+file:///workspace/old/apps/forge_runtime#0.1.0"),
+        ):
+            with self.subTest(root=root):
+                self.source["source_root"] = root
+                original = self.bundle / "INDEX.json"
+                base = json.loads(original.read_bytes())
+                base["requests"][0].update(manifest=manifest, package_ids=[cargo_id])
+                base["packages"] = [{"package_id": cargo_id, "notices": [f"texts/{self.text_hash}.txt"]},
+                                    {"package_id": "registry:dependency", "notices": []}]
+                write_json(original, base)
+                supplement = self.bundle / "SUPPLEMENT-NOTICES.json"
+                write_json(supplement, {**json.loads(supplement.read_bytes()),
+                                       "packages_without_available_notice": [cargo_id]})
+                forge = self.bundle / "FORGE-ORIGINAL-NOTICES.json"
+                write_json(forge, {**json.loads(forge.read_bytes()), "packages": [{"package_id": cargo_id}]})
+                self.retarget_candidate(notices.WINDOWS_TARGET)
+                original_bytes = original.read_bytes()
+                prepared = self.prepare()
+                self.assertEqual(dict(prepared.files)[notices.PREFIX + "INDEX.json"], original_bytes)
+
+                core = Path(tempfile.mkdtemp(dir=self.root))
+                receipt = notices.stage(prepared, core)
+                shipped = {name: (core / notices.PREFIX / name).read_bytes() for name in notices.INDEX_NAMES}
+                local_id = "path+workspace:apps/forge_runtime#0.1.0"
+                public_base = json.loads(shipped["INDEX.json"])
+                self.assertEqual(public_base["requests"][0]["manifest"], "apps/forge_runtime/Cargo.toml")
+                self.assertEqual(public_base["requests"][0]["package_ids"], [local_id])
+                self.assertEqual(public_base["packages"][0]["package_id"], local_id)
+                self.assertEqual(json.loads(shipped[supplement.name])["packages_without_available_notice"], [local_id])
+                self.assertEqual(json.loads(shipped[forge.name])["packages"][0]["package_id"], local_id)
+                for name in notices.INDEX_NAMES[1:]:
+                    self.assertEqual(json.loads(shipped[name])["base_index_sha256"], notices.sha(shipped[original.name]))
+                self.assertEqual(json.loads(shipped[forge.name])["supplement_index_sha256"],
+                                 notices.sha(shipped[supplement.name]))
+                self.assertEqual(receipt["base_index_sha256"], notices.sha(original_bytes))
+                self.assertEqual(receipt["portable_index_sha256"], {name: notices.sha(data) for name, data in shipped.items()})
+                self.assertEqual(original.read_bytes(), original_bytes)
+                self.assertEqual((core / notices.PREFIX / "texts" / self.text_path.name).read_bytes(), self.text)
+
+                self.source["source_root"] = "/outside/checkout"
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    self.prepare()
+
     def test_identical_playtest_notice_is_reused(self):
         prepared = self.prepare()
         core = self.root / "applications"

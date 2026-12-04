@@ -40,23 +40,24 @@ uniquement des installations antérieures.
 
 ## Sources et compilation communes
 
-Depuis le 11 octobre 2026, les conversations travaillent dans le checkout commun
-`E:\OpenRPG_Forge\OpenRPG_Forge-Rust`. `complete_rebuild.py --shared-working-tree`
+Le checkout commun est `H:\OpenRPG` sur le poste repris le 29 novembre 2026.
+`complete_rebuild.py --shared-working-tree`
 compile directement cette version. Son dossier de preuves contient des inventaires,
 commandes et logs ; il ne reçoit aucune copie de sources, frontend ou exécutable.
 
 Le validateur commun produit le frontend WASM, le Studio et le jeu natif release.
 Les étapes de livraison adoptent leurs reçus complets avec une option explicite ;
 elles ne relancent alors ni Trunk ni Cargo et ne copient aucun produit.
-Les commandes suivantes restent à exécuter après stabilisation des sources :
+Depuis le checkout, utiliser des reçus dont les sources et chemins correspondent à ceux du build courant.
 
 ```powershell
+$root = (Get-Location).ProviderPath
 $validatedGate3Evidence = '<preuves Gate 3 valides pour les sources courantes>'
-$sharedNativeEvidence = 'F:\OpenRPG_Forge\Preuves-et-analyses\actives\gate7-monde-distribution\shared-delivery'
-$sharedCargoCache = 'E:\OpenRPG_Forge\.build\cargo-target'
-$env:FORGE_STUDIO_LOCAL_ASSETS = 'E:\OpenRPG_Forge\.forge-local\studio-assets'
-$env:CARGO_HOME = 'E:\OpenRPG_Forge\.build\cargo-home'
-$env:TEMP = $env:TMP = 'E:\OpenRPG_Forge\.build\tmp'
+$sharedNativeEvidence = (Join-Path $root 'Preuves-et-analyses/actives/gate7-monde-distribution/shared-delivery')
+$sharedCargoCache = (Join-Path $root '.build/cargo-target')
+$env:FORGE_STUDIO_LOCAL_ASSETS = (Join-Path $root '.forge-local/studio-assets')
+$env:CARGO_HOME = (Join-Path $root '.build/cargo-home')
+$env:TEMP = $env:TMP = (Join-Path $root '.build/tmp')
 $env:CARGO_INCREMENTAL = '0'
 $env:RUSTFLAGS = '-C debuginfo=0'
 python scripts/Validate-Gate3WorkingTree.py wasm --evidence $validatedGate3Evidence --target-dir $sharedCargoCache
@@ -123,7 +124,11 @@ Le code compilé des probes réside dans `forge_tidewater/examples/support`. Les
 statiques réellement consommés gardent leurs manifestes, pins et contrôles propres.
 
 `working_tree_files` et les métadonnées Git conservent aussi l'inventaire complet du
-checkout. Chaque étape garde les inventaires avant/après et leurs SHA ; les différences
+checkout. La sortie générée du launcher Aube sous `apps/forge_launcher/dist`
+figure dans cet inventaire comme sortie du launcher de référence. Le launcher
+autonome est compilé avec son frontend isolé, dont les empreintes sont vérifiées
+avant et après l’intégration native.
+Chaque étape garde les inventaires avant/après et leurs SHA ; les différences
 informatives restent dans `working_tree_changes`. L'égalité de compilation compare
 les cartes `chemin → SHA/None`, indépendamment des métadonnées Git et des scripts
 d'orchestration exclus. Une modification d'entrée de compilation entre étapes ou
@@ -190,7 +195,7 @@ Les contrôles de provenance peuvent être exécutés sans compiler.
 
 ```powershell
 python -B scripts/delivery/application_sources.py --verify-only `
-  --cargo-cache 'E:/OpenRPG_Forge/.build/cargo-home/registry'
+  --cargo-cache 'H:/OpenRPG/.build/cargo-home/registry'
 python -B scripts/delivery/test_application_sources.py -v
 python -B scripts/delivery/test_runtime_notices.py -v
 ```

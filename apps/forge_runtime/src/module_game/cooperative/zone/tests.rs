@@ -44,6 +44,10 @@ pub(in crate::module_game::cooperative) enum LinkedScenario {
     DeliveryReward(EntityId),
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The fixture defines a complete cooperative area with shared entity and passage identities."
+)]
 fn area(
     key: &str,
     floor: f32,
@@ -319,6 +323,56 @@ pub(in crate::module_game::cooperative) fn linked_fixture_for(
 }
 
 #[test]
+fn authoritative_player_walks_across_the_old_spawn_enclosure_and_retires_its_cells() {
+    let (_fixture, passage, loaded, _) = linked_fixture();
+    let head = loaded[0].zone.head();
+    let (session, roster) =
+        prepare_cooperative_party(head, head.content_hash().unwrap(), 2).unwrap();
+    let mut zone = Zone::new(
+        &loaded[0],
+        session,
+        roster,
+        &[SeatProgress::default(); 2],
+        &[passage.source, passage.destination],
+    )
+    .unwrap();
+    let old_cell = CellKey { x: 3, z: 4 };
+    assert!(zone.terrain.resident.contains_key(&old_cell));
+    let body = zone.state().seats[0].body.unwrap();
+    zone.app
+        .world_mut()
+        .get_mut::<Transform>(body)
+        .unwrap()
+        .translation
+        .x = 124.0;
+    for _ in 0..40 {
+        zone.step(false).unwrap();
+    }
+    let before = zone.state().positions().next().unwrap();
+    assert!(!zone.terrain.resident.contains_key(&old_cell));
+    for _ in 0..180 {
+        {
+            let mut state = zone.state_mut();
+            let seat = &mut state.seats[0];
+            seat.online = true;
+            seat.seen = Instant::now();
+            seat.input.axis = [1.0, 0.0];
+        }
+        zone.step(false).unwrap();
+    }
+    let after = zone.state().positions().next().unwrap();
+    assert!(
+        after.x > 130.0,
+        "former wall still blocks the player: {after:?}"
+    );
+    assert!(
+        (after.y - before.y).abs() < 0.03,
+        "terrain contact lost: {after:?}"
+    );
+    assert!(zone.terrain.resident.contains_key(&CellKey { x: 6, z: 4 }));
+}
+
+#[test]
 fn two_exported_areas_step_independent_physics_and_interactions() {
     let (_fixture, passage, loaded, _) = linked_fixture();
     let pickup = EntityId::deterministic("coop-worlds/pickup");
@@ -338,8 +392,8 @@ fn two_exported_areas_step_independent_physics_and_interactions() {
     let mut origin = open(&loaded[0]);
     let mut destination = open(&loaded[1]);
     for _ in 0..30 {
-        origin.step(true);
-        destination.step(true);
+        origin.step(true).unwrap();
+        destination.step(true).unwrap();
     }
     let origin_start = origin.state().positions().next().unwrap();
     let destination_start = destination.state().positions().nth(1).unwrap();
@@ -352,8 +406,8 @@ fn two_exported_areas_step_independent_physics_and_interactions() {
         seat.input.sequence = 1;
         seat.pending_action = Some((1, Intent::Pickup(pickup)));
     }
-    assert_eq!(origin.step(true), Some(true));
-    destination.step(true);
+    assert_eq!(origin.step(true).unwrap(), Some(true));
+    destination.step(true).unwrap();
     assert!(origin.state().session.state().objects[&pickup].consumed);
     assert!(!destination.state().session.state().objects[&pickup].consumed);
     assert_eq!(origin.state().durable_view().inventory, [1, 0]);
@@ -366,8 +420,8 @@ fn two_exported_areas_step_independent_physics_and_interactions() {
             seat.seen = Instant::now();
             seat.input.axis = [1.0, 0.0];
         }
-        origin.step(true);
-        destination.step(true);
+        origin.step(true).unwrap();
+        destination.step(true).unwrap();
     }
     let moved = origin.state().positions().next().unwrap();
     let stationary = destination.state().positions().nth(1).unwrap();

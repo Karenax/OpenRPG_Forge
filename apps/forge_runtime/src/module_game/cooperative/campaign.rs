@@ -164,27 +164,9 @@ impl Campaign {
         let worker = thread::Builder::new()
             .name("forge-campaign-storage".into())
             .spawn(move || {
-                let mut revision = revision;
-                while let Ok(request) = write_queue.recv() {
-                    let saved =
-                        encode_checkpoint(identity, &owners, &roster, request).and_then(|bytes| {
-                            store
-                                .save(revision, &bytes)
-                                .map_err(|error| error.to_string())
-                        });
-                    match saved {
-                        Ok(updated) => {
-                            revision = Some(updated);
-                            if replies.send(Ok(())).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            let _ = replies.send(Err(error));
-                            break;
-                        }
-                    }
-                }
+                write_checkpoints(&store, revision, &write_queue, &replies, |request| {
+                    encode_checkpoint(identity, &owners, &roster, request)
+                });
             })
             .map_err(|error| error.to_string())?;
         Ok((
@@ -238,6 +220,34 @@ impl Campaign {
             result?;
         }
         Ok(())
+    }
+}
+
+fn write_checkpoints(
+    store: &DocumentStore,
+    mut revision: Option<ContentHash>,
+    requests: &Receiver<CampaignState>,
+    replies: &std::sync::mpsc::Sender<Result<(), String>>,
+    encode: impl Fn(CampaignState) -> Result<Vec<u8>, String>,
+) {
+    while let Ok(request) = requests.recv() {
+        let saved = encode(request).and_then(|bytes| {
+            store
+                .save(revision, &bytes)
+                .map_err(|error| error.to_string())
+        });
+        match saved {
+            Ok(updated) => {
+                revision = Some(updated);
+                if replies.send(Ok(())).is_err() {
+                    break;
+                }
+            }
+            Err(error) => {
+                let _ = replies.send(Err(error));
+                break;
+            }
+        }
     }
 }
 

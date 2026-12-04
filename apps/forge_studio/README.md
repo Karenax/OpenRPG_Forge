@@ -8,13 +8,49 @@ Gate 3 closed on 15 October; Gate 4 closed locally on 16 October, delivery
 data and build prerequisites. The dated Gate 1 proof sections below retain
 their original scope and do not reopen completed gates.
 
+## Asset search from a local MCP client
+
+Start Studio from the client with `--mcp-stdio` and open a map. Select the
+map context to share. In the MCP panel, choose **Inclure la recherche dans
+la bibliothèque d’assets**, prepare the scope, review it and authorize the
+client. Refresh the client's tool list
+after authorization. `forge_search_assets` takes `text`, `pack` and `offset`
+and returns up to 12 metadata records per page, with the Vault revision and
+match count. An empty text or pack removes the corresponding filter.
+
+The permission expires with the current MCP scope. **Révoquer le périmètre
+MCP** also removes the tool. To propose placing an asset, select that
+reference and authorize placement in Studio.
+
+The Studio library and MCP use the same search. Whole-name and ID matches
+come first, followed by the existing word matching and then by semantic
+matches that meet the cosine cutoff. Asset filters apply to all three groups.
+The semantic cutoff is 0.69 throughout the Vault.
+Semantic search uses the authenticated local Kiara EmbeddingGemma 2 gateway at
+`127.0.0.1:8766`. Provide `FORGE_ASSET_EMBEDDINGS_TOKEN` to the process or
+launch the Studio through [the Kiara adapter](../../scripts/Start-StudioWithKiara.py)
+with the Kiara checkout path, the Studio executable path and any Studio
+arguments, including `--mcp-stdio`. The adapter uses the current user's
+protected Kiara profile.
+
+Opening the library or reading a revised catalogue starts indexing the
+entire active Vault in the background, including when the search box is empty.
+New or edited descriptors receive new vectors, and existing descriptors reuse
+the derived vectors from
+`asset-search-eg2-v1.bin` in the local authoring directory. A filtered search
+can use semantic matches when all candidates under those filters have vectors.
+While the index is incomplete or Kiara is unavailable, the Studio displays
+word results and MCP can inspect the resulting `search_coverage`. No asset
+file is sent to Kiara. Indexing uses text from the catalogue.
+
 ## Current authoring launch and native game
 
-The owner's canonical entry is `E:/OpenRPG_Forge/Lancer-Editeur.cmd`. It opens
-the shared development executable `E:/OpenRPG_Forge/.build/frontend/studio-native/forge-studio.exe`.
-Keep this entry and its adjacent `forge-studio.local.json` connected to the same
-authoring workspace and deployed assets; do not create a different launch path
-per chat. The owner confirmed this entry on 13 October and asked to preserve it.
+On the current Windows workstation, run `H:\OpenRPG\Lancer-Editeur.cmd`.
+It opens `.build/frontend/studio-native/forge-studio.exe` with the adjacent
+`forge-studio.local.json`. The launcher selects `H:\OpenRPG\OpenRPG_AssetVault`.
+The active catalog resolves its paths on the current workstation. The local
+profile can declare `asset_vault_previous_root` when opening a catalog whose
+absolute paths still refer to its previous location.
 
 The native shell reads the sidecar profile independently of the working
 directory. Relative paths resolve against the executable directory. Explicit
@@ -22,21 +58,28 @@ installer environment overrides keep priority; incomplete module overrides
 are refused rather than combined with another profile. The local sidecar and
 private map/asset payloads are deployment data, not files included in this commit.
 
-To rebuild this shared development entry from the repository root, keep the
-owner's profile next to the deployed executable and use the common caches:
+Rebuild from the repository root and keep the local profile beside the executable.
+Cargo Tauri and Trunk must be available on `PATH`.
 
 ```powershell
-$env:CARGO_HOME = 'E:/OpenRPG_Forge/.build/cargo-home'
-$env:CARGO_TARGET_DIR = 'E:/OpenRPG_Forge/.build/cargo-target'
+$root = (Get-Location).ProviderPath
+$env:CARGO_HOME = Join-Path $root '.build/cargo-home'
+$env:CARGO_TARGET_DIR = Join-Path $root '.build/cargo-target'
 $env:CARGO_INCREMENTAL = '0'
-$env:TEMP = 'E:/OpenRPG_Forge/.build/tmp'
+$env:TEMP = Join-Path $root '.build/tmp'
 $env:TMP = $env:TEMP
-$env:NO_COLOR = 'true'
+$null = New-Item -ItemType Directory -Force -Path $env:TEMP
+$env:FORGE_STUDIO_LOCAL_ASSETS = Join-Path $root '.forge-local/studio-assets'
+.\scripts\Invoke-StudioTrunk.ps1 -Action build -Dist '.build/frontend/studio'
 Push-Location apps/forge_studio
-trunk build --release --config Trunk.toml --dist E:/OpenRPG_Forge/.build/frontend/studio
-cargo tauri build --debug --no-bundle --config tauri.shared.conf.json -- --locked
-Pop-Location
-Copy-Item E:/OpenRPG_Forge/.build/cargo-target/debug/forge-studio.exe E:/OpenRPG_Forge/.build/frontend/studio-native/forge-studio.exe
+try {
+    cargo tauri build --debug --no-bundle --config tauri.shared.conf.json -- --locked
+    if ($LASTEXITCODE -ne 0) { throw 'Studio build failed' }
+} finally {
+    Pop-Location
+}
+Copy-Item .build/cargo-target/debug/forge-studio.exe .build/frontend/studio-native/forge-studio.exe
+cargo build --locked -p forge_tidewater --example tidewater_plant_probe
 ```
 
 Check each command succeeds before proceeding. Close a running Studio before
@@ -557,7 +600,7 @@ Le bouton **Bibliothèque d’assets** de l’atelier principal et secondaire ou
 est également possible avec `?asset_library=1` dans le frontend Tauri.
 
 La recherche couvre les assets déjà indexés du Vault désigné au démarrage par
-`OPENRPG_ASSET_VAULT` (sur cette machine : `F:\OpenRPG_AssetVault`). Elle combine
+`OPENRPG_ASSET_VAULT` (sur cette machine : `H:\OpenRPG\OpenRPG_AssetVault`). Elle combine
 texte sans distinction d’accents, pack, famille, type, sous-type et état de
 vérification, ainsi qu’un filtre de disponibilité distinguant les modèles GLB
 utilisables des sources conservées ; tri par nom, triangles ou hauteur ; pagination
@@ -582,10 +625,18 @@ relit le catalogue et son registre immuable de sources conservées. Une fiche co
 ne vaut ni validation de placement ni qualification dans le moteur ; la collection
 source peut contenir d’autres assets qui ne sont pas encore convertis/indexés.
 
+Une consolidation de sources peut devoir basculer deux registres, source puis
+modèle. Pendant cette transition, `metadata/asset-import.lock` est un état de
+publication : le lecteur refuse temporairement la requête et la relit après la
+fin du swap. Il ne présente jamais le catalogue source partiellement réduit.
+Cette garantie suppose que le pilote garde le verrou sur les deux pointeurs ;
+le pilote Walkway historique qui sépare `switch_pointer` de `build_stage/commit`
+conserve une fenêtre non atomique et ne doit pas être annoncé comme sûre.
+
 Le contrôle opt-in de toute la collection est :
 
 ```powershell
-$env:OPENRPG_ASSET_VAULT = 'F:\OpenRPG_AssetVault'
+$env:OPENRPG_ASSET_VAULT = 'H:\OpenRPG\OpenRPG_AssetVault'
 cargo test -p forge_studio --lib --no-default-features live_vault_library --offline -- --ignored --nocapture
 ```
 

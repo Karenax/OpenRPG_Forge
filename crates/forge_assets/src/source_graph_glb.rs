@@ -132,6 +132,16 @@ pub fn read_source_graph_glb(raw: &[u8]) -> Result<Option<SourceGraphGlb<'_>>, S
     read_source_graph_glb_with_budget(raw, SourceGraphGlbReadBudget::Standard)
 }
 
+/// Detect a complete source-graph declaration before choosing a renderer.
+/// Payload integrity remains the responsibility of the full reader.
+pub fn source_graph_declared_in_glb(
+    raw: &[u8],
+    budget: SourceGraphGlbReadBudget,
+) -> Result<bool, String> {
+    let (document, _) = read_glb_document(raw, budget)?;
+    source_graph_declared(&document)
+}
+
 /// Read a carrier for native physics observations, accepting either a declared
 /// source-graph payload or an ordinary autonomous GLB.  The ordinary branch does
 /// not claim a renderable material graph; it preserves the same GLB/JSON/BIN
@@ -323,6 +333,20 @@ pub fn read_source_graph_glb_with_budget(
 mod budget_tests {
     use super::*;
 
+    fn glb(document: &serde_json::Value) -> Vec<u8> {
+        let mut json = serde_json::to_vec(document).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let total = 12 + 8 + json.len();
+        let mut raw = Vec::with_capacity(total);
+        raw.extend_from_slice(b"glTF");
+        raw.extend_from_slice(&2_u32.to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(total).unwrap().to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(json.len()).unwrap().to_le_bytes());
+        raw.extend_from_slice(b"JSON");
+        raw.extend_from_slice(&json);
+        raw
+    }
+
     #[test]
     fn standard_budget_retains_the_original_limit_including_boundary() {
         let budget = SourceGraphGlbReadBudget::default();
@@ -375,5 +399,24 @@ mod budget_tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn graph_detector_reads_the_bounded_document_before_full_payload_validation() {
+        let graph = serde_json::json!({
+            "extensionsUsed": [SOURCE_GRAPH_EXTENSION],
+            "extensionsRequired": [SOURCE_GRAPH_EXTENSION],
+            "materials": [{"extensions": {SOURCE_GRAPH_EXTENSION: {}}}]
+        });
+        assert!(
+            source_graph_declared_in_glb(&glb(&graph), SourceGraphGlbReadBudget::Standard).unwrap()
+        );
+        assert!(
+            !source_graph_declared_in_glb(
+                &glb(&serde_json::json!({"asset": {"version": "2.0"}})),
+                SourceGraphGlbReadBudget::Standard
+            )
+            .unwrap()
+        );
     }
 }

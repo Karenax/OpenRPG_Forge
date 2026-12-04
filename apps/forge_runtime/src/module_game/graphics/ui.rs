@@ -225,12 +225,7 @@ pub(super) fn sync_terrain(world: &mut World) {
     reason = "One Bevy hierarchy builds the existing graphics dialog and its controls."
 )]
 pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let font = std::env::var_os("WINDIR")
-        .and_then(|root| {
-            std::fs::read(std::path::PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()
-        })
-        .map(|bytes| FontSource::Handle(fonts.add(Font::from_bytes(bytes))))
-        .unwrap_or_default();
+    let font = forge_engine::native_gameplay::native_ui_font(&mut fonts);
     commands
         .spawn((
             Root,
@@ -670,8 +665,8 @@ pub(super) fn input(mut input: Input) {
         .iter()
         .position(|focus| *focus == input.ui.focus)
         .unwrap_or(0);
-    let backwards =
-        input.keys.pressed(KeyCode::ShiftLeft) || input.keys.pressed(KeyCode::ShiftRight);
+    let shift_keys = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+    let backwards = input.keys.any_pressed(shift_keys) || input.keys.any_just_pressed(shift_keys);
     if input.keys.just_pressed(KeyCode::ArrowDown)
         || input.keys.just_pressed(KeyCode::ArrowRight)
         || input.keys.just_pressed(KeyCode::Tab) && !backwards

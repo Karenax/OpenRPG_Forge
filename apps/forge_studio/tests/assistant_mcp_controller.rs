@@ -29,6 +29,7 @@ fn fixture(label: &str) -> (PathBuf, AuthoringHost, Controller, ScopeRequest) {
         })
         .unwrap();
     let scope = ScopeRequest {
+        allow_asset_search: false,
         assets: None,
         expected_head: state.zone_head.unwrap().content_hash().unwrap(),
         selection: Selection {

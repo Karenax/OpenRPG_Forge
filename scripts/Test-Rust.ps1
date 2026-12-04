@@ -52,11 +52,7 @@ try {
         }
     }
     if (-not $SkipSupplyChain) {
-        & cargo deny check licenses bans sources advisories
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo deny check failed."
-        }
-        & (Join-Path $PSScriptRoot "Test-RustSec.ps1") -RepositoryRoot $root
+        & (Join-Path $PSScriptRoot "Test-RustSec.ps1") -RepositoryRoot $root -Scope all -WithCargoDeny
     }
 } finally {
     Pop-Location

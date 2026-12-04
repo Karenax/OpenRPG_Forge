@@ -1,16 +1,20 @@
 # Launcher installé — L’Aube des royaumes
 
-La présentation canonique est conservée dans `canonical-ui`, copiée depuis
-`E:/OpenRPG_Forge/launcher-aube`. La coque desktop provient de
+La présentation Aube utilisée par le build est conservée dans `canonical-ui`.
+Le dossier local `launcher-aube` conserve le prototype web. Le générateur
+éditorial est `scripts/build_codex_content.py`. La coque desktop provient de
 `OpenRPG_Forge-Launcher-Prototype/prototypes/forge_launcher` sans modifier ce checkout.
-Le frontend embarqué conserve le guide, le bestiaire, les illustrations, la navigation
-et le dialogue de sortie. Le seul raccord de distribution utilise les recettes
+Le frontend embarqué conserve le guide, le bestiaire, la navigation et le dialogue
+de sortie. Le build Aube applique la même édition sans illustrations que les candidats
+web tant que la revue de diffusion est en attente. Le générateur éditorial conserve
+le prototype local illustré. Le seul raccord de distribution utilise les recettes
 génériques `forge_delivery` pour le jeu installé et sa copie utilisateur du workspace.
-Le menu Jouer conserve Tidewater et présente aussi les modules `.orpmod` v2 admis
-dans l’installation, avec un choix explicite de carte. L’inventaire et les refus
-viennent de `installed_modules::inventory` ; le lancement transmet uniquement
-`ModuleId` et `AreaId` à `installed_modules::start`, qui revalide le plan et ses pins
-côté natif. Aucun chemin ou argument exécutable n’est fourni par le frontend.
+Le menu Jouer conserve Tidewater et présente les modules `.orpmod` admis dans
+l’installation, avec un choix explicite de carte. Pour un jeu autonome admis,
+la vue native du jeu indique les cartes et leurs sauvegardes. « Reprendre »
+transmet les identifiants de carte et l’empreinte de la sauvegarde au service
+de reprise commun. Le menu relit ces états à la fermeture du jeu. Les
+installations historiques conservent leur inventaire de modules vérifié.
 
 `Forge.exe` ouvre ce launcher dans la livraison historique qui comprenait
 aussi `Forge-ContentManager.exe` et son assistant NSIS.
@@ -18,6 +22,35 @@ aussi `Forge-ContentManager.exe` et son assistant NSIS.
 est utilisée. Les diagnostics `--verify-distributable` et `--verify-webview RECU`
 du launcher canonique restent disponibles. Aucun serveur web de développement requis.
 
+## Régénérer le codex
+
+Depuis la racine du dépôt, régénérer le corpus après une modification du guide
+ou du bestiaire. L’option `--check` vérifie le corpus à l’octet près sans écrire.
+
+```powershell
+python -B apps/forge_launcher/scripts/build_codex_content.py
+python -B apps/forge_launcher/scripts/build_codex_content.py --check
+node apps/forge_launcher/scripts/build-aube.mjs
+node apps/forge_launcher/scripts/test-build.mjs
+node apps/forge_launcher/scripts/test-desktop.mjs
+```
+
+Pour les sites, la [recette des candidats publics](#recette-des-candidats-publics)
+utilise les mêmes contenus et écarte les images dont la revue est en attente.
+
+### Recette des candidats publics
+
+Depuis la racine du dépôt, préparer deux dossiers de sortie neufs. Les chemins
+de source désignent les deux bases web locales de l’audit.
+
+```powershell
+python -B scripts/Stage-PublicCodex.py --source sites/openrpgforge-ovh --output .build/tmp/codex-ovh-recette
+python -B scripts/Stage-PublicCodex.py --source sites/openrpg-forge/dist --output .build/tmp/codex-sites-recette
+```
+
+Le générateur conserve la base et les liens de chaque site, exclut les 68
+illustrations en attente de revue et écrit les manifestes portables. Examiner
+les dossiers générés pour la validation de diffusion.
 
 ## Transition Gate 7 vers un launcher par jeu (2 novembre 2026)
 
@@ -51,6 +84,22 @@ de binaire : leurs compilations doivent être coordonnées et chaque binaire doi
 ```json
 {"productName":"OpenRPG Forge","build":{"frontendDist":"../../../.build/tmp/mon-frontend"},"app":{"windows":[{"label":"main","title":"Jeu","width":1600,"height":960,"minWidth":1280,"minHeight":720,"resizable":true,"maximized":true,"fullscreen":false,"decorations":true,"transparent":false,"shadow":true,"backgroundColor":"#071b1b"}]}}
 ```
+
+Pour le kit privé Tidewater qui réutilise le guide et le bestiaire d’origine,
+générer le frontend autonome avec `FORGE_LAUNCHER_INCLUDE_CODEX=1`. Les rubriques
+de jeu utilisent le même pont natif. Le profil autonome standard conserve ses
+contenus propres au projet. La génération accepte un nouveau dossier enfant de
+`.build/tmp` en passant sa racine dans `FORGE_LAUNCHER_TEMP_ROOT`.
+Le corpus reste celui du launcher de référence et décrit aussi des mécaniques
+de conception au-delà du kit jouable.
+
+Les projets coopératifs enregistrent leur plafond dans **Configurer le jeu**.
+Le launcher ouvre une campagne par nombre de places. **Nouvelle campagne**
+sélectionne une nouvelle génération et conserve les générations précédentes
+ainsi que les emplacements historiques. Le serveur de campagne doit être fermé
+avant de commencer une nouvelle génération. Sur Windows, **Parcourir…**
+sélectionne le dossier dans l’installateur. **Vérifier** contrôle ensuite
+la destination avant la confirmation d’installation.
 
 Le frontend autonome affiche l'identité et les cartes du manifeste vérifié et
 demande au service natif de lancer l'entrée ou une carte admise. Une sauvegarde

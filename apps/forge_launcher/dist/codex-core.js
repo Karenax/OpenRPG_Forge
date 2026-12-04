@@ -8,6 +8,27 @@
     const value = raw && typeof raw==='object' && !Array.isArray(raw) ? raw : {};
     return {motion:value.motion !== false, quality:['Low','Medium','High','Ultra'].includes(value.quality)?value.quality:'High', resolution:['1920×1080','2560×1440','3840×2160'].includes(value.resolution)?value.resolution:'1920×1080', vsync:value.vsync!==false, font:[100,110,120].includes(value.font)?value.font:100};
   }
+  function contentSummary(content) {
+    const skillPages = Object.create(null);
+    for (const page of content.guide) {
+      const match = page.title.match(/\(([^)]+)\)/);
+      if (match) {
+        const label = page.title.replace(/^\d+\. /, '').replace(/\s*\([^)]*\)/, '');
+        skillPages[match[1]] = { id: page.id, label };
+      }
+    }
+    return {
+      guideCount: content.guide.length,
+      skillCount: content.guide.filter(page => page.skillId).length,
+      talentCount: content.talents.length,
+      creatureCount: content.creatures.length,
+      plannedCount: content.creatures.filter(item => item.illustration_status === 'planned').length,
+      plateCount: content.creatures.reduce((count, item) => count + item.plates.length, 0),
+      characterPage: content.guide.find(page => page.title === 'Créer son personnage')?.id,
+      groupPage: content.guide.find(page => page.title === 'Groupe et compagnons')?.id,
+      skillPages,
+    };
+  }
   // Canonical entries repeat some secrets in otherwise public sections. Keep their exact
   // text available for deliberate disclosure, using original (zero-based) source indexes.
   const secretPassages = {
@@ -82,9 +103,13 @@
   }
   function rank(items,query) {
     const tokens=words(query), phrase=normalize(query).trim();
-    return items.filter(item=>tokens.every(word=>hasPrefix(normalize(item.search),word))).map((item,order)=>{
+    if (!tokens.length) return [...items];
+    return items.filter(item=>{
+      const search = typeof item.search === 'function' ? item.search() : normalize(item.search);
+      return tokens.every(word=>hasPrefix(search,word));
+    }).map((item,order)=>{
       const title=normalize(item.displayTitle||item.title||item.name);
-      const score=!tokens.length?0:(title===phrase?100:0)+(title.startsWith(phrase)?30:0)+tokens.filter(word=>hasPrefix(title,word)).length*10;
+      const score=(title===phrase?100:0)+(title.startsWith(phrase)?30:0)+tokens.filter(word=>hasPrefix(title,word)).length*10;
       return {item,order,score};
     }).sort((a,b)=>b.score-a.score||a.order-b.order).map(result=>result.item);
   }
@@ -132,6 +157,6 @@
     if (/animal|arthropode|annelide|oiseau/.test(nature)) return 'Faune sauvage';
     return 'Autres créatures';
   }
-  const api={normalize,words,escape,preferences,publicCreature,secretSupplements,rank,ranges,highlighted,family};
+  const api={normalize,words,escape,preferences,contentSummary,publicCreature,secretSupplements,rank,ranges,highlighted,family};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.ForgeCodex=api;
 })(typeof window==='undefined'?globalThis:window);

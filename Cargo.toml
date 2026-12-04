@@ -18,14 +18,14 @@ members = [
     "apps/forge_aurora_visual",
     "tools/forge_cli",
 ]
-exclude = ["tools/forge_delivery", "tools/forge_navigation_benchmark", "third_party/rerecast-0.4.0", "third_party/rapier3d-0.35.0-glamx0.2", "third_party/bevy_image-0.19.1-ruzstd0.9.1", "third_party/glib-0.18.5", "third_party/tachys-0.2.18", "third_party/leptos_macro-0.8.17"]
+exclude = ["tools/forge_delivery", "tools/forge_navigation_benchmark", "third_party/rerecast-0.4.0", "third_party/rapier3d-0.35.0-glamx0.2", "third_party/bevy_image-0.19.1-ruzstd0.9.1", "third_party/glib-0.18.5", "third_party/tachys-0.2.18", "third_party/leptos_macro-0.8.17", "third_party/rstar-0.12.2", "third_party/rstar-0.13.0"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
@@ -67,6 +67,9 @@ bevy_image = { path = "third_party/bevy_image-0.19.1-ruzstd0.9.1" }
 rapier3d = { path = "third_party/rapier3d-0.35.0-glamx0.2" }
 # ADR-0009 owner-approved, raw-output-tested NAV019 fork. No wrapper/advisory edge.
 rerecast = { path = "third_party/rerecast-0.4.0" }
+# Geo selects rstar 0.12 and Parry selects 0.13. Both backports use heapless 0.9.4.
+rstar_012 = { package = "rstar", path = "third_party/rstar-0.12.2" }
+rstar_013 = { package = "rstar", path = "third_party/rstar-0.13.0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

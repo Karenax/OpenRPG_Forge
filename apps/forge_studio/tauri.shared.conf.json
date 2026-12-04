@@ -1,7 +1,7 @@
 {
   "build": {
     "beforeBuildCommand": null,
-    "frontendDist": "../../../.build/frontend/studio"
+    "frontendDist": "../../.build/frontend/studio"
   },
   "app": {
     "windows": [{

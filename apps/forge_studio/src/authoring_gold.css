@@ -1,5 +1,5 @@
 /* Studio Gold: one stylesheet for the editor, independent of proof-scene chrome. */
-.authoring-shell { --gold:#99713f; --text:#332e28; --muted:#70675b; --panel:#f3eee5; --well:#e5dfd4; --line:#d0c4b2; --left:244px; --right:352px; height:100dvh; display:flex; flex-direction:column; overflow:clip; background:var(--well); color:var(--text); color-scheme:light; font:14px/1.45 "Segoe UI Variable","Segoe UI",sans-serif; }
+.authoring-shell { --gold:#99713f; --gold-ink:#704a23; --text:#332e28; --muted:#655d52; --panel:#f3eee5; --well:#e5dfd4; --line:#d0c4b2; --left:244px; --right:352px; height:100dvh; display:flex; flex-direction:column; overflow:clip; background:var(--well); color:var(--text); color-scheme:light; font:14px/1.45 "Segoe UI Variable","Segoe UI",sans-serif; }
 .authoring-shell *, .authoring-shell *::before, .authoring-shell *::after { box-sizing:border-box; }
 .authoring-shell [hidden] { display:none !important; }
 .authoring-shell .topbar { display:flex; align-items:center; gap:18px; flex:0 0 48px; min-height:48px; padding:6px 18px; background:linear-gradient(180deg,#302a23,#17191b); border-bottom:1px solid #685035; }
@@ -55,7 +55,6 @@
 .authoring-panel details[open] { padding-bottom:8px; }
 .authoring-panel details > summary { padding:10px 0; border:0; border-radius:0; font-size:14px; font-weight:600; color:#ded8cb; cursor:pointer; }
 .authoring-panel details[open] > :not(summary) { margin-top:8px; }
-.authoring-tools #authoring-playtest-graphics input[type="range"] { width:100%; box-sizing:border-box; }
 .authoring-panel .scene-navigation { margin:0; }
 .module-map-browser { display:grid; gap:16px; }
 .module-map-browser label { display:grid; gap:7px; }
@@ -126,7 +125,7 @@
 .forge-panel-header { display:flex; align-items:center; gap:3px; flex-shrink:0; padding:7px; background:linear-gradient(180deg,#3b3023aa,#242323); border-bottom:1px solid #645039; }
 .authoring-tools .forge-panel-header button { width:auto; min-height:30px; padding:5px 8px; font-size:12px; background:transparent; border-color:transparent; }
 .authoring-tools .forge-panel-header .forge-panel-grip { flex:1; display:flex; gap:8px; align-items:center; cursor:move; text-align:left; font:500 15px Georgia,serif; color:#f0d5a6; }
-.forge-panel-grip span { font:18px "Segoe UI",sans-serif; color:var(--gold); }
+.forge-panel-grip span { font:18px "Segoe UI",sans-serif; color:var(--gold-ink); }
 .forge-dock-menu { border:0; padding:0; }
 .forge-dock-menu summary { cursor:pointer; font-size:12px; color:#edc98e; padding:6px; }
 .forge-dock-menu[open] > div { position:absolute; right:12px; z-index:15; width:180px; padding:8px; background:#222527; border:1px solid #80633d; border-radius:8px; box-shadow:0 10px 35px #0008; display:grid; gap:4px; }
@@ -200,6 +199,12 @@ html[data-forge-zone-open="true"] .forge-workspace-welcome { display:none; }
 .forge-workspace-welcome > span { font-size:10px; letter-spacing:3px; color:#68543a; }
 .forge-workspace-welcome h2 { margin:12px 0; font:500 clamp(24px,2.4vw,38px)/1.2 Georgia,serif; color:#4c4333; }
 .forge-workspace-welcome p { color:#68543a; font-size:14px; line-height:1.8; }
+@media (max-height:820px) {
+  .forge-workspace-welcome { inset:14px min(270px,42%) auto 16px; width:auto; transform:none; text-align:left; }
+  .forge-welcome-emblem { display:none; }
+  .forge-workspace-welcome h2 { margin:0 0 6px; font-size:24px; }
+  .forge-workspace-welcome p { margin:0 0 10px; line-height:1.5; }
+}
 .forge-welcome-steps { display:flex; justify-content:center; flex-wrap:wrap; gap:9px; margin-top:26px; }
 .forge-welcome-steps span { padding:8px 12px; border:1px solid #c4bba8; border-radius:6px; background:#f4efe480; font-size:11px; color:#6b5b42; }
 .forge-topic-window { background:linear-gradient(140deg,#fffcf6,#ece4d6); border:1px solid #bdab90; box-shadow:inset 0 1px #fff,0 5px 14px #654a2820; }
@@ -483,7 +488,16 @@ html[data-forge-zone-open="true"] .forge-workspace-welcome { display:none; }
 .authoring-tools .gold-library .map-object-cards button { height:118px; flex-basis:150px; }
 .map-object-cards img { width:100%; height:80px; object-fit:contain; border-radius:4px; }
 .map-object-cards .map-thumbnail-loading { height:80px; display:grid; place-items:center; }
-.selection-handles { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:5; overflow:hidden; }
+.selection-handles { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:5; overflow:hidden; }
+.selection-handles[data-hidden="true"], .selection-handles [data-hidden="true"] { display:none; }
+#forge-placement-gizmo-diagnostic { display:none; }
+#forge-gpu-allocations { white-space:pre-wrap; font-size:11px; max-height:240px; overflow:auto; }
+.forge-asset-actions { display:contents; }
+.forge-sky-preview { width:100%; max-width:480px; height:auto; }
+.authoring-physics-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0.25rem; }
+.authoring-playtest-settings { display:grid; gap:0.5rem; }
+.authoring-playtest-settings > details { grid-column:1/-1; }
+.assistant-region { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0.5rem; }
 .selection-handles line { stroke-width:3; }
 .selection-handles text { font:700 13px sans-serif; text-anchor:middle; dominant-baseline:middle; paint-order:stroke; stroke:#182027; stroke-width:3; stroke-linejoin:round; }
 .selection-handles .handle-plane polygon { fill-opacity:.22; stroke-width:1.5; }
@@ -553,4 +567,14 @@ html[data-forge-zone-open="true"] .forge-workspace-welcome { display:none; }
   .authoring-shell .topbar {flex-wrap:wrap;height:auto}
   .atelier-secondary-body {grid-template-columns:minmax(180px,30%) minmax(0,1fr);overflow:auto}
   .atelier-secondary-inspector {grid-column:1/-1}
+}
+@media(max-width:760px) {
+  .authoring-shell {
+    --left: clamp(100px, 20vw, 150px);
+    --right: clamp(170px, 36vw, 265px);
+  }
+  .authoring-tools .authoring-main-tabs {
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
 }

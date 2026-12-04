@@ -4,10 +4,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (Test-Path -LiteralPath $Output) { throw 'Fresh fixture output required' }
 $root = [IO.Path]::GetFullPath($Output)
-$forgeStorageRoot = [IO.Path]::GetFullPath('F:/OpenRPG_Forge').TrimEnd('\') + '\'
-if ([IO.Path]::GetPathRoot($root) -ne 'E:\' -and
-    -not $root.StartsWith($forgeStorageRoot, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Fixtures must stay on E: or inside F:/OpenRPG_Forge'
+$repository = Split-Path -Parent $PSScriptRoot
+if ([IO.Path]::GetPathRoot($root) -ne [IO.Path]::GetPathRoot($repository)) {
+    throw 'Fixtures must stay on the checkout drive'
 }
 $frontend = Join-Path $root 'frontend'
 $kit = Join-Path $root 'kit'
@@ -15,12 +14,12 @@ $null = New-Item -ItemType Directory -Path $frontend, (Join-Path $kit 'assets') 
 'fixture' | Set-Content (Join-Path $frontend 'index.html')
 'not a compiled wasm' | Set-Content (Join-Path $frontend 'forge_studio_bg.wasm')
 '// input fixture only: wasm.start(); wasm.__wbindgen_start();' | Set-Content (Join-Path $frontend 'forge_studio.js')
-$repository = Split-Path -Parent $PSScriptRoot
 $workerArtifacts = @('forge_navigation.js','forge_navigation_bg.wasm','forge-navigation-worker.js')
 foreach ($name in $workerArtifacts) { 'input fixture only' | Set-Content (Join-Path $frontend $name) }
 $workerInputs = @('Cargo.toml','Cargo.lock','crates/forge_navigation/Cargo.toml','crates/forge_navigation/build.rs',
-    'third_party/rerecast-0.4.0/Cargo.toml','apps/forge_studio/forge-navigation-worker.js')
-foreach ($directory in @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src')) {
+    'third_party/rerecast-0.4.0/Cargo.toml','third_party/rstar-0.12.2/Cargo.toml',
+    'apps/forge_studio/forge-navigation-worker.js')
+foreach ($directory in @('crates/forge_navigation/src','third_party/rerecast-0.4.0/src','third_party/rstar-0.12.2/src')) {
     $workerInputs += @(Get-ChildItem -LiteralPath (Join-Path $repository $directory) -Recurse -File | ForEach-Object {
         [IO.Path]::GetRelativePath($repository,$_.FullName).Replace('\','/')
     })

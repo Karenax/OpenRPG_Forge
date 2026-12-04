@@ -1,6 +1,6 @@
 //! Shared native controller for the Studio UI and its stdio client thread.
 use crate::{
-    assistant_asset_protocol::AssetSelection,
+    assistant_asset_protocol::{AssetQuery, AssetSearchPage, AssetSelection},
     assistant_assets_native::BoundCatalog,
     assistant_mcp::ToolCall,
     assistant_mcp_native::Inbox,
@@ -198,6 +198,26 @@ impl Controller {
         utc: &str,
         call: ToolCall,
     ) -> Result<Value, String> {
+        self.tool_with_asset_search(host, utc, call, |_| {
+            Err("La recherche exige la bibliothèque du Studio.".into())
+        })
+    }
+
+    pub fn allows_asset_search(&self, host: &mut AuthoringHost) -> Result<bool, String> {
+        Ok(self
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.allow_asset_search)
+            && self.context(host)?.is_some())
+    }
+
+    pub fn tool_with_asset_search(
+        &mut self,
+        host: &mut AuthoringHost,
+        utc: &str,
+        call: ToolCall,
+        search: impl FnOnce(&AssetQuery) -> Result<AssetSearchPage, String>,
+    ) -> Result<Value, String> {
         if self.context(host)?.is_none() {
             return Err(
                 "Autorisation MCP absente ou périmée ; relire le périmètre dans Studio.".into(),
@@ -207,8 +227,32 @@ impl Controller {
             .calls
             .checked_add(1)
             .ok_or("MCP call counter exhausted")?;
-        let inbox = self.inbox.as_mut().ok_or("MCP inbox absent")?;
-        let result = crate::assistant_mcp::Backend::execute(&mut inbox.backend(host, utc), call);
+        let result = match call {
+            ToolCall::SearchAssets(query) => {
+                if !self
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.allow_asset_search)
+                {
+                    return Err(
+                        "Autoriser la recherche dans la bibliothèque depuis le Studio.".into(),
+                    );
+                }
+                let result = search(&query)
+                    .and_then(|page| serde_json::to_value(page).map_err(|error| error.to_string()));
+                self.message = if result.is_ok() {
+                    "Recherche d’assets MCP terminée."
+                } else {
+                    "La recherche d’assets MCP a échoué."
+                }
+                .into();
+                return result;
+            }
+            call => {
+                let inbox = self.inbox.as_mut().ok_or("MCP inbox absent")?;
+                crate::assistant_mcp::Backend::execute(&mut inbox.backend(host, utc), call)
+            }
+        };
         self.message = if result.is_ok() {
             "Appel MCP traité ; actualiser les propositions et relire leurs diffs."
         } else {

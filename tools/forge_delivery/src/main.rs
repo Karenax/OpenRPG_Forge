@@ -228,7 +228,11 @@ fn check_webview2() -> Result<()> {
     probe.arg("check-webview2-current-environment");
     // Installed Studio launches discard these overrides before loading WebView2.
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().to_ascii_uppercase().starts_with("WEBVIEW2_") {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("WEBVIEW2_")
+        {
             probe.env_remove(key);
         }
     }
@@ -240,7 +244,10 @@ fn check_webview2() -> Result<()> {
 }
 
 #[cfg(all(windows, target_env = "msvc"))]
-#[allow(unsafe_code, reason = "The WebView2 SDK returns a COM-allocated version string")]
+#[allow(
+    unsafe_code,
+    reason = "The WebView2 SDK returns a COM-allocated version string"
+)]
 fn webview2_version() -> Result<String> {
     use webview2_com_sys::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
     use windows_core::{PCWSTR, PWSTR};

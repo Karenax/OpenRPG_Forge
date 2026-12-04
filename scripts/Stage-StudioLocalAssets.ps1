@@ -14,7 +14,7 @@ if ($withoutLocalAssets -and $ExpectedManifestSha256) {
     throw 'A manifest pin requires staged local assets.'
 }
 if (-not $AssetRoot) {
-    $AssetRoot = Join-Path (Split-Path -Parent $repository) '.forge-local/studio-assets'
+    $AssetRoot = Join-Path $repository '.forge-local/studio-assets'
 }
 if (-not $Output) { throw 'Supply Output or run as a Trunk hook with TRUNK_STAGING_DIR.' }
 $assetDirectory = if (-not $withoutLocalAssets) { [IO.Path]::GetFullPath($AssetRoot) }

@@ -1495,6 +1495,10 @@ fn environment_declarations_are_explicit_closed_bounded_and_area_owned() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Compares clock variants and authored bounds in a single package fixture."
+)]
 fn solar_clock_is_explicit_versioned_bounded_and_requires_live_programs() {
     use forge_project::module_package::{
         MODULE_CAPTURED_DIFFUSE_API_VERSION, ModuleDiffuseLighting, ModuleEnvironmentBinding,

@@ -25,6 +25,10 @@ required-features = ["qualification"]
 name = "source_graph_scene_probe"
 required-features = ["qualification"]
 
+[[test]]
+name = "module_game_input"
+required-features = ["module-game"]
+
 [features]
 default = ["native"]
 native = ["forge_engine/native", "forge_engine/qualification"]

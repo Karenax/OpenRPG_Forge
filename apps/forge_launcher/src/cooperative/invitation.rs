@@ -1,4 +1,7 @@
-use super::{ClientConfig, FOUR_PLAYERS, HostEndpoint, TWO_PLAYERS, manifest, public_ipv4};
+use super::{
+    ClientConfig, FOUR_PLAYERS, HostEndpoint, TWO_PLAYERS, manifest, public_ipv4,
+    valid_player_count,
+};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use forge_core::bytes_sha256;
 use std::{
@@ -52,6 +55,18 @@ pub(super) fn clear_code_digest(stop: &Path) {
     }
 }
 
+pub(super) fn plain(
+    endpoint: &HostEndpoint,
+    key: &str,
+    seat: usize,
+    count: usize,
+) -> Option<String> {
+    let address = endpoint.internet.unwrap_or(endpoint.address);
+    let pin = certificate_pin(endpoint)?;
+    let ticket = encode(endpoint, key, seat, count, &code_digest(address, &pin, ""))?;
+    Some(format!("forge~{ticket}"))
+}
+
 pub(super) fn encode(
     endpoint: &HostEndpoint,
     key: &str,
@@ -61,7 +76,15 @@ pub(super) fn encode(
 ) -> Option<String> {
     let address = endpoint.internet.unwrap_or(endpoint.address);
     let mut ticket = [0; TICKET_BYTES];
-    ticket[0] = u8::try_from(seat).ok()? | if count == FOUR_PLAYERS { 4 } else { 0 };
+    if !valid_player_count(count) || !(1..count).contains(&seat) {
+        return None;
+    }
+    let seat = u8::try_from(seat).ok()?;
+    ticket[0] = match count {
+        TWO_PLAYERS => seat,
+        FOUR_PLAYERS => 4 | seat,
+        _ => (u8::try_from(count).ok()? << 3) | seat,
+    };
     ticket[1..1 + PIN_BYTES].copy_from_slice(&certificate_pin(endpoint)?);
     let mut key: [u8; 16] = unhex(key)?.try_into().ok()?;
     mask(&mut key, ticket[0], digest);
@@ -85,7 +108,16 @@ pub(super) fn decode(invitation: &str, code: &str) -> Result<ClientConfig, Strin
     let (count, seat) = match ticket[0] {
         1 => (TWO_PLAYERS, 1),
         tag @ 5..=7 => (FOUR_PLAYERS, usize::from(tag - 4)),
-        _ => return Err(invalid()),
+        tag => {
+            let (count, seat) = (usize::from(tag >> 3), usize::from(tag & 7));
+            if !valid_player_count(count)
+                || !(1..count).contains(&seat)
+                || matches!(count, TWO_PLAYERS | FOUR_PLAYERS)
+            {
+                return Err(invalid());
+            }
+            (count, seat)
+        }
     };
     let pin: [u8; PIN_BYTES] = ticket[1..1 + PIN_BYTES].try_into().expect("pin size");
     let quic_certificate_pin = match address.ip() {
@@ -108,7 +140,7 @@ pub(super) fn decode(invitation: &str, code: &str) -> Result<ClientConfig, Strin
         key,
         quic_certificate: None,
         quic_certificate_pin,
-        player_count: (count == FOUR_PLAYERS).then_some(count),
+        player_count: (count > TWO_PLAYERS).then_some(count),
     })
 }
 
@@ -186,6 +218,26 @@ mod tests {
             address,
             encode(&endpoint, &"a".repeat(32), 3, FOUR_PLAYERS, &digest).unwrap()
         );
+    }
+
+    #[test]
+    fn round_trips_every_supported_guest_place() {
+        let endpoint = HostEndpoint {
+            address: "127.0.0.1:4100".parse().unwrap(),
+            certificate: None,
+            internet: None,
+        };
+        let key = "1234567890abcdef1234567890abcdef";
+        for count in 2..=8 {
+            for seat in 1..count {
+                let invitation = plain(&endpoint, key, seat, count).unwrap();
+                let decoded = decode(invitation.strip_prefix("forge~").unwrap(), "").unwrap();
+                assert_eq!(decoded.key, key);
+                assert_eq!(decoded.seat, seat);
+                assert_eq!(decoded.player_count.unwrap_or(2), count);
+            }
+            assert!(plain(&endpoint, key, count, count).is_none());
+        }
     }
 
     #[test]

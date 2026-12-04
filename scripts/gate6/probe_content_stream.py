@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--endpoint", required=True, help="Local probe chat completions URL")
     args = parser.parse_args()
     if args.output.exists():
         raise ValueError("Existing evidence preserved")
@@ -37,8 +38,7 @@ def main():
     }
     content = []
     last_progress = started
-    endpoint = "http://192.168.1.41:8080/v1/chat/completions"
-    request = urllib.request.Request(endpoint, data=json.dumps(body).encode(),
+    request = urllib.request.Request(args.endpoint, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=480) as response:

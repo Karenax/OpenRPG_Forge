@@ -1,9 +1,17 @@
 //! A route changes only after the campaign writer confirms the destination.
-use super::*;
+use super::{
+    CampaignState, HostedZone, Identity, Input, MAX_COOPERATIVE_PLAYERS, Response, SeatProgress,
+    Server, Worlds, Zone, identity, redirect,
+};
 use crate::module_game::cooperative::zone::PreparedTerrain;
-use forge_core::{ContentHash, EntityId};
+use bevy::prelude::{default, warn};
+use forge_core::{AreaId, ContentHash, EntityId};
+use forge_delivery::module_runtime::LoadedModuleZone;
 use forge_gameplay::{CampaignInventoryTransfer, GameSession};
 use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     thread,
 };
@@ -63,8 +71,7 @@ impl PreparedArea {
         manifest: ContentHash,
         player_count: usize,
     ) -> Result<Self, String> {
-        let loaded = forge_delivery::module_runtime::load(path, area, None)
-            .map_err(|error| error.to_string())?;
+        let loaded = forge_delivery::module_runtime::load(path, area, None)?;
         let identity = identity(&loaded)?;
         if identity.manifest != manifest {
             return Err("Le module a changé depuis l’ouverture de la partie.".into());
@@ -73,9 +80,8 @@ impl PreparedArea {
             loaded.zone.head(),
             identity.head,
             player_count,
-        )
-        .map_err(|error| error.to_string())?;
-        let terrain = Zone::prepare_terrain(&loaded, &session)?;
+        )?;
+        let terrain = Zone::prepare_terrain(&loaded)?;
         Ok(Self {
             loaded,
             roster,

@@ -59,8 +59,8 @@ def audit(vault, inventory):
 
 
 if __name__ == '__main__':
-    vault = Path(r'F:\OpenRPG_AssetVault')
-    work = Path(r'E:\OpenRPG_Forge\.build\asset-conversion')
+    vault = (Path(__file__).resolve().parents[2] / 'OpenRPG_AssetVault')
+    work = (Path(__file__).resolve().parents[2] / '.build/asset-conversion')
     data = json.loads((work / 'compressible-model-history-20261115.json').read_bytes())
     result = audit(vault, data)
     with (work / 'compressible-model-history-audit-20261115.json').open('x', encoding='utf8') as out:

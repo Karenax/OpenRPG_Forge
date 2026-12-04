@@ -165,6 +165,8 @@ impl Fixture {
             version: GAME_CONFIGURATION_VERSION,
             title: title.into(),
             summary: String::new(),
+            max_cooperative_places: None,
+            player_movement: None,
             icon: None,
             logo: None,
             background: None,

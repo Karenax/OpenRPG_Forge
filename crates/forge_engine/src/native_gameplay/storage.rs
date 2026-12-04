@@ -16,7 +16,7 @@ impl GameStorage {
 
     pub(super) fn save(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.0.save_with_diagnostic(bytes, |error| {
-            tracing::warn!(target: "forge::save", %error, "Invalid save ownership envelope before storage");
+            tracing::warn!(target: "forge::save", %error, "Could not commit gameplay checkpoint");
         })
     }
 }

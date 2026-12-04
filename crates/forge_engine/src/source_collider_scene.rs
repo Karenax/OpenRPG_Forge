@@ -766,6 +766,101 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn box_projection_applies_a_transformed_owner_node_once_in_rapier() {
+        use bevy::prelude::{App, MinimalPlugins, Quat, TransformPlugin};
+        use bevy_rapier3d::prelude::{NoUserData, RapierPhysicsPlugin};
+
+        let owner_transform = Transform {
+            translation: Vec3::new(4.0, 2.0, -3.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            ..Transform::IDENTITY
+        };
+        let local_center = Vec3::X;
+        let owner_rotation = owner_transform.rotation;
+        let observation = {
+            let mut observation = box_observation("10", true, false);
+            observation["serialized"][1]["vector"] = json!([1.0, 0.0, 0.0]);
+            observation
+        };
+        let document = json!({
+            "nodes": [{
+                "translation": owner_transform.translation.to_array(),
+                "rotation": owner_rotation.to_array(),
+                "extras": {"unity_source_node": {
+                    "gameobject": {"guid": GUID, "file_id": "1"},
+                    "active_source_parent_chain": true,
+                    "native_collider_observations": [observation]
+                }}
+            }]
+        });
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule(),
+        ));
+        let world = app.world_mut();
+        let root = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let node = world
+            .spawn((
+                owner_transform,
+                GlobalTransform::IDENTITY,
+                SourceGraphNode {
+                    source_node: 0,
+                    source_mesh: None,
+                },
+                ChildOf(root),
+            ))
+            .id();
+        let projection = source_collider_projection::attach(
+            world,
+            root,
+            &document,
+            Mat4::IDENTITY,
+            &BTreeMap::from([(0, node)]),
+            &BTreeMap::from([((GUID.to_owned(), "10".to_owned()), policy())]),
+        )
+        .unwrap();
+
+        sync_backend(&mut app);
+
+        let collider = projection.entities[0];
+        let expected_world_center = owner_transform.translation + owner_rotation * local_center;
+        let collider_global = app.world().get::<GlobalTransform>(collider).unwrap();
+        assert!((collider_global.translation() - expected_world_center).length() < 1.0e-4);
+        assert!(
+            collider_global
+                .compute_transform()
+                .rotation
+                .dot(owner_rotation)
+                .abs()
+                > 0.9999
+        );
+
+        let handle = app.world().get::<RapierColliderHandle>(collider).unwrap().0;
+        let context = app
+            .world()
+            .get::<RapierContextEntityLink>(collider)
+            .unwrap()
+            .0;
+        let backend_collider = app
+            .world()
+            .get::<RapierContextColliders>(context)
+            .unwrap()
+            .colliders
+            .get(handle)
+            .unwrap();
+        assert!(
+            (backend_collider.position().translation - expected_world_center).length() < 1.0e-4
+        );
+
+        projection.clear(app.world_mut());
+    }
+
+    #[test]
     fn backend_observation_counts_only_synchronized_active_solids_and_sensors() {
         let (mut app, _, projection) = backend_fixture();
         let before = projection.observe_backend(app.world()).unwrap();

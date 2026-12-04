@@ -267,7 +267,10 @@ pub fn check_studio_reinstall_root(root: &Path, candidate: Option<&Path>) -> Res
     } else {
         None
     };
-    let mut allowed_packages: Vec<_> = recovery.iter().map(|state| state.core.id.as_str()).collect();
+    let mut allowed_packages: Vec<_> = recovery
+        .iter()
+        .map(|state| state.core.id.as_str())
+        .collect();
     if let Some(retained) = &retained {
         allowed_packages.extend(retained.packs.keys().map(String::as_str));
     }
@@ -394,7 +397,10 @@ pub fn prepare(root: &Path, archives: &[PathBuf]) -> Result<Plan> {
                     .get(&pack.id)
                     .is_some_and(|selected| selected != &pack)
             {
-                return Err(format!("Ce candidat Studio ne reprend pas le paquet conservé : {}", pack.id));
+                return Err(format!(
+                    "Ce candidat Studio ne reprend pas le paquet conservé : {}",
+                    pack.id
+                ));
             }
             target.packs.insert(pack.id.clone(), pack);
         }
@@ -1483,7 +1489,10 @@ fn record_retained_studio_assets(root: &Path, journal: &UninstallJournal) -> Res
         let directory = manifest::confined(root, &format!("packages/{id}"))?;
         if existing(&directory)?.is_some_and(|metadata| metadata.is_dir()) {
             let pack = state.active.packs.get(id).or_else(|| {
-                state.previous.as_ref().and_then(|snapshot| snapshot.packs.get(id))
+                state
+                    .previous
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.packs.get(id))
             });
             packs.insert(id.to_owned(), pack.cloned());
         }
@@ -1610,7 +1619,10 @@ fn uninstall_locked_with(
         // so a legacy or foreign package cannot be swept up by this operation.
         let has_foreign_content = |snapshot: &Snapshot| {
             snapshot.packs.keys().any(|id| {
-                !matches!(id.as_str(), manifest::STUDIO_REFERENCE_ASSETS | STUDIO_LIBRARY_ID)
+                !matches!(
+                    id.as_str(),
+                    manifest::STUDIO_REFERENCE_ASSETS | STUDIO_LIBRARY_ID
+                )
             })
         };
         if (!resumed && recognized.is_empty())
@@ -2337,9 +2349,10 @@ fn apply_mode(plan: &Plan, studio_installer: bool) -> Result<State> {
             || !inputs.iter().any(|(_, descriptor, revision)| {
                 descriptor.id == plan.target.core.id
                     && revision == &plan.target.core.revision
-                    && descriptor.product.as_ref().is_some_and(|product| {
-                        product.schema == manifest::STUDIO_PRODUCT_SCHEMA
-                    })
+                    && descriptor
+                        .product
+                        .as_ref()
+                        .is_some_and(|product| product.schema == manifest::STUDIO_PRODUCT_SCHEMA)
             }))
     {
         return Err("Le plan ne correspond pas aux paquets Studio conservés.".into());
@@ -2360,9 +2373,11 @@ fn apply_mode(plan: &Plan, studio_installer: bool) -> Result<State> {
             descriptor.kind == Kind::Assets
                 && product.optional_packs.contains(&descriptor.id)
                 && admitted.insert(&descriptor.id)
-                && plan.target.packs.get(&descriptor.id).is_some_and(|pack| {
-                    pack.kind == Kind::Assets && &pack.revision == revision
-                })
+                && plan
+                    .target
+                    .packs
+                    .get(&descriptor.id)
+                    .is_some_and(|pack| pack.kind == Kind::Assets && &pack.revision == revision)
         });
         if plan.operation != "install"
             || !valid_inputs

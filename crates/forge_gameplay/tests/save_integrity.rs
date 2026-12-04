@@ -7,6 +7,63 @@ use forge_gameplay::{
 };
 use serde_json::Value;
 
+#[cfg(windows)]
+#[test]
+fn locked_checkpoint_preserves_original_and_allows_retry() {
+    use forge_core::document_store::StoreError;
+    use forge_gameplay::native_storage::GameStorage;
+    use std::{
+        fs::{self, OpenOptions},
+        os::windows::fs::OpenOptionsExt,
+    };
+
+    let (document, ids) = fixture();
+    let root = std::env::temp_dir().join(format!("forge-save-lock-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let module = root.join(document.module_id.to_string());
+    let area = module.join(document.area_id.to_string());
+    let checkpoint = area.join("authoring.json");
+    let mut storage = GameStorage::open(&root, &document).unwrap();
+    let mut session = GameSession::new(document, source_hash()).unwrap();
+    let original = session.save_bytes().unwrap();
+    storage.save(&original).unwrap();
+    session
+        .observe_position(ids.player, Vec3::new(0.25, 0.0, 0.0))
+        .unwrap();
+    let replacement = session.save_bytes().unwrap();
+    assert_ne!(replacement, original);
+
+    // Allow reading the committed revision while preventing Windows from replacing it.
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&checkpoint)
+        .unwrap();
+    let mut logged_io_error = false;
+    let failure = storage
+        .save_with_diagnostic(&replacement, |error| {
+            logged_io_error = matches!(error.downcast_ref::<StoreError>(), Some(StoreError::Io(_)));
+        })
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        "La partie n’a pas été sauvegardée. Gardez-la ouverte et réessayez."
+    );
+    assert!(logged_io_error);
+    assert_eq!(fs::read(&checkpoint).unwrap(), original);
+    assert!(!area.join("authoring.pending").exists());
+
+    drop(held);
+    storage.save(&replacement).unwrap();
+    assert_eq!(fs::read(&checkpoint).unwrap(), replacement);
+    drop(storage);
+    fs::remove_file(checkpoint).unwrap();
+    fs::remove_file(area.join("authoring.lock")).unwrap();
+    fs::remove_dir(area).unwrap();
+    fs::remove_dir(module).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
 #[derive(Clone, Copy)]
 struct FixtureIds {
     player: EntityId,

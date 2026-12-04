@@ -38,6 +38,8 @@ mod manual_placement_identity;
 pub mod material_composition;
 #[cfg(any(test, feature = "physics-rapier"))]
 mod mesh_visibility;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_display;
 pub mod render_inventory;
 pub mod sampled_terrain_corrections;
 pub mod scene_camera;
@@ -62,8 +64,6 @@ pub mod source_colliders;
 pub mod source_environment;
 pub mod source_fish;
 pub mod source_graphics;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod native_display;
 pub mod source_lighting;
 #[cfg(feature = "physics-rapier")]
 pub mod source_mesh_collider_projection;
@@ -209,7 +209,9 @@ pub use vegetation::{
     update_vegetation_sources_with_promotions, update_vegetation_sources_with_waterways,
 };
 #[cfg(feature = "physics-rapier")]
-pub use vegetation_prototypes::imported::{ImportedTreeBinding, ImportedTreePresentation, ImportedTreeReadiness, bind_imported_trees};
+pub use vegetation_prototypes::imported::{
+    ImportedTreeBinding, ImportedTreePresentation, ImportedTreeReadiness, bind_imported_trees,
+};
 #[cfg(feature = "physics-rapier")]
 pub use vegetation_prototypes::{
     PromotedTreeAsset, RenderVegetationPrimitive, RenderVegetationPrototype,
@@ -227,6 +229,12 @@ pub use water::{
     WaterDepthOpticsPreview, WaterQualityObservation, WaterQualityRequest,
     WaterReflectionOpticsPreview,
 };
+pub mod source_decal_map;
+#[cfg(feature = "physics-rapier")]
+pub mod source_decal_prepare;
+pub mod source_decal_raster;
+pub mod source_decal_receiver;
+pub mod source_decal_view;
 #[cfg(feature = "physics-rapier")]
 pub mod source_fragment;
 #[cfg(feature = "physics-rapier")]
@@ -255,12 +263,6 @@ pub mod source_graph_mount;
 pub mod source_graph_placement;
 #[cfg(feature = "physics-rapier")]
 pub mod source_graph_resources;
-#[cfg(feature = "physics-rapier")]
-pub mod source_decal_prepare;
-pub mod source_decal_map;
-pub mod source_decal_raster;
-pub mod source_decal_receiver;
-pub mod source_decal_view;
 pub mod source_graph_route;
 #[cfg(feature = "physics-rapier")]
 pub mod source_graph_runtime;
@@ -409,13 +411,17 @@ impl WindowResizeRequest {
     ) -> Result<Option<Self>, &'static str> {
         match (frame, width, height) {
             (None, None, None) => Ok(None),
-            (Some(frame), Some(width), Some(height)) if width > 0 && height > 0 => {
-                Ok(Some(Self { frame, width, height }))
-            }
+            (Some(frame), Some(width), Some(height)) if width > 0 && height > 0 => Ok(Some(Self {
+                frame,
+                width,
+                height,
+            })),
             (Some(_), Some(_), Some(_)) => {
                 Err("automated resize dimensions must be greater than zero")
             }
-            _ => Err("--resize-at-frame, --resize-width and --resize-height must be provided together"),
+            _ => Err(
+                "--resize-at-frame, --resize-width and --resize-height must be provided together",
+            ),
         }
     }
 }

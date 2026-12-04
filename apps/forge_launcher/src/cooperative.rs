@@ -1,5 +1,5 @@
-mod metrics;
 mod invitation;
+mod metrics;
 
 use crate::play::{self, GameProcess};
 use forge_core::document_store::{DocumentStore, StoreError};
@@ -8,8 +8,8 @@ use forge_delivery::{
         CampaignRecovery, TELEMETRY_ENV,
         authority::{
             AUTHORITY_TOKEN_ENV, AuthorityRecord, AuthorityState, FOUR_PLAYERS,
-            HOST_UNTIL_STOP_ENV, SESSION_INVITATIONS_ENV, STOP_FILE, TWO_PLAYERS, party_campaign,
-            read_authority,
+            HOST_UNTIL_STOP_ENV, SESSION_INVITATIONS_ENV, STOP_FILE, TWO_PLAYERS, campaign_series,
+            named_campaign, party_campaign, read_authority, valid_player_count,
         },
         invitations::{
             DISCONNECT_GUEST_ENV, InvitationCommand, InvitationReply, LIVE_INVITATIONS_ENV,
@@ -67,6 +67,9 @@ struct HostEndpoint {
 
 impl HostEndpoint {
     fn invitation(&self, key: &str, seat: usize, player_count: usize) -> String {
+        if !matches!(player_count, TWO_PLAYERS | FOUR_PLAYERS) {
+            return invitation::plain(self, key, seat, player_count).unwrap_or_default();
+        }
         if let (Some(address), Some(certificate)) = (self.internet, &self.certificate) {
             return if player_count == FOUR_PLAYERS {
                 format!("fi2~{address}~{key}~{certificate}~{seat}")
@@ -214,7 +217,7 @@ impl Cooperative {
         let record = record
             .filter(|record| !record.saved)
             .ok_or("La partie est en cours d’ouverture ou de fermeture.")?;
-        let campaign = party_campaign(scope, record.player_count)?;
+        let campaign = active_campaign(scope, record.player_count)?;
         let observation = AttachedObservation::attach(&record)?;
         let stop = record.stop_path(Path::new(profile))?;
         let stopping = stop.try_exists().map_err(|error| error.to_string())?;
@@ -277,7 +280,7 @@ impl Cooperative {
             .map_or(requested_players, |host| host.keys.len());
         let recovery = match (self.authority.as_ref(), self.attachment_scope.as_ref()) {
             (None, Some((_, _, _, scope))) => {
-                inspect_campaign_recovery(&party_campaign(scope, player_count)?)?
+                inspect_campaign_recovery(&active_campaign(scope, player_count)?)?
             }
             _ => None,
         };
@@ -286,13 +289,16 @@ impl Cooperative {
             .as_ref()
             .filter(|host| !host.stopping)
             .map_or_else(|| (Vec::new(), false), Authority::display_invitations);
-        let custom_code = self.authority.as_ref().is_some_and(|host| host.code_digest.is_some());
+        let custom_code = self
+            .authority
+            .as_ref()
+            .is_some_and(|host| host.code_digest.is_some());
         Ok(LauncherResponse::CooperativeStatus {
             hosted: self.authority.is_some(),
             stopping: self.authority.as_ref().is_some_and(|host| host.stopping),
             player_count,
             invitation: invitations.first().filter(|key| !key.is_empty()).cloned(),
-            guest_invitations: if player_count == FOUR_PLAYERS {
+            guest_invitations: if player_count > TWO_PLAYERS {
                 invitations
             } else {
                 Vec::new()
@@ -310,7 +316,10 @@ impl Cooperative {
         })
     }
 
-    #[allow(clippy::too_many_arguments, reason = "Host settings are shared with legacy launch commands")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Host settings are shared with legacy launch commands"
+    )]
     pub(super) fn start_host(
         &mut self,
         id: ProjectId,
@@ -320,9 +329,12 @@ impl Cooperative {
         player_count: usize,
         recovery: Option<CampaignRecovery>,
         code: Option<&str>,
+        new_campaign: bool,
     ) -> Result<LauncherResponse, String> {
-        if !matches!(player_count, TWO_PLAYERS | FOUR_PLAYERS) {
-            return Err("Choisissez une partie à deux ou à quatre joueurs.".into());
+        if !valid_player_count(player_count) || (new_campaign && recovery.is_some()) {
+            return Err(
+                "Choisissez de deux à huit places et une seule action sur la campagne.".into(),
+            );
         }
         self.reattach(id, profile)?;
         if self.authority.is_some() {
@@ -339,6 +351,12 @@ impl Cooperative {
         };
         let root = play::distribution_root()?;
         let game = standalone::game_view_for_profile(&root, Some(id), profile)?;
+        let maximum = usize::from(game.max_cooperative_places.unwrap_or(4));
+        if !game.local_cooperative || player_count > maximum {
+            return Err(format!(
+                "Ce jeu autorise au maximum {maximum} places en multijoueur."
+            ));
+        }
         let selection = game.entry;
         let observation = Observation::new();
         let destination = observation
@@ -347,53 +365,59 @@ impl Cooperative {
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(|error| error.to_string())?;
         let token_argument = serde_json::to_string(&token).map_err(|error| error.to_string())?;
-        let (mut child, session, keys, campaign, scope) = start_local_cooperative_for_profile(
-            &root,
-            selection,
-            id,
-            profile,
-            |mut command, user| {
-                let scope = campaign_directory(user, id, selection)?;
-                let campaign = party_campaign(&scope, player_count)?;
-                let keys = campaign_keys(&campaign, player_count)?;
-                let session = working_directory(&command)?;
-                if let Some(address) = advertised {
-                    OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .open(session.join(INTERNET_SESSION_FILE))
-                        .and_then(|mut file| file.write_all(address.to_string().as_bytes()))
+        let (mut child, session, keys, campaign, scope, _start_lock) =
+            start_local_cooperative_for_profile(
+                &root,
+                selection,
+                id,
+                profile,
+                |mut command, user| {
+                    let scope = campaign_directory(user, id, selection)?;
+                    let start = manifest::confined(&scope, "launcher-start")?;
+                    fs::create_dir_all(&start).map_err(|error| error.to_string())?;
+                    let start_lock =
+                        DocumentStore::open(&start).map_err(|error| error.to_string())?;
+                    if matches!(read_authority(&scope)?, AuthorityState::Held(_)) {
+                        return Err("Une partie est déjà ouverte.".into());
+                    }
+                    let campaign = select_campaign(&scope, player_count, new_campaign)?;
+                    let keys = campaign_keys(&campaign, player_count)?;
+                    let session = working_directory(&command)?;
+                    if let Some(address) = advertised {
+                        OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(session.join(INTERNET_SESSION_FILE))
+                            .and_then(|mut file| file.write_all(address.to_string().as_bytes()))
+                            .map_err(|error| error.to_string())?;
+                    }
+                    let session_invitations = serde_json::to_string(&random_keys(player_count)?)
                         .map_err(|error| error.to_string())?;
-                }
-                configure(
-                    &mut command,
-                    "server",
-                    &ServerConfig {
-                        address: bind.to_string(),
-                        keys: keys.clone(),
-                        seconds: 3600,
-                        campaign: campaign.join("state"),
-                        stop: session.join(STOP_FILE),
-                        quic: lan_address.map(|_| true),
-                        recovery,
-                    },
-                )?;
-                if let Some(destination) = &destination {
-                    command.env(TELEMETRY_ENV, destination);
-                }
-                command.env(AUTHORITY_TOKEN_ENV, &token_argument);
-                command.env(HOST_UNTIL_STOP_ENV, "1");
-                command.env(LIVE_INVITATIONS_ENV, MAX_LIFETIME_SECONDS.to_string());
-                command.env(DISCONNECT_GUEST_ENV, "1");
-                command.env(
-                    SESSION_INVITATIONS_ENV,
-                    serde_json::to_string(&random_keys(player_count)?)
-                        .map_err(|error| error.to_string())?,
-                );
-                let child = command.spawn().map_err(|error| error.to_string())?;
-                Ok((child, session, keys, campaign, scope))
-            },
-        )?;
+                    let launch_config = configure(
+                        &mut command,
+                        "server",
+                        &ServerConfig {
+                            address: bind.to_string(),
+                            keys: keys.clone(),
+                            seconds: 3600,
+                            campaign: campaign.join("state"),
+                            stop: session.join(STOP_FILE),
+                            quic: lan_address.map(|_| true),
+                            recovery,
+                        },
+                    )?;
+                    if let Some(destination) = &destination {
+                        command.env(TELEMETRY_ENV, destination);
+                    }
+                    command.env(AUTHORITY_TOKEN_ENV, &token_argument);
+                    command.env(HOST_UNTIL_STOP_ENV, "1");
+                    command.env(LIVE_INVITATIONS_ENV, MAX_LIFETIME_SECONDS.to_string());
+                    command.env(DISCONNECT_GUEST_ENV, "1");
+                    command.env(SESSION_INVITATIONS_ENV, session_invitations);
+                    let child = spawn_with_launch_config(command, &launch_config)?;
+                    Ok((child, session, keys, campaign, scope, start_lock))
+                },
+            )?;
         let mut endpoint = match read_endpoint(&mut child, &session.join("game.log"), bind) {
             Ok(endpoint) => endpoint,
             Err(error) => {
@@ -469,7 +493,9 @@ impl Cooperative {
         } else {
             "Partie ouverte sur ce PC."
         };
-        self.notice = if recovery.is_some() {
+        self.notice = if new_campaign {
+            format!("Nouvelle campagne ouverte. La précédente est conservée. {opened}")
+        } else if recovery.is_some() {
             format!("Sauvegarde reprise. {opened}")
         } else {
             opened.into()
@@ -507,7 +533,7 @@ impl Cooperative {
                 key,
                 quic_certificate: host.endpoint.certificate.clone(),
                 quic_certificate_pin: None,
-                player_count: (host.keys.len() == FOUR_PLAYERS).then_some(FOUR_PLAYERS),
+                player_count: (host.keys.len() > TWO_PLAYERS).then_some(host.keys.len()),
             },
         ))
     }
@@ -587,7 +613,8 @@ impl Cooperative {
 impl Authority {
     fn guest_address(&self, key: &str, seat: usize) -> String {
         if let Some(digest) = &self.code_digest {
-            invitation::encode(&self.endpoint, key, seat, self.keys.len(), digest).unwrap_or_default()
+            invitation::encode(&self.endpoint, key, seat, self.keys.len(), digest)
+                .unwrap_or_default()
         } else {
             self.endpoint.invitation(key, seat, self.keys.len())
         }
@@ -654,7 +681,7 @@ impl Authority {
                 .iter()
                 .enumerate()
                 .skip(1)
-            .map(|(seat, key)| self.guest_address(key, seat))
+                .map(|(seat, key)| self.guest_address(key, seat))
                 .collect(),
             false,
         )
@@ -728,7 +755,9 @@ pub(super) fn join(
     invitation: &str,
     code: Option<&str>,
 ) -> Result<LauncherResponse, String> {
-    let config = if invitation.contains('#') {
+    let config = if let Some(ticket) = invitation.trim().strip_prefix("forge~") {
+        invitation::decode(ticket, "")?
+    } else if invitation.contains('#') {
         invitation::decode(invitation, code.unwrap_or_default())?
     } else {
         parse_invitation(invitation)?
@@ -825,6 +854,39 @@ fn valid_key(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn active_campaign(scope: &Path, count: usize) -> Result<PathBuf, String> {
+    select_campaign(scope, count, false)
+}
+
+fn select_campaign(scope: &Path, count: usize, create: bool) -> Result<PathBuf, String> {
+    let series = campaign_series(scope, count)?;
+    if create {
+        fs::create_dir_all(&series).map_err(|error| error.to_string())?;
+    } else if !series.try_exists().map_err(|error| error.to_string())? {
+        return party_campaign(scope, count);
+    }
+    let store = DocumentStore::open(&series).map_err(|error| error.to_string())?;
+    let previous = store.load().map_err(|error| error.to_string())?;
+    if create {
+        let name = forge_delivery::attempt()?.replace('-', "");
+        let name = forge_core::bytes_sha256(name.as_bytes()).to_string();
+        let name = &name[..32];
+        let campaign = named_campaign(&series, name)?;
+        fs::create_dir(&campaign).map_err(|error| error.to_string())?;
+        store
+            .save(previous.map(|value| value.hash), name.as_bytes())
+            .map_err(|error| error.to_string())?;
+        return Ok(campaign);
+    }
+    match previous {
+        Some(value) => named_campaign(
+            &series,
+            std::str::from_utf8(&value.bytes).map_err(|error| error.to_string())?,
+        ),
+        None => party_campaign(scope, count),
+    }
+}
+
 fn campaign_keys(campaign: &Path, player_count: usize) -> Result<Vec<String>, String> {
     let settings = campaign.join("admission");
     manifest::safe_chain(&settings)?;
@@ -883,15 +945,26 @@ fn working_directory(command: &Command) -> Result<PathBuf, String> {
         .ok_or_else(|| "Dossier de session absent.".into())
 }
 
-fn configure(command: &mut Command, role: &str, config: &impl Serialize) -> Result<(), String> {
+fn configure(
+    command: &mut Command,
+    role: &str,
+    config: &impl Serialize,
+) -> Result<PathBuf, String> {
     let path = working_directory(command)?.join("cooperative-launch.json");
     let bytes = serde_json::to_vec(config).map_err(|error| error.to_string())?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| error.to_string())?;
-    file.write_all(&bytes).map_err(|error| error.to_string())?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| error.to_string())?;
+    if let Err(error) = file.write_all(&bytes) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error.to_string());
+    }
     command
         .env_remove(TELEMETRY_ENV)
         .env_remove(AUTHORITY_TOKEN_ENV)
@@ -900,13 +973,20 @@ fn configure(command: &mut Command, role: &str, config: &impl Serialize) -> Resu
         .env_remove(LIVE_INVITATIONS_ENV)
         .env_remove(DISCONNECT_GUEST_ENV)
         .env("FORGE_COOPERATIVE_ROLE", role)
-        .env("FORGE_COOPERATIVE_CONFIG", path);
-    Ok(())
+        .env("FORGE_COOPERATIVE_CONFIG", &path);
+    Ok(path)
+}
+
+fn spawn_with_launch_config(mut command: Command, path: &Path) -> Result<Child, String> {
+    command.spawn().map_err(|error| {
+        let _ = fs::remove_file(path);
+        error.to_string()
+    })
 }
 
 pub(super) fn start_client(mut command: Command, config: &ClientConfig) -> Result<Child, String> {
-    configure(&mut command, "client", config)?;
-    command.spawn().map_err(|error| error.to_string())
+    let path = configure(&mut command, "client", config)?;
+    spawn_with_launch_config(command, &path)
 }
 
 fn read_endpoint(
@@ -975,6 +1055,49 @@ fn signal_stop(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_transient_launch_config_when_the_child_fails_to_start() {
+        let session = std::env::temp_dir().join(format!(
+            "forge-coop-launch-{}",
+            forge_delivery::attempt().unwrap()
+        ));
+        fs::create_dir(&session).unwrap();
+        let mut command = Command::new(session.join("missing-runtime.exe"));
+        command.current_dir(&session);
+        let path = configure(&mut command, "client", &serde_json::json!({})).unwrap();
+        assert!(path.is_file());
+        assert!(spawn_with_launch_config(command, &path).is_err());
+        assert!(!path.exists());
+        fs::remove_dir(session).unwrap();
+    }
+
+    #[test]
+    fn new_campaign_keeps_legacy_and_previous_generations() {
+        let scope = std::env::temp_dir().join(format!(
+            "forge-campaign-{}",
+            forge_delivery::attempt().unwrap()
+        ));
+        fs::create_dir(&scope).unwrap();
+        for count in 2..=8 {
+            let legacy = party_campaign(&scope, count).unwrap();
+            let keys = campaign_keys(&legacy, count).unwrap();
+            assert_eq!(active_campaign(&scope, count).unwrap(), legacy);
+            let first = select_campaign(&scope, count, true).unwrap();
+            let first_keys = campaign_keys(&first, count).unwrap();
+            let second = select_campaign(&scope, count, true).unwrap();
+            assert_eq!(active_campaign(&scope, count).unwrap(), second);
+            assert_ne!(first, second);
+            assert_eq!(existing_campaign_keys(&legacy, count).unwrap(), keys);
+            assert_eq!(existing_campaign_keys(&first, count).unwrap(), first_keys);
+            assert_eq!(
+                forge_delivery::cooperative_status::authority::authority_scope(&second, count)
+                    .unwrap(),
+                scope
+            );
+        }
+        fs::remove_dir_all(scope).unwrap();
+    }
     const KEY: &str = "1234567890abcdef1234567890abcdef";
 
     #[test]

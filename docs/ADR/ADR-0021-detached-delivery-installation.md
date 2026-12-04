@@ -50,6 +50,11 @@ applications peuvent être distribuées sans renvoyer la bibliothèque. Les hash
 à l'intégrité : ils ne remplacent pas l'authentification de l'origine. Signature du catalogue,
 signature Authenticode, hébergement et mise à jour réseau restent à qualifier avant release.
 
+**Décision propriétaire du 2 décembre 2026.** Le propriétaire retire le chantier de signature
+et d’horodatage de la livraison Forge et accepte le risque de substitution identifié par
+les constats H1 et H2. Les preuves de livraison portent sur les contrôles d’intégrité en place.
+L’hébergement et la mise à jour réseau conservent leur qualification propre.
+
 ## Assets
 
 Conserver la structure `normalized`, `metadata`, `licenses`, `animation` du Vault actif,

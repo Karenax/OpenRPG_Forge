@@ -360,6 +360,10 @@ pub(super) async fn installed_reference(
 }
 
 #[component]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The component keeps the selected revision, pending preview and placement result in one reactive context."
+)]
 pub(crate) fn VaultActions(
     card: crate::asset_library_protocol::LibraryCard,
     revision: String,

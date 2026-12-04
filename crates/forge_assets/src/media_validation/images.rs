@@ -12,7 +12,9 @@ pub(super) fn decode(
         MediaFormat::Jpeg => image::ImageFormat::Jpeg,
         _ => return Err(error(format, "not an image format")),
     };
-    let image_budget = limits.max_decoded_bytes.min(limits.max_single_image_decoded_bytes);
+    let image_budget = limits
+        .max_decoded_bytes
+        .min(limits.max_single_image_decoded_bytes);
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
     let mut allocation = image::Limits::default();
     allocation.max_alloc = Some(image_budget);

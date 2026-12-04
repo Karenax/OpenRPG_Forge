@@ -4,6 +4,9 @@
 //! CPU clock for source-compatible animated vegetation wind.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // f64-to-f32 uniform conversions are rejected when the result is non-finite.
 
+/// Stretch both local bending and travelling gusts, keeping their authored strength.
+pub(crate) const LIVE_PLANT_MOTION_RATE: f32 = 0.55;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub time: f32,
@@ -103,6 +106,25 @@ impl Clock {
 
     /// Advance one rendered source frame without losing accumulated gust displacement.
     pub fn advance(&mut self, dt: f64, dir: [f64; 2], speed: f64) -> Result<Pose, &'static str> {
+        self.advance_at_gust_rate(dt, dir, speed, 1.0)
+    }
+
+    pub(crate) fn advance_live(
+        &mut self,
+        dt: f64,
+        dir: [f64; 2],
+        speed: f64,
+    ) -> Result<Pose, &'static str> {
+        self.advance_at_gust_rate(dt, dir, speed, f64::from(LIVE_PLANT_MOTION_RATE))
+    }
+
+    fn advance_at_gust_rate(
+        &mut self,
+        dt: f64,
+        dir: [f64; 2],
+        speed: f64,
+        rate: f64,
+    ) -> Result<Pose, &'static str> {
         if !dt.is_finite()
             || dt < 0.0
             || !speed.is_finite()
@@ -111,7 +133,7 @@ impl Clock {
         {
             return Err("invalid plant wind motion");
         }
-        let gust_speed = 0.7 * speed + 1.5;
+        let gust_speed = (0.7 * speed + 1.5) * rate;
         let next_time = self.time + dt;
         let next_offset =
             std::array::from_fn(|index| self.offset[index] + dir[index] * gust_speed * dt);

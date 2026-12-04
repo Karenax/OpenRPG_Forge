@@ -26,9 +26,11 @@ use forge_project::{
     TerrainMaterialLayer,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
 pub const AURORA_PROJECTION_SCHEMA: &str = "forge.aurora-projection@1";
@@ -843,13 +845,14 @@ impl ProjectedModule {
     }
 
     pub fn write_package(&self, destination: &Path) -> Result<PackageReport, ProjectionError> {
-        let mut report = self.package_report(destination);
-        if destination.exists() {
-            return Err(ProjectionError::Io {
-                path: destination.display().to_string(),
-                detail: "destination already exists".to_owned(),
-            });
-        }
+        static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+        let manifest_bytes = self
+            .manifest
+            .to_bytes()
+            .map_err(|error| ProjectionError::Manifest(error.to_string()))?;
+        ensure_destination_absent(destination)
+            .map_err(|error| ProjectionError::io(destination, error))?;
         let parent = destination.parent().ok_or_else(|| ProjectionError::Io {
             path: destination.display().to_string(),
             detail: "destination has no parent".to_owned(),
@@ -860,53 +863,69 @@ impl ProjectedModule {
                 detail: "destination parent is not a directory".to_owned(),
             });
         }
-        let staging = parent.join(format!(
-            ".aurora-package-{}-{}.tmp",
-            std::process::id(),
-            self.manifest_short_hash()
-        ));
-        let _ = fs::remove_dir_all(&staging);
-        fs::create_dir_all(&staging).map_err(|error| ProjectionError::io(&staging, error))?;
-        let result = self.write_package_inner(&staging);
+        let staging = loop {
+            let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let staging = parent.join(format!(
+                ".aurora-package-{}-{sequence}.tmp",
+                std::process::id()
+            ));
+            match fs::create_dir(&staging) {
+                Ok(()) => break staging,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(ProjectionError::io(&staging, error)),
+            }
+        };
+        let result = self.write_package_inner(&staging, &manifest_bytes);
         if let Err(error) = result {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
-        fs::rename(&staging, destination).map_err(|error| {
+        publish_directory(&staging, destination).map_err(|error| {
             let _ = fs::remove_dir_all(&staging);
             ProjectionError::io(destination, error)
         })?;
-        report.package_path = destination.display().to_string();
-        Ok(report)
+        Ok(self.package_report(destination))
     }
 
-    fn write_package_inner(&self, root: &Path) -> Result<(), ProjectionError> {
+    fn write_package_inner(
+        &self,
+        root: &Path,
+        manifest_bytes: &[u8],
+    ) -> Result<(), ProjectionError> {
+        // The serialized manifest validated the paths before any staging I/O.
+        let mut pending = self
+            .manifest
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut write_payload = |path: &str, bytes: &[u8]| {
+            if !pending.remove(path) {
+                return Err(ProjectionError::Manifest(
+                    "package payload missing from the validated inventory or duplicated".into(),
+                ));
+            }
+            write_bytes(root, path, bytes)
+        };
         for zone in self.zones.values() {
-            write_bytes(root, &zone.archive_path, &zone.archive_bytes)?;
+            write_payload(&zone.archive_path, &zone.archive_bytes)?;
         }
         for asset in &self.assets {
-            write_bytes(root, &asset.package_path, &asset.bytes)?;
+            write_payload(&asset.package_path, &asset.bytes)?;
         }
         for (path, bytes, _) in extra_files(
             &self.source_module_sha256.to_string(),
             &self.source_module_file_name,
             &self.assets,
         )? {
-            write_bytes(root, &path, &bytes)?;
+            write_payload(&path, &bytes)?;
         }
-        let manifest_bytes = self
-            .manifest
-            .to_bytes()
-            .map_err(|error| ProjectionError::Manifest(error.to_string()))?;
-        write_bytes(root, "module.json", &manifest_bytes)?;
-        Ok(())
-    }
-
-    fn manifest_short_hash(&self) -> String {
-        self.manifest
-            .content_hash()
-            .map(|hash| hash.to_string()[..12].to_owned())
-            .unwrap_or_else(|_| "unverified".to_owned())
+        if !pending.is_empty() {
+            return Err(ProjectionError::Manifest(
+                "validated inventory has unwritten files".into(),
+            ));
+        }
+        write_bytes(root, "module.json", manifest_bytes)
     }
 
     fn package_report(&self, destination: &Path) -> PackageReport {
@@ -937,12 +956,37 @@ impl ProjectedModule {
     }
 }
 
+fn ensure_destination_absent(destination: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(destination) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn publish_directory(stage: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        forge_project::workspace::publish_no_replace(stage, destination).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        ensure_destination_absent(destination)?;
+        fs::rename(stage, destination)
+    }
+}
+
 fn write_bytes(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), ProjectionError> {
     let path = root.join(relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| ProjectionError::io(parent, error))?;
     }
-    fs::write(&path, bytes).map_err(|error| ProjectionError::io(&path, error))
+    fs::File::create_new(&path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|error| ProjectionError::io(&path, error))
 }
 
 #[derive(Debug, Clone, Deserialize)]

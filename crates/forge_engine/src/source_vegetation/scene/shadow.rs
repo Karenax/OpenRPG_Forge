@@ -234,7 +234,10 @@ impl Source {
 
     /// Reuse the immutable upload only while its ordered caster selection is
     /// identical. Camera motion still queries the exact radial selection.
-    pub(crate) fn select_resident(&mut self, camera: Vec4) -> Result<Arc<[plants::Stream]>, String> {
+    pub(crate) fn select_resident(
+        &mut self,
+        camera: Vec4,
+    ) -> Result<Arc<[plants::Stream]>, String> {
         let _profile = crate::cpu_timing::Span::new("shadows.plant_selection");
         if !camera.is_finite() {
             return Err("Invalid plant shadow camera".into());

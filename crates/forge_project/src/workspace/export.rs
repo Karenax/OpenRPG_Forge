@@ -1,6 +1,9 @@
 //! Bounded read-only module export input from the existing workspace authority.
-use super::{file_session::FileWorkspaceSession, launcher::DerivedGameManifest};
-use crate::zone_authoring::session::ZoneEditSession;
+use super::{
+    ModuleCreatorReference, ZoneReference, file_session::FileWorkspaceSession,
+    launcher::DerivedGameManifest,
+};
+use crate::{module_package::ModulePassage, zone_authoring::session::ZoneEditSession};
 use forge_core::{AreaId, ContentHash, ModuleId, ProjectId};
 use forge_gameplay::ModuleCreatorProfile;
 use std::{collections::BTreeMap, path::Path};
@@ -96,35 +99,46 @@ impl ModuleExportSnapshot {
             .as_ref()
             .map(|definition| {
                 let bytes = definition.to_bytes().map_err(|error| error.to_string())?;
-                Ok::<_, String>(super::ModuleCreatorReference {
+                Ok::<_, String>(ModuleCreatorReference {
                     sha256: forge_core::bytes_sha256(&bytes),
                     bytes: bytes.len() as u64,
                 })
             })
             .transpose()?;
-        let mut zones: Vec<_> = self
+        let zones = self
             .zones
             .iter()
-            .map(|zone| super::ZoneReference {
+            .map(|zone| ZoneReference {
                 area_id: zone.area_id,
                 head_hash: zone.head_hash,
                 archive_hash: forge_core::bytes_sha256(&zone.bytes),
             })
             .collect();
-        zones.sort_by_key(|zone| zone.area_id);
-        if self.passages.is_empty() {
-            forge_core::canonical_json_sha256(&(self.project_id, self.module_id, creator, zones))
-        } else {
-            forge_core::canonical_json_sha256(&(
-                self.project_id,
-                self.module_id,
-                creator,
-                zones,
-                &self.passages,
-            ))
-        }
-        .map_err(|error| error.to_string())
+        module_revision_hash(
+            self.project_id,
+            self.module_id,
+            creator,
+            zones,
+            &self.passages,
+        )
     }
+}
+
+fn module_revision_hash(
+    project: ProjectId,
+    module: ModuleId,
+    creator: Option<ModuleCreatorReference>,
+    mut zones: Vec<ZoneReference>,
+    passages: &[ModulePassage],
+) -> Result<ContentHash, String> {
+    zones.sort_by_key(|zone| zone.area_id);
+    // Keep the established digest for modules without passages.
+    if passages.is_empty() {
+        forge_core::canonical_json_sha256(&(project, module, creator, zones))
+    } else {
+        forge_core::canonical_json_sha256(&(project, module, creator, zones, passages))
+    }
+    .map_err(|error| error.to_string())
 }
 
 impl FileWorkspaceSession {
@@ -218,10 +232,13 @@ impl FileWorkspaceSession {
                     .map(|entry| (project, entry))
             })
             .ok_or("Module is absent from workspace")?;
-        let mut zones = entry.zones.clone();
-        zones.sort_by_key(|zone| zone.area_id);
-        forge_core::canonical_json_sha256(&(project.id, module, entry.creator, zones))
-            .map_err(|error| error.to_string())
+        module_revision_hash(
+            project.id,
+            module,
+            entry.creator,
+            entry.zones.clone(),
+            &entry.passages,
+        )
     }
     pub fn module_export_snapshot(
         &self,

@@ -81,9 +81,7 @@ pub(super) fn observe(state: &AuthoringState) {
 struct Projection {
     attempted: Option<ContentHash>,
     attempted_preview: bool,
-    successful: Option<ContentHash>,
     entities: Vec<Entity>,
-    profiled_colliders: Vec<(Entity, forge_core::EntityId)>,
     meshes: Vec<Handle<Mesh>>,
     material: Option<Handle<StandardMaterial>>,
 }
@@ -94,8 +92,6 @@ pub(super) fn install(app: &mut App) {
 }
 
 fn clear(world: &mut World, projection: &mut Projection) {
-    projection.successful = None;
-    projection.profiled_colliders.clear();
     for entity in projection.entities.drain(..) {
         world.despawn(entity);
     }
@@ -181,78 +177,13 @@ fn update(world: &mut World) {
                     ));
                 }
                 let entity = entity.id();
-                if accepted_profiled_collision(is_preview, profiled) {
-                    projection.profiled_colliders.push((entity, id));
-                }
                 projection.entities.push(entity);
                 projection.meshes.push(mesh);
             }
             projection.material = Some(material);
         }
-        projection.successful = Some(hash);
         report(format!("{} : {count} surfaces préparées côté moteur · rendu GPU à vérifier · intersections non ajustées", if is_preview { "Aperçu chemins non appliqué, végétation inchangée" } else { "Chemins" }));
     });
-}
-
-pub(super) fn ready(world: &World, expected_hash: ContentHash) -> bool {
-    let Some(projection) = world.get_resource::<Projection>() else {
-        return false;
-    };
-    let expected_profiled = PENDING.with(|p| {
-        p.borrow()
-            .as_ref()
-            .filter(|(hash, _, _)| *hash == expected_hash)
-            .map(|(_, _, head)| {
-                head.corrections.paths.as_deref().map_or(0, |paths| {
-                    paths.iter().filter(|path| path.profile.is_some()).count()
-                })
-            })
-    });
-    if projection.attempted_preview
-        || PREVIEW.with(|p| p.borrow().is_some())
-        || projection.successful != Some(expected_hash)
-        || projection.entities.len() != projection.meshes.len()
-        || expected_profiled != Some(projection.profiled_colliders.len())
-        || !PENDING.with(|p| {
-            p.borrow().as_ref().is_some_and(|(hash, _, head)| {
-                *hash == expected_hash
-                    && head.corrections.paths.as_ref().map_or(0, Vec::len)
-                        == projection.entities.len()
-            })
-        })
-    {
-        return false;
-    }
-    if !projection
-        .profiled_colliders
-        .iter()
-        .all(|&(entity, id)| forge_engine::profiled_path_collider_present(world, entity, id))
-    {
-        return false;
-    }
-    let Some(material) = &projection.material else {
-        return projection.entities.is_empty();
-    };
-    if world
-        .resource::<Assets<StandardMaterial>>()
-        .get(material)
-        .is_none()
-    {
-        return false;
-    }
-    projection
-        .entities
-        .iter()
-        .zip(&projection.meshes)
-        .all(|(entity, mesh)| {
-            world.get::<Mesh3d>(*entity).is_some_and(|m| m.0 == *mesh)
-                && world.resource::<Assets<Mesh>>().get(mesh).is_some()
-                && world
-                    .get::<MeshMaterial3d<StandardMaterial>>(*entity)
-                    .is_some_and(|m| m.0 == *material)
-                && world.get::<Transform>(*entity) == Some(&Transform::IDENTITY)
-                && world.get::<ChildOf>(*entity).is_none()
-        })
 }
 
 #[cfg(test)]

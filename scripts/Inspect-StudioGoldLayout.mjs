@@ -6,13 +6,14 @@ import { layoutVerdict, secondaryVerdict } from './studio-gold-layout-contract.m
 import { fullyVisible, presented } from './studio-gold-visibility.mjs';
 import { captureDimensions } from './studio-gold-capture.mjs';
 const [port = '9237', output, label = 'layout', surface = 'main'] = process.argv.slice(2);
+const routes = new Map([['main', 'authoring=1'], ['secondary', 'atelier=1'], ['library', 'asset_library=1']]);
 if (process.argv.length > 6) throw new Error('Viewport emulation is not supported by this read-only inspector');
-if (!/^\d{4,5}$/.test(port) || !output || !/^[a-z0-9-]+$/.test(label) || !['main','secondary'].includes(surface)) {
-  throw new Error('Usage: node Inspect-StudioGoldLayout.mjs <loopback-port> <output-directory> <label> [main|secondary]');
+if (!/^\d{4,5}$/.test(port) || !output || !/^[a-z0-9-]+$/.test(label) || !routes.has(surface)) {
+  throw new Error('Usage: node Inspect-StudioGoldLayout.mjs <loopback-port> <output-directory> <label> [main|secondary|library]');
 }
 const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const route = surface === 'secondary' ? 'atelier=1' : 'authoring=1';
-const targets = pages.filter(p => p.type === 'page' && p.url === `http://tauri.localhost/index.html?${route}`);
+const targetUrl = `http://tauri.localhost/index.html?${routes.get(surface)}`;
+const targets = pages.filter(p => p.type === 'page' && p.url?.split('#', 1)[0] === targetUrl);
 if (targets.length !== 1) throw new Error('Expected one exact local Studio page for the requested surface');
 const endpoint = new URL(targets[0].webSocketDebuggerUrl);
 if (!['localhost', '127.0.0.1'].includes(endpoint.hostname) || endpoint.port !== port) throw new Error('Non-local CDP endpoint refused');
@@ -37,13 +38,31 @@ function call(method, params = {}) {
   });
 }
 try {
-  const themeReply = await call('Runtime.evaluate', {returnByValue:true,expression:`[...document.querySelectorAll('style')].find(e=>e.textContent.includes('.forge-workspaces button'))?.textContent ?? ''`});
+  const stylesheet = surface === 'library' ? 'asset_library.css' : 'authoring_gold.css';
+  const themeReply = await call('Runtime.evaluate', {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async () => {
+      const link = [...document.querySelectorAll('link[rel="stylesheet"]')].find(element => {
+        const url = new URL(element.href);
+        return element.sheet && url.origin === location.origin && url.pathname === ${JSON.stringify('/' + stylesheet)};
+      });
+      if (link) {
+        const response = await fetch(link.href, {integrity:link.integrity, redirect:'error'});
+        if (!response.ok) throw new Error('Cannot read loaded Gold stylesheet');
+        return {source:'stylesheet', text:await response.text()};
+      }
+      const inline = ${surface !== 'library'} && [...document.querySelectorAll('style')].find(element =>
+        element.sheet && element.textContent.includes('.forge-workspaces button'));
+      return inline ? {source:'inline', text:inline.textContent} : {source:'absent', text:''};
+    })()`,
+  });
   if(themeReply.exceptionDetails) throw new Error('Cannot read rendered theme');
   const theme = themeReply.result.value;
-  const sourceTheme = await readFile(new URL('../apps/forge_studio/src/authoring_gold.css',import.meta.url),'utf8');
+  const sourceTheme = await readFile(new URL('../apps/forge_studio/src/' + stylesheet,import.meta.url),'utf8');
   const hash = value => createHash('sha256').update(value.replace(/\r\n/g,'\n')).digest('hex');
   const response = await call('Runtime.evaluate', { returnByValue: true, expression: `(() => {
-    const box = selector => { const e=document.querySelector(selector); if(!e) return null; const r=e.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight}; };
+    const box = selector => { const e=document.querySelector(selector); if(!e) return null; const r=e.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,scrollTop:e.scrollTop,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight}; };
     const tabs=[...document.querySelectorAll('[data-authoring-tab-button]')];
     const active=tabs.filter(t=>t.getAttribute('aria-current')==='page').map(t=>t.dataset.authoringTabButton);
     const panel=box('.authoring-panel-scroll');
@@ -60,6 +79,25 @@ try {
       return {text:e.textContent.slice(0,100),color:style.color,fontSize:style.fontSize,opacity:style.opacity,hitTestVisible:visible(e),backgrounds};
     });
     const screenMetrics={width:screen.width,height:screen.height,availWidth:screen.availWidth,availHeight:screen.availHeight,colorDepth:screen.colorDepth};
+    const standalone = document.querySelector('.asset-library-standalone');
+    if (standalone) {
+      const results = standalone.querySelector('#studio-library-results');
+      const goToResults = standalone.querySelector('a[href="#studio-library-results"]');
+      const page = results?.querySelector('.asset-pagination');
+      return {
+        surface: 'library', resolution: [innerWidth, innerHeight], devicePixelRatio, screenMetrics, focusEvidence,
+        skipLink: { present: !!goToResults, focusVisible: !!goToResults?.matches(':focus-visible'), fullyVisible: !!goToResults && visible(goToResults) },
+        focusOnResults: focused === results,
+        results: box('#studio-library-results'),
+        resultHeading: results?.querySelector('h2')?.textContent,
+        range: page?.querySelector('[aria-live]')?.textContent,
+        pageActions: [...(page?.querySelectorAll('button') ?? [])].map(button => ({
+          label: button.textContent, focused: button === focused, blocked: button.getAttribute('aria-disabled') === 'true'
+        })),
+        selectedCard: results?.querySelector('.asset-result-card[aria-pressed="true"] .asset-variant')?.textContent,
+        horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      };
+    }
     if(document.querySelector('.atelier-secondary')) {
       const inspector=box('.atelier-secondary-inspector');
       return {surface:'secondary',resolution:[innerWidth,innerHeight],devicePixelRatio,screenMetrics,inspectorFields,textContrastSamples,focusEvidence,
@@ -79,6 +117,11 @@ try {
     const canvasClearOfPanel=!!canvas&&!!topicWindow&&(collapsed||docking==='floating'||canvas.bottom<=topicWindow.y+1||canvas.right<=topicWindow.x+1||canvas.x>=topicWindow.right-1);
     const axisHud=box('.forge-axis-hud'), library=box('.gold-library');
     const axisHudClearOfLibrary=!!axisHud&&(!library?.width||axisHud.bottom<=library.y+1||axisHud.y>=library.bottom-1||axisHud.right<=library.x+1||axisHud.x>=library.right-1);
+    const rose = document.querySelector('.forge-compass-cardinals');
+    const compass = rose ? {
+      heading: document.querySelector('.forge-compass-readout > span')?.textContent,
+      transform: getComputedStyle(rose).transform,
+    } : null;
     return {resolution:[innerWidth,innerHeight],devicePixelRatio,screenMetrics,active,tabCount:tabs.length,navigationVisible:tabs.every(visible),panel,canvas,canvasClearOfPanel,docking,dualScreen,mapOnly,
       mapModeAction:!!document.querySelector('.forge-map-mode')&&visible(document.querySelector('.forge-map-mode')),
       dockHidden:!document.querySelector('.authoring-main-tabs')?.getClientRects().length,
@@ -86,6 +129,7 @@ try {
       viewportShare:canvas?.width/innerWidth,
       consolePresent:!!box('.forge-event-console')?.height,
       compassPresent:!!box('.forge-compass')?.height,
+      compass,
       axisHudPresent:!!axisHud?.height,axisHudClearOfLibrary,
       libraryGeometry:['.gold-library > summary','.gold-library-filters','.atelier-library-results','.gold-asset-cards','.gold-asset-cards button'].map(selector=>{const e=document.querySelector(selector);if(!e)return {selector};const s=getComputedStyle(e);return {selector,...box(selector),margin:s.margin,padding:s.padding,minHeight:s.minHeight,cssHeight:s.height};}),
       dock:box('.authoring-main-tabs'),topicWindow:box('.forge-topic-window'),
@@ -96,7 +140,7 @@ try {
       panelFits:panel.scrollHeight<=panel.clientHeight,
       libraryCards:[...document.querySelectorAll('.gold-asset-cards button')].map(e=>({label:e.textContent,fullyVisible:visible(e)})),
       pointEditors:[...document.querySelectorAll('.gold-point-editor')].filter(visible).length,
-      primaryActions:[...document.querySelectorAll('[data-primary-action],.authoring-command-bar button,.atelier-object-workspaces button,.atelier-transform-inspector fieldset > button,.atelier-transform-inspector > button,.atelier-building-controls button')].filter(presented).map(e=>({label:e.textContent,fullyVisible:visible(e)})),
+      primaryActions:[...document.querySelectorAll('[data-primary-action],.forge-workspace-welcome button,.authoring-command-bar button,.atelier-object-workspaces button,.atelier-transform-inspector fieldset > button,.atelier-transform-inspector > button,.atelier-building-controls button')].filter(presented).map(e=>({label:e.textContent,fullyVisible:visible(e)})),
       status:document.querySelector('.forge-event-console li')?.textContent,
       pathStatus:document.querySelector('.gold-path-inspector > output')?.textContent,
       inspectorFields,
@@ -108,9 +152,24 @@ try {
   })()` });
   if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
   const result = response.result.value;
+  if (surface === 'library' && result.surface !== 'library') throw new Error('Expected the standalone library view');
+  if (result.canvas) {
+    const {root} = await call('DOM.getDocument', {depth:0});
+    const {nodeId} = await call('DOM.querySelector', {nodeId:root.nodeId, selector:'#forge-authoring-canvas'});
+    if (!nodeId) throw new Error('Canvas disappeared during layout inspection');
+    const {node} = await call('DOM.describeNode', {nodeId});
+    result.canvas.backendNodeId = node.backendNodeId;
+  }
   result.measurementMode = 'native_window';
-  result.themeEvidence = {renderedSha256:hash(theme),sourceSha256:hash(sourceTheme),matchesCurrentSource:!!theme && hash(theme)===hash(sourceTheme)};
-  Object.assign(result, surface === 'secondary' ? secondaryVerdict(result) : layoutVerdict(result));
+  const renderedSha256 = hash(theme.text);
+  const sourceSha256 = hash(sourceTheme);
+  result.themeEvidence = {
+    source: theme.source,
+    renderedSha256,
+    sourceSha256,
+    matchesCurrentSource: theme.source !== 'absent' && renderedSha256 === sourceSha256,
+  };
+  if (surface !== 'library') Object.assign(result, surface === 'secondary' ? secondaryVerdict(result) : layoutVerdict(result));
   await mkdir(output, { recursive: true });
   result.captureEvidence = { captured: false, complete: false, mode: 'viewport', errors: [] };
   // Preserve geometry even if an oversized native compositor cannot be captured.
@@ -138,5 +197,6 @@ try {
   }
   await writeFile(path.join(output, `${label}.json`), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({ ...result, sourceDiagnostic: undefined }, null, 2));
-  if (!result.layoutPassed || !result.captureEvidence.complete) process.exitCode = 1;
+  const geometryComplete = surface === 'library' ? Boolean(result.results) : result.layoutPassed;
+  if (!geometryComplete || !result.captureEvidence.complete) process.exitCode = 1;
 } finally { socket.close(); }

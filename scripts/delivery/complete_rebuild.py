@@ -26,6 +26,7 @@ SOURCE_SCOPES = ['crates', 'apps', 'tools', 'third_party', 'scripts', 'examples'
                  'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', '.gitignore',
                  '.github', 'deny.toml']
 MAX_VALIDATED_CARGO_BUILD_JOBS = 64
+REFERENCE_LAUNCHER_OUTPUT = 'apps/forge_launcher/dist/'
 
 
 def git_paths(source, *arguments, full_checkout=False):
@@ -55,6 +56,10 @@ def shared_source_inputs(source):
     """
     validator = gate3_validator(source)
     build_files, checkout_files = validator.source_inventories()
+    # The standalone build pins its own generated frontend. The Aube output
+    # belongs to the reference launcher and stays in the full checkout ledger.
+    build_files = {name: pin for name, pin in build_files.items()
+                   if not name.startswith(REFERENCE_LAUNCHER_OUTPUT)}
     tracked = git_paths(source, 'ls-files', '-z', '--cached', full_checkout=True)
     untracked = git_paths(source, 'ls-files', '-z', '--others', '--exclude-standard', full_checkout=True)
     modified = git_paths(source, 'diff', '--name-only', '-z', 'HEAD', full_checkout=True)
@@ -70,7 +75,8 @@ def shared_source_inputs(source):
             'tracked': tracked, 'modified': modified, 'untracked': untracked,
             'ignored_local_inputs': local, 'deleted': deleted, 'files': pins,
             'working_tree_files': checkout_files,
-            'source_scope_exclusions': list(validator.SOURCE_SCOPE_EXCLUSIONS)}
+            'source_scope_exclusions': [*validator.SOURCE_SCOPE_EXCLUSIONS,
+                                        f'{REFERENCE_LAUNCHER_OUTPUT}** (generated Aube reference frontend)']}
 
 
 def frontend_inputs(frontend):
@@ -97,6 +103,10 @@ def frontend_inputs(frontend):
                     raise ValueError(f'Non-file frontend entry refused: {path}')
     pins.sort(key=lambda pin: pin['path'])
     return pins
+
+
+def shared_launcher_temporary_roots(checkout):
+    return (checkout / '.build/tmp').resolve(), (checkout.parent / '.build/tmp').resolve()
 
 
 def launcher_frontend_state(frontend):
@@ -385,17 +395,20 @@ def shared_rebuild(args):
             raise ValueError('This delivery build stage currently supports Windows only')
         if not getattr(args, 'cargo_home', None) or not getattr(args, 'temp_dir', None):
             raise ValueError('Delivery build requires explicit Cargo home and temporary directories')
-        for path in (cache, args.cargo_home.resolve(), args.temp_dir.resolve()):
+        directories = ((cache, 'cargo-target'), (args.cargo_home.resolve(), 'cargo-home'),
+                       (args.temp_dir.resolve(), 'tmp'))
+        for path, role in directories:
             application_sources.ordinary(path)
-            if not path.is_dir() or path.is_relative_to(source):
-                raise ValueError('Delivery build directories must exist outside the checkout')
+            shared = (source / '.build' / role).resolve()
+            if not path.is_dir() or (path.is_relative_to(source) and path != shared):
+                raise ValueError('Delivery build directories must use the shared .build paths or an external directory')
     if args.stage == 'standalone-launcher':
         if not getattr(args, 'launcher_frontend', None):
             raise ValueError('Standalone launcher requires an explicit frontend directory')
         if not 1 <= args.launcher_jobs <= MAX_VALIDATED_CARGO_BUILD_JOBS:
             raise ValueError('Standalone launcher job count is outside the supported range')
-        temporary_root = (source.parent / '.build/tmp').resolve(strict=True)
-        if args.temp_dir.resolve() != temporary_root:
+        temporary_root = args.temp_dir.resolve()
+        if temporary_root not in shared_launcher_temporary_roots(source):
             raise ValueError('Standalone launcher must use the shared temporary directory')
         launcher_frontend = Path(args.launcher_frontend)
         if (not launcher_frontend.is_absolute() or '..' in launcher_frontend.parts or

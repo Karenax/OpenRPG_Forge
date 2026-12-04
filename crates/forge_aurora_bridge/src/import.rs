@@ -1,9 +1,10 @@
 use crate::error::{BridgeError, Result, display_path};
-use crate::manifest::{AreaRef, IdentityDocument, ModuleManifest, ReferencesDocument};
-use crate::validate::{ValidatedBundle, validate_bundle};
+use crate::manifest::{
+    AreaRef, IdentityDocument, MAX_MANIFEST_BYTES, ModuleManifest, ReferencesDocument,
+};
+use crate::validate::{ValidatedBundle, read_bounded, validate_bundle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,8 +206,10 @@ fn import_validated(validated: &ValidatedBundle) -> Result<ImportedModule> {
             .collect::<Vec<_>>();
         areas.push(ImportedArea {
             manifest: reference.clone(),
-            manifest_sha256: sha256_bytes(&fs::read(root.join(&reference.path)).map_err(
-                |error| BridgeError::io(display_path(&root.join(&reference.path)), error),
+            manifest_sha256: sha256_bytes(&read_bounded(
+                root,
+                &reference.path,
+                MAX_MANIFEST_BYTES,
             )?),
             name: document.name.clone(),
             width: document.dimensions[0],
@@ -365,7 +368,7 @@ fn verify_import_counts(manifest: &ModuleManifest, counts: &ImportCounts) -> Res
 
 fn read_json<T: serde::de::DeserializeOwned>(root: &Path, relative: &str) -> Result<T> {
     let path = root.join(relative);
-    let bytes = read_bounded(&path)?;
+    let bytes = read_bounded(root, relative, MAX_MANIFEST_BYTES)?;
     serde_json::from_slice(&bytes).map_err(|error| BridgeError::json(display_path(&path), error))
 }
 
@@ -373,21 +376,8 @@ fn read_json_value(root: &Path, relative: &str) -> Result<serde_json::Value> {
     read_json(root, relative)
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|error| BridgeError::io(display_path(path), error))?;
-    if metadata.file_type().is_symlink() {
-        return Err(BridgeError::UnsafePath(display_path(path)));
-    }
-    if metadata.len() > crate::manifest::MAX_MANIFEST_BYTES {
-        return Err(BridgeError::SizeLimit(display_path(path)));
-    }
-    fs::read(path).map_err(|error| BridgeError::io(display_path(path), error))
-}
-
 fn read_diagnostics(root: &Path) -> Result<Vec<serde_json::Value>> {
-    let path = root.join("diagnostics.jsonl");
-    let bytes = read_bounded(&path)?;
+    let bytes = read_bounded(root, "diagnostics.jsonl", MAX_MANIFEST_BYTES)?;
     let mut diagnostics = Vec::new();
     for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
         if line.is_empty() {

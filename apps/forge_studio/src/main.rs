@@ -171,7 +171,13 @@ fn with_asset_library<T>(
     let library = LIBRARY.get_or_init(|| Mutex::new(
             forge_studio_frontend::launch_configuration::asset_vault()
                 .and_then(|root| root.ok_or_else(|| "Configurez asset_vault dans forge-studio.local.json pour ouvrir votre bibliothèque locale.".to_owned()))
-                .and_then(|root| Library::new(std::path::Path::new(&root)))
+                .and_then(|vault| {
+                    let mut library = Library::with_previous_root(&vault.root, vault.previous_root)?;
+                    if let Ok(Some(workspace)) = forge_studio_frontend::launch_configuration::authoring_root() {
+                        library.enable_semantic_search(&workspace);
+                    }
+                    Ok(library)
+                })
         ));
     let mut guard = library
         .lock()
@@ -560,12 +566,26 @@ async fn read_module_resources(
     .map_err(|error| format!("Lecture des ressources du module interrompue : {error}"))?
 }
 
+fn decode_studio_command(wire: &str) -> Result<StudioCommand, String> {
+    // Authoring documents can use the full zone size plus JSON escaping and
+    // command metadata. Large binary files have dedicated import commands.
+    const LIMIT: usize = 2 * forge_project::zone_authoring::MAX_ZONE_HEAD_BYTES;
+    if wire.len() > LIMIT {
+        return Err("Commande trop volumineuse. Importez les fichiers depuis le Studio.".into());
+    }
+    decode_tauri_wire(wire)
+}
+
 #[tauri::command]
 async fn execute_studio_command(
     command: String,
     window: tauri::WebviewWindow,
 ) -> Result<String, String> {
-    if let Ok(StudioCommand::Atelier { request }) = decode_tauri_wire(&command) {
+    let command = match decode_studio_command(&command) {
+        Ok(command) => command,
+        Err(reason) => return encode_tauri_wire(&StudioResponse::Rejected { reason }),
+    };
+    if let StudioCommand::Atelier { request } = command {
         return encode_tauri_wire(
             &native_atelier::execute(&window, *request)
                 .unwrap_or_else(|reason| StudioResponse::Rejected { reason }),
@@ -576,19 +596,15 @@ async fn execute_studio_command(
             reason: "L’atelier secondaire ne peut pas modifier directement les documents".into(),
         });
     }
-    if let Ok(StudioCommand::CloseWindow { discard_unsaved }) = decode_tauri_wire(&command) {
+    if let StudioCommand::CloseWindow { discard_unsaved } = command {
         return finish_window_close(&window, discard_unsaved);
     }
-    let response = tauri::async_runtime::spawn_blocking(move || {
-        decode_tauri_wire(&command).map_or_else(
-            |reason| StudioResponse::Rejected { reason },
-            execute_studio_command_sync,
-        )
-    })
-    .await
-    .unwrap_or_else(|error| StudioResponse::Rejected {
-        reason: format!("Commande native interrompue : {error}"),
-    });
+    let response =
+        tauri::async_runtime::spawn_blocking(move || execute_studio_command_sync(command))
+            .await
+            .unwrap_or_else(|error| StudioResponse::Rejected {
+                reason: format!("Commande native interrompue : {error}"),
+            });
     encode_tauri_wire(&response)
 }
 
@@ -751,8 +767,6 @@ fn main() -> Result<(), String> {
             import_module_package,
             export_module,
             export_game,
-            aurora_import::preview_aurora_bundle,
-            aurora_import::import_aurora_bundle,
             aurora_import::run_aurora_gameplay,
             read_asset_library,
             read_asset_model,
@@ -1021,9 +1035,6 @@ mod tests {
                 "allow-import-module-package",
                 "allow-export-module",
                 "allow-export-game",
-                "allow-preview-aurora-bundle",
-                "allow-import-aurora-bundle",
-                "allow-run-aurora-gameplay",
                 "allow-read-asset-library",
                 "allow-read-asset-model",
                 "allow-read-asset-physics",
@@ -1034,6 +1045,21 @@ mod tests {
                 "allow-native-game-diagnostics",
                 "core:window:deny-set-title"
             ]
+        );
+    }
+
+    #[test]
+    fn studio_command_bounds_the_wire_before_decoding() {
+        let valid = encode_tauri_wire(&StudioCommand::SceneSummary).unwrap();
+        assert_eq!(
+            decode_studio_command(&valid).unwrap(),
+            StudioCommand::SceneSummary
+        );
+        let oversized = " ".repeat(2 * forge_project::zone_authoring::MAX_ZONE_HEAD_BYTES + 1);
+        assert!(
+            decode_studio_command(&oversized)
+                .unwrap_err()
+                .contains("volumineuse")
         );
     }
 
@@ -1054,9 +1080,6 @@ mod tests {
             "import_module_package",
             "export_module",
             "export_game",
-            "preview_aurora_bundle",
-            "import_aurora_bundle",
-            "run_aurora_gameplay",
             "read_asset_physics",
             "read_asset_particles",
         ] {
@@ -1073,6 +1096,26 @@ mod tests {
                 .is_some()
             {
                 errors.push(format!("{command}: foreign window accepted"));
+            }
+        }
+        let diagnostic = "run_aurora_gameplay";
+        assert!(
+            acl.resolve_access(diagnostic, "main", "main", &local)
+                .is_some()
+        );
+        assert!(
+            acl.resolve_access(diagnostic, "main", "main", &remote)
+                .is_none()
+        );
+        for label in ["atelier", "foreign"] {
+            assert!(
+                acl.resolve_access(diagnostic, label, label, &local)
+                    .is_none()
+            );
+        }
+        for command in ["preview_aurora_bundle", "import_aurora_bundle"] {
+            for label in ["main", "atelier"] {
+                assert!(acl.resolve_access(command, label, label, &local).is_none());
             }
         }
         if acl

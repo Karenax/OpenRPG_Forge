@@ -1,20 +1,30 @@
 //! Bevy UI for normal authored commands. Range and LOS are still rechecked by simulation.
-use super::{NativeGameplayCommand, NativeGameplayUi};
+use super::{NativeGameplayCommand, NativeGameplayUi, storage::GameStorage};
 use crate::{
     PlayerInputFocus,
     cell_streaming::{TerrainRetryUiStatus, retry_failed_terrain},
-    gameplay::GameplayRuntime,
+    gameplay::{GameplayRuntime, observe_character_target},
 };
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    ecs::system::SystemParam,
+    input::{
+        keyboard::Key,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
     prelude::*,
+    ui::UiGlobalTransform,
 };
-use bevy_rapier3d::prelude::{QueryFilter, RapierContext, ReadRapierContext};
+use bevy_rapier3d::prelude::{
+    KinematicCharacterController, KinematicCharacterControllerOutput, QueryFilter, RapierContext,
+    ReadRapierContext,
+};
 use forge_core::EntityId;
 use forge_gameplay::{ActorRole, GameAction, GameSession, ObjectKind, QuestStatus};
 
 mod cinematics;
 mod temporal;
+
+const PREPARING_GAME: &str = "Préparation de la partie…";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct GameView {
@@ -33,23 +43,68 @@ pub(super) struct ActionArea;
 pub(super) struct RecoveryTerrainStatus;
 #[derive(Component)]
 pub(super) struct RecoveryTerrainRetry;
-#[derive(Component, Clone)]
-pub(super) struct UiCommand(NativeGameplayCommand);
+#[derive(Component, Clone, PartialEq)]
+pub(super) enum PanelChoice {
+    Command(NativeGameplayCommand),
+    RetryTerrain,
+}
+
+#[derive(Default)]
+pub(super) struct PanelFocus {
+    choice: Option<PanelChoice>,
+    revealed: Option<Entity>,
+}
+
+type PanelButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static PanelChoice,
+        Ref<'static, Interaction>,
+        &'static Node,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static mut Outline,
+    ),
+>;
+
+#[derive(SystemParam)]
+pub(super) struct PanelControls<'w, 's> {
+    buttons: PanelButtons<'w, 's>,
+    storage: Option<Res<'w, GameStorage>>,
+    action_area: Query<'w, 's, &'static Children, With<ActionArea>>,
+    panel: Query<
+        'w,
+        's,
+        (
+            &'static Children,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static mut ScrollPosition,
+        ),
+        With<Panel>,
+    >,
+}
+
+fn button_outline(focused: bool) -> Outline {
+    let color = if focused {
+        Color::srgb(0.95, 0.75, 0.42)
+    } else {
+        Color::NONE
+    };
+    Outline::new(Val::Px(2.0), Val::Px(-2.0), color)
+}
 #[derive(Resource, Default)]
 pub(super) struct UiFont(FontSource);
 
 pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let font = std::env::var_os("WINDIR")
-        .and_then(|root| {
-            std::fs::read(std::path::PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()
-        })
-        .map(|bytes| FontSource::Handle(fonts.add(Font::from_bytes(bytes))))
-        .unwrap_or_default();
+    let font = super::native_ui_font(&mut fonts);
     commands.insert_resource(UiFont(font.clone()));
     commands.spawn((
         Hud,
         Visibility::Visible,
-        Text::new("G : actions/dialogue · F5 : sauvegarder · F9 : reprise au prochain lancement"),
+        Text::new(PREPARING_GAME),
         TextFont {
             font: font.clone(),
             font_size: FontSize::Px(17.0),
@@ -73,14 +128,17 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
         BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.96)),
             ScrollPosition::default(),
     )).with_children(|panel| {
-        panel.spawn((Text::new("PARTIE · G ferme ce panneau"), TextFont { font: font.clone(), font_size: FontSize::Px(19.0), ..default() }, TextColor(Color::srgb(0.95, 0.75, 0.42))));
+        panel.spawn((Text::new("PARTIE · G pour fermer"), TextFont { font: font.clone(), font_size: FontSize::Px(19.0), ..default() }, TextColor(Color::srgb(0.95, 0.75, 0.42))));
+        panel.spawn((Text::new("Tab ou flèches pour naviguer · Entrée pour choisir"),
+            TextFont { font: font.clone(), font_size: FontSize::Px(14.0), ..default() },
+            TextColor(Color::srgb(0.72, 0.78, 0.82))));
         panel.spawn((RecoveryTerrainStatus, Text::new(""),
             TextFont { font: font.clone(), font_size: FontSize::Px(16.0), ..default() },
             TextColor(Color::WHITE), Node { display: Display::None, ..default() }));
-        panel.spawn((Button, RecoveryTerrainRetry,
+        panel.spawn((Button, RecoveryTerrainRetry, PanelChoice::RetryTerrain,
             bevy::ui::prelude::AccessibleLabel::new("Réessayer le terrain (R)"),
             Node { display: Display::None, padding: UiRect::all(Val::Px(10.0)), width: Val::Percent(100.0), ..default() },
-            BackgroundColor(Color::srgb(0.09, 0.17, 0.19))))
+            BackgroundColor(Color::srgb(0.09, 0.17, 0.19)), button_outline(false)))
             .with_child((Text::new("Réessayer le terrain (R)"),
                 TextFont { font: font.clone(), font_size: FontSize::Px(16.0), ..default() }, TextColor(Color::WHITE)));
         panel.spawn((ActionArea, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }));
@@ -103,13 +161,15 @@ fn button(
     parent
         .spawn((
             Button,
-            UiCommand(command),
+            PanelChoice::Command(command),
+            bevy::ui::prelude::AccessibleLabel::new(label.to_owned()),
             Node {
                 padding: UiRect::all(Val::Px(10.0)),
                 width: Val::Percent(100.0),
                 ..default()
             },
             BackgroundColor(Color::srgb(0.09, 0.17, 0.19)),
+            button_outline(false),
         ))
         .with_child((
             Text::new(label),
@@ -129,17 +189,19 @@ fn button(
 )]
 pub(super) fn input(
     keys: Res<ButtonInput<KeyCode>>,
+    logical_keys: Res<ButtonInput<Key>>,
     mut ui: ResMut<NativeGameplayUi>,
     mut messages: MessageWriter<NativeGameplayCommand>,
     mut focus: ResMut<PlayerInputFocus>,
-    buttons: Query<(&Interaction, &UiCommand), Changed<Interaction>>,
+    mut panel: PanelControls,
+    mut selection: Local<PanelFocus>,
     graphics: Option<Res<super::NativeGraphicsStatus>>,
     terrain: Option<Res<TerrainRetryUiStatus>>,
-    retry_buttons: Query<&Interaction, (With<RecoveryTerrainRetry>, Changed<Interaction>)>,
     mut commands: Commands,
 ) {
     if graphics.as_ref().is_some_and(|status| status.menu_open) && ui.recovery.is_none() {
         focus.0 = false;
+        *selection = PanelFocus::default();
         return;
     }
     if keys.just_pressed(KeyCode::KeyG) && ui.recovery.is_none() {
@@ -148,12 +210,16 @@ pub(super) fn input(
     if ui.recovery.is_some() {
         ui.open = true;
     }
-    if ui.recovery.is_some()
-        && terrain.as_ref().is_some_and(|status| status.retryable)
-        && (keys.just_pressed(KeyCode::KeyR)
-            || retry_buttons
-                .iter()
-                .any(|interaction| *interaction == Interaction::Pressed))
+    let can_retry =
+        ui.recovery.is_some() && terrain.as_ref().is_some_and(|status| status.retryable);
+    let choice = if ui.open {
+        focus.0 = false;
+        panel.choose(&keys, &logical_keys, &mut selection, can_retry)
+    } else {
+        *selection = PanelFocus::default();
+        None
+    };
+    if can_retry && (keys.just_pressed(KeyCode::KeyR) || choice == Some(PanelChoice::RetryTerrain))
     {
         commands.queue(|world: &mut World| {
             let _ = retry_failed_terrain(world);
@@ -169,13 +235,108 @@ pub(super) fn input(
             allow_compatible_edits: false,
         });
     }
-    if ui.open {
-        focus.0 = false;
-        for (interaction, command) in &buttons {
-            if *interaction == Interaction::Pressed {
-                messages.write(command.0.clone());
+    if let Some(PanelChoice::Command(command)) = choice {
+        messages.write(command);
+    }
+}
+
+impl PanelControls<'_, '_> {
+    fn choose(
+        &mut self,
+        keys: &ButtonInput<KeyCode>,
+        logical_keys: &ButtonInput<Key>,
+        focus: &mut PanelFocus,
+        can_retry: bool,
+    ) -> Option<PanelChoice> {
+        let Ok((children, layout, transform, mut scroll)) = self.panel.single_mut() else {
+            return None;
+        };
+        let mut order = Vec::new();
+        for child in children.iter() {
+            if let Ok(actions) = self.action_area.get(child) {
+                order.extend(actions.iter());
+            } else {
+                order.push(child);
             }
         }
+        let can_resume = self
+            .storage
+            .as_ref()
+            .is_some_and(|storage| storage.has_saved_checkpoint());
+        let choices: Vec<_> = order
+            .into_iter()
+            .filter_map(|entity| {
+                let (_, choice, interaction, node, ..) = self.buttons.get(entity).ok()?;
+                let available = match choice {
+                    PanelChoice::RetryTerrain => can_retry,
+                    PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch { .. }) => {
+                        can_resume
+                    }
+                    PanelChoice::Command(_) => true,
+                };
+                (node.display != Display::None && available).then(|| {
+                    (
+                        entity,
+                        choice.clone(),
+                        interaction.is_changed() && *interaction == Interaction::Pressed,
+                    )
+                })
+            })
+            .collect();
+        if choices.is_empty() {
+            *focus = PanelFocus::default();
+            return None;
+        }
+        let current = focus
+            .choice
+            .as_ref()
+            .and_then(|choice| choices.iter().position(|(_, item, _)| item == choice))
+            .unwrap_or(0);
+        // A complete Shift+Tab chord can arrive between two game updates.
+        let shift_keys = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+        let shift = keys.any_pressed(shift_keys) || keys.any_just_pressed(shift_keys);
+        let tab = keys.just_pressed(KeyCode::Tab);
+        // Windows can report a navigation arrow at a numpad position.
+        let down =
+            keys.just_pressed(KeyCode::ArrowDown) || logical_keys.just_pressed(Key::ArrowDown);
+        let up = keys.just_pressed(KeyCode::ArrowUp) || logical_keys.just_pressed(Key::ArrowUp);
+        let next = if down || tab && !shift {
+            (current + 1) % choices.len()
+        } else if up || tab && shift {
+            (current + choices.len() - 1) % choices.len()
+        } else {
+            current
+        };
+        let clicked = choices.iter().position(|(_, _, pressed)| *pressed);
+        let (entity, choice, _) = &choices[clicked.unwrap_or(next)];
+        focus.choice = Some(choice.clone());
+        for (candidate, _, _, _, _, _, mut outline) in &mut self.buttons {
+            outline.set_if_neq(button_outline(candidate == *entity));
+        }
+        if clicked.is_some() {
+            focus.revealed = Some(*entity);
+        } else if focus.revealed != Some(*entity)
+            && let Ok((_, _, _, _, button, button_transform, _)) = self.buttons.get(*entity)
+            && button.size().y > 0.0
+            && layout.size().y > 0.0
+        {
+            let top = transform.translation.y - layout.size().y * 0.5;
+            let bottom = transform.translation.y + layout.size().y * 0.5;
+            let button_top = button_transform.translation.y - button.size().y * 0.5;
+            let button_bottom = button_transform.translation.y + button.size().y * 0.5;
+            let offset = if button_top < top {
+                button_top - top
+            } else {
+                (button_bottom - bottom).max(0.0)
+            };
+            let scale = layout.inverse_scale_factor();
+            let maximum =
+                (layout.content_size().y - layout.size().y + layout.scrollbar_size.y).max(0.0);
+            scroll.y = ((layout.scroll_position.y + offset) * scale).clamp(0.0, maximum * scale);
+            focus.revealed = Some(*entity);
+        }
+        (clicked.is_some() || keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]))
+            .then(|| choice.clone())
     }
 }
 
@@ -223,14 +384,22 @@ pub(super) fn refresh(
     mut commands: Commands,
     runtime: Res<GameplayRuntime>,
     mut ui: ResMut<NativeGameplayUi>,
+    storage: Res<GameStorage>,
     font: Res<UiFont>,
     rapier: ReadRapierContext,
-    player: Query<Entity, With<crate::ForgePlayerCharacter>>,
+    player: Query<
+        (
+            Entity,
+            &KinematicCharacterController,
+            Option<&KinematicCharacterControllerOutput>,
+        ),
+        With<crate::ForgePlayerCharacter>,
+    >,
     mut hud: HudQuery,
     mut panels: Query<&mut Visibility, With<Panel>>,
     area: Query<(Entity, Option<&Children>), With<ActionArea>>,
-    mut recovery_buttons: Query<
-        (&UiCommand, &mut Node),
+    mut session_buttons: Query<
+        (&PanelChoice, &mut Node),
         (
             Without<RecoveryTerrainRetry>,
             Without<RecoveryTerrainStatus>,
@@ -242,17 +411,13 @@ pub(super) fn refresh(
         (
             With<RecoveryTerrainStatus>,
             Without<Hud>,
-            Without<UiCommand>,
+            Without<PanelChoice>,
             Without<RecoveryTerrainRetry>,
         ),
     >,
     mut retry_buttons: Query<
         &mut Node,
-        (
-            With<RecoveryTerrainRetry>,
-            Without<UiCommand>,
-            Without<RecoveryTerrainStatus>,
-        ),
+        (With<RecoveryTerrainRetry>, Without<RecoveryTerrainStatus>),
     >,
 ) {
     let mut view = game_view(runtime.session());
@@ -264,7 +429,8 @@ pub(super) fn refresh(
     let context = rapier.single().ok();
     let player = player.single().ok();
     filter_visibility(&mut view, &runtime, context.as_ref(), player);
-    refresh_panels(&ui, &mut recovery_buttons, &mut panels);
+    let can_resume = storage.has_saved_checkpoint();
+    refresh_panels(&ui, can_resume, &mut session_buttons, &mut panels);
     let terrain = terrain
         .as_deref()
         .filter(|status| ui.recovery.is_some() && status.failed);
@@ -295,10 +461,21 @@ pub(super) fn refresh(
         } else {
             Visibility::Visible
         };
-        let status = runtime.error().unwrap_or(runtime.feedback());
-        let next = format!(
-            "{}\n{}\n{}\nG : actions/dialogue · F5 : sauvegarder · F9 : reprise",
-            view.summary, ui.feedback, status
+        let next = readiness_caption(runtime.is_ready(), runtime.error().is_some()).map_or_else(
+            || {
+                let shortcuts = if can_resume {
+                    "G : actions et dialogue · F5 : sauvegarder · F9 : reprise"
+                } else {
+                    "G : actions et dialogue · F5 : sauvegarder"
+                };
+                format!(
+                    "{}\n{}\n{}\n{shortcuts}",
+                    view.summary,
+                    ui.feedback,
+                    runtime.feedback()
+                )
+            },
+            str::to_owned,
         );
         if text.0 != next {
             text.0 = next;
@@ -318,17 +495,32 @@ pub(super) fn refresh(
     render_actions(&mut commands, area, &view, &font.0);
     ui.last_view = Some(view);
 }
+
+fn readiness_caption(ready: bool, failed: bool) -> Option<&'static str> {
+    if failed {
+        Some("La partie s’est arrêtée. Consultez le journal du jeu avant de relancer.")
+    } else if ready {
+        None
+    } else {
+        Some(PREPARING_GAME)
+    }
+}
+
 fn filter_visibility(
     view: &mut GameView,
     runtime: &GameplayRuntime,
     context: Option<&RapierContext>,
-    player: Option<Entity>,
+    player: Option<(
+        Entity,
+        &KinematicCharacterController,
+        Option<&KinematicCharacterControllerOutput>,
+    )>,
 ) {
     // Only current range-qualified, visible actions are shown. The gameplay adapter
     // independently rechecks LOS/contact/water when it executes each queued request.
     let visible_target = |id| {
         runtime.is_ready()
-            && context.zip(player).is_some_and(|(context, player)| {
+            && context.zip(player).is_some_and(|(context, (player, ..))| {
                 let state = runtime.session().state();
                 let origin = state.actors[&runtime.session().document().player].position;
                 let destination = state
@@ -354,9 +546,35 @@ fn filter_visibility(
             })
     };
     view.actions.retain(|(_, action)| {
-        runtime.is_ready()
-            && !runtime.has_queued_actions()
-            && target(action).is_none_or(&visible_target)
+        if !runtime.is_ready() || runtime.has_queued_actions() {
+            return false;
+        }
+        match action {
+            GameAction::Attack { target } => {
+                context
+                    .zip(player)
+                    .is_some_and(|(context, (player, controller, output))| {
+                        let Some((&enemy, actor)) = runtime
+                            .entities
+                            .get(target)
+                            .zip(runtime.session().state().actors.get(target))
+                        else {
+                            return false;
+                        };
+                        let position = actor.position;
+                        let observation = observe_character_target(
+                            context,
+                            player,
+                            enemy,
+                            Vec3::new(position.x, position.y, position.z),
+                            controller,
+                            output,
+                        );
+                        observation.line_of_sight && observation.confirmed_contact
+                    })
+            }
+            _ => target(action).is_none_or(&visible_target),
+        }
     });
     view.dialogues
         .retain(|(speaker, _)| visible_target(*speaker));
@@ -367,8 +585,9 @@ fn filter_visibility(
 )]
 fn refresh_panels(
     ui: &NativeGameplayUi,
-    recovery_buttons: &mut Query<
-        (&UiCommand, &mut Node),
+    can_resume: bool,
+    session_buttons: &mut Query<
+        (&PanelChoice, &mut Node),
         (
             Without<RecoveryTerrainRetry>,
             Without<RecoveryTerrainStatus>,
@@ -376,16 +595,19 @@ fn refresh_panels(
     >,
     panels: &mut Query<&mut Visibility, With<Panel>>,
 ) {
-    for (command, mut node) in recovery_buttons.iter_mut() {
-        if command.0 == NativeGameplayCommand::StartFresh {
-            let display = if ui.recovery.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if node.display != display {
-                node.display = display;
-            }
+    for (choice, mut node) in session_buttons.iter_mut() {
+        let available = match choice {
+            PanelChoice::Command(NativeGameplayCommand::StartFresh) => ui.recovery.is_some(),
+            PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch { .. }) => can_resume,
+            _ => continue,
+        };
+        let display = if available {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
         }
     }
     for mut visibility in panels.iter_mut() {
@@ -539,6 +761,7 @@ fn actor_actions(session: &GameSession, view: &mut GameView) {
                 }));
         }
         if actor.role == ActorRole::Enemy
+            && player.stamina >= document.profile.attack_stamina_cost
             && distance_squared(player.position, state.actors[&actor.id].position)
                 <= document.profile.attack_range_m.powi(2)
         {
@@ -656,9 +879,360 @@ mod terrain_retry_tests {
     use forge_project::VisualQualityTier;
 
     #[test]
+    fn hud_distinguishes_preparation_ready_and_failure() {
+        assert_eq!(readiness_caption(false, false), Some(PREPARING_GAME));
+        assert_eq!(readiness_caption(true, false), None);
+        for ready in [false, true] {
+            let caption = readiness_caption(ready, true).expect("game failure has a caption");
+            assert!(caption.contains("journal du jeu"));
+            assert_ne!(caption, PREPARING_GAME);
+        }
+    }
+
+    #[test]
+    fn native_ui_reuses_the_bundled_font() {
+        let mut fonts = Assets::<Font>::default();
+        let first = super::super::native_ui_font(&mut fonts);
+        let second = super::super::native_ui_font(&mut fonts);
+        let (FontSource::Handle(first), FontSource::Handle(second)) = (first, second) else {
+            panic!("native UI font missing");
+        };
+        assert_eq!(first, second);
+        assert!(fonts.contains(first.id()));
+        assert_eq!(fonts.len(), 1);
+    }
+
+    #[test]
+    fn unreadable_primary_uses_the_bundled_french_fallback() {
+        let (_, fallback) = super::super::choose_native_ui_font(b"font unavailable");
+        assert_eq!(
+            fallback.data.as_ref(),
+            include_bytes!("../../assets/fonts/FiraMono-Medium.ttf")
+        );
+        let mut font_context = bevy::text::FontCx::default();
+        assert!(
+            !font_context
+                .collection
+                .register_fonts(fallback.data, None)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn attack_choice_requires_current_contact_and_visibility() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin};
+
+        for (separation, blocked, expected) in [
+            (1.75, false, false),
+            (0.68, false, true),
+            (0.68, true, false),
+        ] {
+            let (_, mut document) = super::super::tests::fixture();
+            let player_id = document.player;
+            let enemy_id = EntityId::deterministic("native/menu-enemy");
+            let mut enemy = document.actors[0].clone();
+            enemy.id = enemy_id;
+            enemy.role = ActorRole::Enemy;
+            enemy.position.x = separation;
+            document.actors.push(enemy);
+            let mut runtime = GameplayRuntime::new(
+                document,
+                forge_core::ContentHash::from_bytes([4; 32]),
+                None,
+                false,
+            )
+            .unwrap();
+            runtime.set_enabled(true);
+
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                TransformPlugin,
+                RapierPhysicsPlugin::<NoUserData>::default(),
+            ));
+            let world = app.world_mut();
+            let player = world
+                .spawn((Collider::ball(0.35), Transform::from_xyz(0.0, 1.0, 0.0)))
+                .id();
+            let enemy = world
+                .spawn((
+                    Collider::ball(0.35),
+                    Transform::from_xyz(separation, 1.0, 0.0),
+                ))
+                .id();
+            if blocked {
+                world.spawn((
+                    Collider::cuboid(0.04, 0.5, 0.5),
+                    Transform::from_xyz(separation * 0.5, 1.0, 0.0),
+                ));
+            }
+            runtime.entities.insert(player_id, player);
+            runtime.entities.insert(enemy_id, enemy);
+            app.insert_resource(runtime);
+            app.update();
+            app.update();
+
+            let available = app
+                .world_mut()
+                .run_system_once(
+                    move |rapier: ReadRapierContext, runtime: Res<GameplayRuntime>| {
+                        let action = GameAction::Attack { target: enemy_id };
+                        let mut view = game_view(runtime.session());
+                        assert!(
+                            view.actions
+                                .iter()
+                                .any(|(_, candidate)| *candidate == action)
+                        );
+                        let context = rapier.single().unwrap();
+                        let controller = KinematicCharacterController::default();
+                        filter_visibility(
+                            &mut view,
+                            &runtime,
+                            Some(&context),
+                            Some((player, &controller, None)),
+                        );
+                        view.actions
+                            .iter()
+                            .any(|(_, candidate)| *candidate == action)
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                available, expected,
+                "separation={separation}, blocked={blocked}"
+            );
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Both input paths exercise the same visible panel and choices."
+    )]
+    fn keyboard_and_pointer_use_the_same_visible_panel_choices() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
+            .insert_resource(NativeGameplayUi {
+                open: false,
+                feedback: String::new(),
+                last_view: None,
+                recovery: None,
+            })
+            .insert_resource(PlayerInputFocus(true))
+            .add_message::<NativeGameplayCommand>()
+            .add_systems(Update, input);
+        let mut save = None;
+        app.world_mut()
+            .spawn((Panel, Node::default(), ScrollPosition::default()))
+            .with_children(|panel| {
+                save = Some(
+                    panel
+                        .spawn((
+                            Button,
+                            PanelChoice::Command(NativeGameplayCommand::Save),
+                            button_outline(false),
+                        ))
+                        .id(),
+                );
+                panel.spawn((
+                    Button,
+                    PanelChoice::Command(NativeGameplayCommand::StartFresh),
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                    button_outline(false),
+                ));
+                panel.spawn((
+                    Button,
+                    PanelChoice::Command(NativeGameplayCommand::Quit),
+                    button_outline(false),
+                ));
+                panel.spawn((
+                    Button,
+                    PanelChoice::Command(NativeGameplayCommand::Action(GameAction::SkipCinematic)),
+                    button_outline(false),
+                ));
+                panel.spawn((
+                    Button,
+                    PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch {
+                        allow_compatible_edits: false,
+                    }),
+                    button_outline(false),
+                ));
+            });
+
+        assert!(press(&mut app, &[KeyCode::KeyG]).is_empty());
+        assert!(!app.world().resource::<PlayerInputFocus>().0);
+        assert!(press(&mut app, &[KeyCode::Tab]).is_empty());
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter, KeyCode::Space]),
+            [NativeGameplayCommand::Quit]
+        );
+        assert!(
+            press_and_release(
+                &mut app,
+                &[KeyCode::ShiftLeft, KeyCode::Tab],
+                &[KeyCode::Tab, KeyCode::ShiftLeft],
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            press(&mut app, &[KeyCode::Space]),
+            [NativeGameplayCommand::Save]
+        );
+        assert!(press(&mut app, &[KeyCode::ArrowDown]).is_empty());
+        assert!(press(&mut app, &[KeyCode::Tab]).is_empty());
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Action(GameAction::SkipCinematic)]
+        );
+        assert!(press(&mut app, &[KeyCode::ArrowDown]).is_empty());
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Save]
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::ArrowUp);
+        assert!(press(&mut app, &[KeyCode::ArrowUp]).is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .reset_all();
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Action(GameAction::SkipCinematic)]
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::ArrowDown);
+        assert!(press(&mut app, &[KeyCode::Numpad2]).is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .reset_all();
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Save]
+        );
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::Character("8".into()));
+        assert!(press(&mut app, &[KeyCode::Numpad8]).is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .reset_all();
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Save]
+        );
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::ArrowUp);
+        assert!(press(&mut app, &[KeyCode::Numpad8]).is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .reset_all();
+        assert_eq!(
+            press(&mut app, &[KeyCode::Enter]),
+            [NativeGameplayCommand::Action(GameAction::SkipCinematic)]
+        );
+        app.world_mut()
+            .entity_mut(save.expect("save button"))
+            .insert(Interaction::Pressed);
+        assert_eq!(press(&mut app, &[]), [NativeGameplayCommand::Save]);
+        assert!(press(&mut app, &[]).is_empty());
+        assert!(press(&mut app, &[KeyCode::KeyG, KeyCode::Enter]).is_empty());
+        assert!(!app.world().resource::<NativeGameplayUi>().is_open());
+    }
+
+    #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "The scroll position remains untouched or reaches exact pixel offsets and bounds."
+    )]
+    fn wheel_scroll_respects_panel_visibility_and_content_bounds() {
+        let mut app = App::new();
+        app.insert_resource(NativeGameplayUi {
+            open: false,
+            feedback: String::new(),
+            last_view: None,
+            recovery: None,
+        })
+        .add_message::<MouseWheel>()
+        .add_systems(Update, scroll);
+        let window = app.world_mut().spawn_empty().id();
+        let panel = app
+            .world_mut()
+            .spawn((
+                Panel,
+                ScrollPosition::default(),
+                ComputedNode {
+                    size: Vec2::new(510.0, 200.0),
+                    content_size: Vec2::new(510.0, 350.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        let wheel = |app: &mut App, unit, y| {
+            app.world_mut()
+                .resource_mut::<Messages<MouseWheel>>()
+                .write(MouseWheel {
+                    unit,
+                    x: 0.0,
+                    y,
+                    window,
+                    phase: bevy::input::touch::TouchPhase::Moved,
+                });
+            app.update();
+            app.world().get::<ScrollPosition>(panel).unwrap().y
+        };
+
+        assert_eq!(wheel(&mut app, MouseScrollUnit::Line, -1.0), 0.0);
+        app.world_mut().resource_mut::<NativeGameplayUi>().open = true;
+        assert_eq!(wheel(&mut app, MouseScrollUnit::Line, -1.0), 42.0);
+        assert_eq!(wheel(&mut app, MouseScrollUnit::Pixel, -500.0), 150.0);
+        app.world_mut()
+            .get_mut::<ComputedNode>(panel)
+            .unwrap()
+            .scroll_position
+            .y = 150.0;
+        assert_eq!(wheel(&mut app, MouseScrollUnit::Pixel, 500.0), 0.0);
+    }
+
+    fn press(app: &mut App, pressed: &[KeyCode]) -> Vec<NativeGameplayCommand> {
+        press_and_release(app, pressed, &[])
+    }
+
+    fn press_and_release(
+        app: &mut App,
+        pressed: &[KeyCode],
+        released: &[KeyCode],
+    ) -> Vec<NativeGameplayCommand> {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        for key in pressed {
+            keys.press(*key);
+        }
+        for key in released {
+            keys.release(*key);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<NativeGameplayCommand>>()
+            .drain()
+            .collect()
+    }
+
+    #[test]
     fn recovery_keeps_its_commands_while_the_graphics_panel_is_open() {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
             .insert_resource(NativeGameplayUi {
                 open: true,
                 feedback: String::new(),

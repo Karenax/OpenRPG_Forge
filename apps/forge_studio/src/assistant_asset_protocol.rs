@@ -29,4 +29,6 @@ pub struct AssetSearchPage {
     pub matched: usize,
     pub offset: usize,
     pub assets: Vec<AssetSearchEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_coverage: Option<crate::asset_library_protocol::SearchCoverage>,
 }

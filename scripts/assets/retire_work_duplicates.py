@@ -1,6 +1,6 @@
 """Retire verified, unreferenced conversion copies; never scan the Vault.
 
-Plans use a previous E: inventory/hash pass and independently verified migration
+Plans use a previous inventory/hash pass and independently verified migration
 receipts. Applying a plan rechecks current references, processes, completed work,
 both representations and the source under a Windows write-denying handle.
 """
@@ -21,7 +21,7 @@ import vault_storage as storage
 
 
 def hash_inventory(inventory, root, output, progress=None):
-    """One reusable E-only hash pass, resumed by path; no directory/Vault scan."""
+    """One reusable hash pass over the supplied inventory, resumed by path."""
     done=set()
     if output.exists():
         done={json.loads(s)['path'] for s in output.read_text().splitlines()}
@@ -246,11 +246,13 @@ def apply_plan(plan, vault, commands, journal=None):
 
 
 def main():
-    repository=Path(__file__).resolve().parents[2];workspace=repository.parent
+    repository = Path(__file__).resolve().parents[2]
+    root = repository / '.build' / 'asset-conversion' / 'deterministic_import' / 'jobs'
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
     plan=sub.add_parser('plan');plan.add_argument('--hashes',type=Path,required=True);plan.add_argument('--receipts',type=Path,required=True);plan.add_argument('--output',type=Path,required=True)
     apply=sub.add_parser('apply');apply.add_argument('--plan',type=Path,required=True);apply.add_argument('--output',type=Path,required=True)
-    args=p.parse_args();root=workspace/'.build/asset-conversion/deterministic_import/jobs';vault=Path(os.environ.get('OPENRPG_ASSET_VAULT','F:/OpenRPG_AssetVault'))
+    args = p.parse_args()
+    vault = Path(os.environ.get('OPENRPG_ASSET_VAULT', str(repository / 'OpenRPG_AssetVault')))
     commands=active_commands()
     if args.command=='plan':
         hashes=[json.loads(s) for s in args.hashes.read_text().splitlines()]

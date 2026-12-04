@@ -18,8 +18,7 @@ Codex lit les règles permanentes et sélectionne les skills pertinents dans
 | Audit des bonnes pratiques | `web-design-guidelines` |
 
 Les dossiers de skills sont natifs Codex, sans copie renommée des skills tiers.
-Depuis `E:/OpenRPG_Forge` (parent hors Git), les instructions renvoient explicitement
-aux skills du checkout Rust ; ouvrir le projet Rust donne la découverte native.
+Ouvrir le checkout `H:/OpenRPG` pour la découverte native des skills du projet.
 Les nouvelles ressources doivent être découvertes au prochain tour/nouvelle session.
 Redémarrer Codex pour actualiser les serveurs MCP ; le catalogue de ce tour a été
 chargé avant l'installation et ne démontre pas leur chargement après redémarrage.
@@ -74,36 +73,35 @@ demandées. En implémentation autorisée, vérifier et corriger les défauts du
 Ne pas déclarer un audit visuel réussi sans accès réel au produit. Une surface web
 ne prouve pas à elle seule le fonctionnement natif Tauri ni une conformité WCAG globale.
 
-Les preuves vont sous `E:/OpenRPG_Forge/Preuves-et-analyses/actives/<campagne>/`
-(stockage physique F:), et les rapports de gestion sous `rapports/`. Préserver les
+Les preuves vont sous `H:/OpenRPG/Preuves-et-analyses/actives/<campagne>/`
+et les rapports de gestion sous `Preuves-et-analyses/rapports/`. Préserver les
 règles d'archivage central et les reçus historiques. Fermer les processus/onglets
 créés pour l'essai, y compris après erreur, sans toucher aux sessions utilisateur.
 
 ## Playwright MCP : installation locale et validation
 
 Serveur Microsoft `@playwright/mcp@0.0.83`, licence Apache-2.0, installé hors
-application sous `E:/OpenRPG_Forge/.build/ux-ui-tools/`. Le fichier `package-lock.json`
+application sous `H:/OpenRPG/.build/ux-ui-tools/`. Le fichier `package-lock.json`
 de ce répertoire conserve le graphe local. Chrome installé est réutilisé ; aucun
 téléchargement de navigateur ni nouvelle dépendance applicative n'est nécessaire.
 Réinstaller en cas de suppression du cache :
 
 ```powershell
-$env:npm_config_cache='E:/OpenRPG_Forge/.build/npm-cache'
-$env:TEMP='E:/OpenRPG_Forge/.build/tmp'
+$env:npm_config_cache='H:/OpenRPG/.build/npm-cache'
+$env:TEMP='H:/OpenRPG/.build/tmp'
 $env:TMP=$env:TEMP
-npm install --prefix E:/OpenRPG_Forge/.build/ux-ui-tools --ignore-scripts --save-exact @playwright/mcp@0.0.83
+npm install --prefix H:/OpenRPG/.build/ux-ui-tools --ignore-scripts --save-exact @playwright/mcp@0.0.83
 ```
 
-Entrée utilisateur `[mcp_servers.playwright]` fusionnée dans
-`C:/Users/karen/.codex/config.toml`, commande Node absolue et CLI locale ; arguments
+Sur ce poste, configurer l’entrée locale `[mcp_servers.playwright]` avec une commande Node absolue, une CLI locale et les arguments
 `--browser chrome --headless --isolated --idle-timeout 60000`, sortie centrale
-`E:/OpenRPG_Forge/Preuves-et-analyses/actives/ux-ui-system`. TEMP/TMP sont sur E:.
+`H:/OpenRPG/Preuves-et-analyses/actives/ux-ui-system`. TEMP et TMP pointent vers `.build/tmp`.
 Pas de connexion au profil personnel, pas de mode sans sandbox imposé et pas de
 serveur réseau permanent : Codex lance le MCP à la demande via stdio.
 La configuration utilisateur reste privée et spécifique à cette machine.
 
 Sauvegarde privée avant fusion :
-`C:/Users/karen/.codex/ux-ui-backups/20261022/config.before.toml`.
+`%USERPROFILE%/.codex/ux-ui-backups/20261022/config.before.toml`.
 Ne jamais copier ce fichier ou la configuration complète dans Git/rapports.
 
 Vérifier `codex mcp get playwright --json`. Pour rejouer le smoke test reproductible,
@@ -113,10 +111,10 @@ exporter uniquement l'entrée Playwright (pas les secrets d'autres MCP) :
 @'
 from pathlib import Path
 import json,tomllib
-cfg=tomllib.loads(Path('C:/Users/karen/.codex/config.toml').read_text('utf-8-sig'))
-Path('E:/OpenRPG_Forge/.build/ux-ui-tools/playwright-only.json').write_text(json.dumps(cfg['mcp_servers']['playwright']),encoding='utf-8')
+cfg=tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
+Path('H:/OpenRPG/.build/ux-ui-tools/playwright-only.json').write_text(json.dumps(cfg['mcp_servers']['playwright']),encoding='utf-8')
 '@ | python -
-node scripts/Test-UXPlaywright.mjs E:/OpenRPG_Forge/.build/ux-ui-tools/playwright-only.json
+node scripts/Test-UXPlaywright.mjs H:/OpenRPG/.build/ux-ui-tools/playwright-only.json
 ```
 
 Ce test crée une page fictive éphémère sur loopback, initialise le vrai MCP,

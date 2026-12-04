@@ -80,6 +80,42 @@ fn writes_a_valid_forge_module_package_with_exact_inventory() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+fn writes_concurrent_packages_and_preserves_a_published_destination() {
+    let imported = load_bundle(&fixture_bundle()).expect("import");
+    let projected = project_module(&imported).expect("projection");
+    let root = std::env::temp_dir().join(format!("forge-aurora-concurrent-{}", std::process::id()));
+    fs::create_dir(&root).expect("test directory");
+    let first = root.join("first");
+    let second = root.join("second");
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| projected.write_package(&first));
+        let b = scope.spawn(|| projected.write_package(&second));
+        (
+            a.join().expect("first worker"),
+            b.join().expect("second worker"),
+        )
+    });
+    assert_eq!(
+        a.expect("first package").manifest_sha256,
+        b.expect("second package").manifest_sha256
+    );
+    let initial_files = collect_files(&first);
+    assert!(projected.write_package(&first).is_err());
+    assert_eq!(initial_files, collect_files(&first));
+
+    let mut invalid = projected;
+    invalid
+        .zones
+        .values_mut()
+        .next()
+        .expect("zone")
+        .archive_path = "zones/unlisted.zone-archive.json".into();
+    assert!(invalid.write_package(&root.join("invalid")).is_err());
+    assert_eq!(fs::read_dir(&root).expect("test contents").count(), 2);
+    fs::remove_dir_all(root).expect("clean test directory");
+}
+
 fn collect_files(root: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(root: &Path, directory: &Path, files: &mut Vec<(String, Vec<u8>)>) {
         let mut entries = fs::read_dir(directory)

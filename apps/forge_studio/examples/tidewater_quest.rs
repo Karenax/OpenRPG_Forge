@@ -31,6 +31,10 @@ fn quest_audit() -> Result<AuditStamp, Box<dyn Error>> {
     Ok(AuditStamp::ai("Codex", utc)?)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The example quest fixture shares its entity IDs and dialogue links."
+)]
 fn add_quest(doc: &mut GameplayDocument) {
     let quest = id("quest");
     let lantern = id("item");
@@ -167,6 +171,10 @@ fn upsert_payload(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The staging probe keeps the generated scene, gameplay fixture and inspection output together."
+)]
 fn stage(
     root: &Path,
     descriptor: &Path,

@@ -302,8 +302,13 @@ def navigation_worker_source_paths(worker, source_files):
                 'apps/forge_studio/forge-navigation-worker.js'}
     if worker['version'] == 2:
         expected.add('.cargo/config.toml')
+    source_directories = ('crates/forge_navigation/src/', 'third_party/rerecast-0.4.0/src/')
+    rstar_manifest = 'third_party/rstar-0.12.2/Cargo.toml'
+    if source_files.get(rstar_manifest) is not None:
+        expected.add(rstar_manifest)
+        source_directories += ('third_party/rstar-0.12.2/src/',)
     expected.update(name for name, pin in source_files.items() if pin is not None and
-                    name.startswith(('crates/forge_navigation/src/', 'third_party/rerecast-0.4.0/src/')))
+                    name.startswith(source_directories))
     return expected
 
 

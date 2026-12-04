@@ -154,6 +154,7 @@ pub fn register_source_graph_material(
 
 #[cfg(all(test, feature = "private-source-fixtures"))]
 mod tests {
+    use super::super::source_graph_shadow_only_material;
     use super::*;
     use bevy::{asset::AssetId, pbr::Material, shader::ValidateShader};
     use forge_core::ContentHash;
@@ -892,6 +893,10 @@ mod tests {
         }
     }
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One shader assembly test covers all 48 original programs and their matching phase fixtures."
+    )]
     fn source_graph_loader_all48_actual_programs_construct_original_keys_and_phases() {
         let all = artifacts();
         let mut assets = Assets::<Shader>::default();
@@ -1826,7 +1831,7 @@ mod tests {
                 original_cull["forward_source_sha256"].as_str().unwrap(),
                 all[f].expected_sha256.to_string()
             );
-            let prepass_cull = original_cull["cull"].as_u64().unwrap() as u8;
+            let prepass_cull = u8::try_from(original_cull["cull"].as_u64().unwrap()).unwrap();
             let mut shaders = vec![all[f].clone(), all[p].clone()];
             if let Some(index) = library {
                 shaders.push(all[index].clone());

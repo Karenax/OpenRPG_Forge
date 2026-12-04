@@ -9,9 +9,9 @@ jamais écrasées ; une seconde normalisation est identique octet pour octet.
 
 ```powershell
 python -B scripts/hivemind/normalize_source_graph_glb.py `
-  --input F:/OpenRPG_ImportWork/mon-lot/source.candidate.glb `
-  --output F:/OpenRPG_ImportWork/mon-lot-web/converted.candidate.glb `
-  --receipt F:/OpenRPG_ImportWork/mon-lot-web/CONVERSION.v1.json
+  --input H:/OpenRPG/OpenRPG_ImportWork/mon-lot/source.candidate.glb `
+  --output H:/OpenRPG/.build/asset-conversion/mon-lot-web/converted.candidate.glb `
+  --receipt H:/OpenRPG/.build/asset-conversion/mon-lot-web/CONVERSION.v1.json
 ```
 
 Pour un assembleur, appeler `normalize_glb(pack_glb(document, binary))` avant

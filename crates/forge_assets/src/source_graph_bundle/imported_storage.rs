@@ -29,6 +29,13 @@ impl ImportedStorageFormat {
             Self::Rgba8Unorm | Self::Rgb10a2Unorm => (1, 4),
         }
     }
+
+    /// Whether the stored representation uses fixed-size compression blocks.
+    #[must_use]
+    pub fn is_block_compressed(self) -> bool {
+        self.layout().0 == 4
+    }
+
     fn native_name(self) -> &'static str {
         match self {
             Self::Bc1RgbaUnorm => "RGBA_DXT1_UNorm",
@@ -369,6 +376,33 @@ impl ImportedTextureStorage {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn block_compression_classifies_only_bc_storage_formats() {
+        for format in [
+            ImportedStorageFormat::Bc1RgbaUnorm,
+            ImportedStorageFormat::Bc1RgbaUnormSrgb,
+            ImportedStorageFormat::Bc3RgbaUnorm,
+            ImportedStorageFormat::Bc3RgbaUnormSrgb,
+            ImportedStorageFormat::Bc4RUnorm,
+        ] {
+            assert!(
+                format.is_block_compressed(),
+                "{format:?} should use BC blocks"
+            );
+        }
+        for format in [
+            ImportedStorageFormat::Rgb8Unorm,
+            ImportedStorageFormat::Rgba8Unorm,
+            ImportedStorageFormat::Rgb10a2Unorm,
+        ] {
+            assert!(
+                !format.is_block_compressed(),
+                "{format:?} should use linear texel storage"
+            );
+        }
+    }
+
     pub(crate) fn fixture() -> (Vec<u8>, Vec<u8>, ImportedTextureStorage) {
         let data = vec![7u8; 24];
         let mips: Vec<_> = (0..3)

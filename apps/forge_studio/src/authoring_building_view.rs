@@ -18,25 +18,6 @@ pub(super) fn door_origin(recipe: f32, correction: Option<f32>, locked: bool) ->
     )
 }
 
-/// Temporary terrain start, independent of camera framing and never a saved spawn.
-pub(super) fn entrance_start(
-    building: &AuthoredBuilding,
-) -> forge_project::authoring::playtest::PlaytestStart {
-    let local = Vec3::new(
-        building
-            .door_offset_override_m
-            .unwrap_or(building.dimensions.door_offset_x_m),
-        0.0,
-        -building.dimensions.depth_m * 0.5 - 2.0,
-    );
-    let world = to_world(building, local);
-    forge_project::authoring::playtest::PlaytestStart {
-        x_m: world.x,
-        z_m: world.z,
-        facing_degrees: Some((building.yaw_degrees + 180.0).rem_euclid(360.0)),
-    }
-}
-
 pub(super) fn frame(building: &AuthoredBuilding, doorway: bool) -> (Vec3, Vec3) {
     let d = building.dimensions;
     let (pivot, offset) = if doorway {
@@ -112,15 +93,6 @@ mod tests {
             building.yaw_degrees = yaw;
             let original = building.clone();
             let (sin, cos) = yaw.to_radians().sin_cos();
-            let start = entrance_start(&building);
-            let start_x = cos * (start.x_m - 20.0) - sin * (start.z_m - 20.0);
-            let start_z = sin * (start.x_m - 20.0) + cos * (start.z_m - 20.0);
-            assert!((start_x - 1.5).abs() < 0.0001);
-            assert!((start_z + 5.0).abs() < 0.0001);
-            let heading = start.facing_degrees.unwrap().to_radians();
-            // The opening is two metres along local +Z from the start.
-            assert!((-heading.sin() - sin).abs() < 0.0001);
-            assert!((-heading.cos() - cos).abs() < 0.0001);
             for doorway in [false, true] {
                 let (pivot, eye) = frame(&building, doorway);
                 // Inverse rotation: the eye must be outside the entrance (-Z) wall.

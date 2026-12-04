@@ -3,15 +3,22 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--coop-zone-worker") {
-        let config = args
-            .next()
-            .ok_or("Cooperative configuration path required")?;
-        return forge_runtime::module_game::run_cooperative_zone_worker(config, args);
+        return forge_runtime::module_game::run_cooperative_zone_worker(args);
     }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--verify-local-cooperative"))
     {
         println!("{}", forge_delivery::manifest::COOPERATIVE_RUNTIME_CONTRACT);
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify-cooperative-capacity")
+    {
+        println!(
+            "{}",
+            forge_delivery::manifest::COOPERATIVE_CAPACITY_CONTRACT
+        );
         return Ok(());
     }
     if std::env::args_os()

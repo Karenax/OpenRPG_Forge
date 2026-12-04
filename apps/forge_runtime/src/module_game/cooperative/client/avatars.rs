@@ -45,10 +45,8 @@ impl Motion {
     fn clip(&self) -> usize {
         if self.speed >= 4.0 {
             2
-        } else if self.speed >= 0.2 {
-            1
         } else {
-            0
+            usize::from(self.speed >= 0.2)
         }
     }
 }

@@ -8,6 +8,10 @@ const INPUT_TAG: u8 = 1;
 const STATE_TAG: u8 = 2;
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Both wire variants use fixed-size storage so the latest-state channel stays allocation-free."
+)]
 pub(super) enum MotionDatagram {
     Input(MotionInput),
     State(MotionState),
@@ -21,7 +25,7 @@ impl MotionDatagram {
         }
     }
 
-    pub fn encode(self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Input(input) => input.encode(),
             Self::State(state) => state.encode(),
@@ -126,7 +130,7 @@ impl MotionState {
         &self.players[..self.player_count]
     }
 
-    pub fn encode(self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(Self::HEADER_LEN + self.player_count * Self::PLAYER_LEN);
         bytes.push(STATE_TAG);
         bytes.extend_from_slice(&self.tick.to_le_bytes());

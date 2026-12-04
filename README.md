@@ -76,8 +76,8 @@ Pour commencer, consultez les [issues](https://github.com/Karenax/OpenRPG_Forge/
 ouvrez un sujet concret ou proposez une amélioration ciblée. Le [guide de reprise](docs/HANDOFF.md)
 explique comment travailler avec les sources ; les [règles de contribution](AGENTS.md)
 précisent l’architecture, les validations et les limites à respecter.
-Vérifiez les licences applicables au code et aux contenus avant toute réutilisation
-ou contribution ; les assets tiers et privés conservent leurs propres droits.
+Le code original de Forge est sous [licence MIT](LICENSE.md). Les assets tiers et privés
+conservent leurs licences et leurs conditions de réutilisation.
 
 **Une étoile aide à faire découvrir le projet. Un retour concret aide à le construire.**
 
@@ -85,11 +85,38 @@ ou contribution ; les assets tiers et privés conservent leurs propres droits.
 
 ## Où en est le projet ?
 
-Au **18 novembre 2026**, les Gates 5, 6 et 7 sont clôturées localement.
+Au **4 décembre 2026**, les Gates 5, 6 et 7 sont clôturées localement et
+la Gate 8, consacrée au multijoueur, est ouverte depuis le 18 novembre.
 Pour Gate 7, le candidat Windows 063 couvre l’export du Grand Plateau, la
 reprise via son launcher et la maintenance sur le poste de développement.
 Le propriétaire reporte Linux et le rejeu du 063 sur Windows propre.
 [Rapport de clôture de Gate 7](docs/evidence/gate7/GATE7_CLOSURE_20261118.md).
+
+### Travaux récents sur la branche Rust
+
+- **Studio et assets.** La bibliothèque combine recherche par nom, mots et
+  similarité sémantique. Le Studio indexe le catalogue actif en arrière-plan
+  avec Kiara et conserve la recherche par mots si le service est indisponible.
+  Un client MCP accède à la même recherche après autorisation dans le Studio.
+  Le guide décrit aussi la reprise du poste Windows et la publication du Vault.
+  [Recherche Studio et MCP](apps/forge_studio/README.md#asset-search-from-a-local-mcp-client) · [Guide de reprise](docs/HANDOFF.md#données-et-lancement-du-poste-actuel) · [Politique de stockage](docs/ASSET_STORAGE_POLICY.md)
+- **Jeu natif et co-op.** Le Studio conserve son espace d’édition pendant
+  le lancement d’un jeu natif séparé. Le launcher prend en charge les campagnes
+  coopératives successives, la reprise des sauvegardes et la sélection du
+  dossier d’installation sous Windows. Les essais LAN sont documentés. Les
+  mesures de latence et la recette sur deux accès Internet restent ouvertes.
+  [Lancement depuis le Studio](apps/forge_studio/README.md#current-authoring-launch-and-native-game) · [Launcher](apps/forge_launcher/README.md) · [Suivi Gate 8](docs/evidence/gate8/GATE8_PROGRESS_20261118.md)
+- **Moteur et placements.** L’affichage de jeu natif est porté par le moteur
+  commun. Le diagnostic de marche vérifie les contacts du contrôleur avec les
+  collisions des objets placés, en attribuant chaque contact au bon objet.
+  Les polices embarquées disposent de leurs notices de licence.
+  [Diagnostic de marche](apps/forge_runtime/README.md#placement-collision-walk-qualification) · [Notices tierces](THIRD_PARTY_NOTICES.md)
+- **Livraison et sécurité.** Le corpus du guide et du bestiaire est régénérable
+  pour le launcher et les candidats web. Les illustrations dont la revue est
+  en attente sont écartées de ces candidats. Les changements de durcissement
+  portent notamment sur le diagnostic Aurora, les admissions QUIC et les
+  contrôles locaux des dépendances sur cinq périmètres Cargo.
+  [Recette Codex](apps/forge_launcher/README.md#régénérer-le-codex) · [Contrôles des dépendances](docs/tooling/DEPENDENCY_CHECKS.md)
 
 Les sections suivantes donnent les détails techniques et les preuves datées.
 Le [contexte canonique](PROJECT_CONTEXT.md) et la [roadmap](docs/planning/MIGRATION_ROADMAP.md)
@@ -110,7 +137,7 @@ précisément cartes, personnages et histoire, conserver ces corrections lors de
 régénérations, puis jouer, sauvegarder et distribuer une aventure. Cette vision
 reste distincte des capacités actuellement qualifiées.
 
-## État au 7 novembre 2026
+## État des gates
 
 | Étape | État documenté |
 |---|---|
@@ -122,8 +149,9 @@ reste distincte des capacités actuellement qualifiées.
 | Gate 4 — assets gouvernés, modules et installation | Clôturée localement sous Windows le 16 octobre |
 | Gate 5 — Creator RPG étendu | Clôturée localement le 22 octobre |
 | Gate 6 — IA et MCP gouvernés | Clôturée localement sous Windows le 23 octobre |
-| Gate 7 — Monde étendu et distribution | Ouverte, R7-01 à R7-06 qualifiés localement sous Windows |
-| Gates 8 et 9, perspective bonus | Non ouvertes |
+| Gate 7 — Monde étendu et distribution | Clôturée localement sous Windows le 18 novembre |
+| Gate 8 — Multijoueur | Ouverte depuis le 18 novembre |
+| Gate 9 et perspective bonus | Planifiées |
 
 Le lot Gate 4 est `0.1.0-preview.20261016.019`. Les rapports
 [Gate 3](docs/evidence/gate3/GATE3_CLOSURE_20261015.md) et

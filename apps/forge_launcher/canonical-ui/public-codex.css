@@ -1,0 +1,35 @@
+.web-library-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 22px;
+  padding: 13px 4vw;
+  border-bottom: 1px solid #d6c6a529;
+  background: #101d18de;
+  color: #d0d9ca;
+}
+.web-library-banner > span {
+  font: 10px/1.4 monospace;
+  letter-spacing: 0.12em;
+  color: #e8ca91;
+  white-space: nowrap;
+}
+.web-library-banner p { margin: 0; color: #a8b9a8; font-size: 11px; }
+.web-library-banner > a { color: #d8c59d; font-size: 11px; white-space: nowrap; }
+.main-nav, .site-footer { flex-wrap: wrap; }
+.topbar { padding-block: 20px; }
+.codex-direct { max-width: 1080px; margin-inline: auto; }
+.codex-direct .codex-main { padding-inline: clamp(16px, 5vw, 48px); }
+
+@media (max-width: 850px) {
+  .web-library-banner { flex-wrap: wrap; gap: 8px 20px; }
+  .web-library-banner p { order: 3; flex-basis: 100%; }
+  .web-library-banner > a { margin-left: auto; }
+}
+@media (max-width: 520px) {
+  .web-library-banner { padding: 14px 20px; }
+  .web-library-banner > span { font-size: 8px; }
+  .web-library-banner > a { font-size: 9px; }
+  .web-library-banner p { font-size: 10px; }
+  .main-nav a { font-size: 12px; }
+}

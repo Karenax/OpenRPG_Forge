@@ -45,6 +45,8 @@ def load(vault, work_root):
 
 def assert_not_retained(vault, work_root, candidates):
     path, raw, overlays = load(vault, work_root)
+    if json.loads(raw).get('retirement_protection_incomplete'):
+        raise ValueError('Historical Unity protection manifests are missing; retirement cannot be verified')
     root = Path(work_root).resolve(strict=True)
     retained = ({str(root.joinpath(*r[1].parts)).casefold() for o in overlays for r in o.rows.values()}
                 | {str(root.joinpath(*item[0].parts)).casefold() for o in overlays for item in o.protected_metadata.values()})
@@ -71,7 +73,10 @@ def main():
     parser.add_argument('action', choices=('restore-all',))
     parser.add_argument('--vault', type=Path, required=True)
     parser.add_argument('--work-root', type=Path, required=True)
-    parser.add_argument('--archive-scratch', type=Path, default=Path(r'E:\OpenRPG_Forge\.build\asset-conversion'))
+    parser.add_argument(
+        '--archive-scratch', type=Path,
+        default=Path(__file__).resolve().parents[2] / '.build' / 'asset-conversion',
+    )
     args = parser.parse_args()
     path, raw, overlays = load(args.vault, args.work_root)
     restored = 0
@@ -84,7 +89,8 @@ def main():
     archived_restored = restore_archives(args.vault, args.work_root, args.archive_scratch)['files'] if archive_manifests else 0
     if path.read_bytes() != raw:
         raise ValueError('work overlay registry changed')
-    print(json.dumps({'state': 'restored', 'manifests': len(overlays), 'files': restored, 'archive_files': archived_restored}))
+    state = 'restored' if overlays or archive_manifests else 'no_registered_recipes'
+    print(json.dumps({'state': state, 'manifests': len(overlays), 'files': restored, 'archive_files': archived_restored}))
 
 
 if __name__ == '__main__':

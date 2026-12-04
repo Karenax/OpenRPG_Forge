@@ -94,7 +94,18 @@ impl Ui {
             .into_iter()
             .find(|asset| asset.id == selected)
     }
+    fn set_preview_url(self, url: String) {
+        self.preview_url.update(|current| {
+            if !current.is_empty() {
+                let _ = web_sys::Url::revoke_object_url(current);
+            }
+            *current = url;
+        });
+    }
     fn select(self, asset: &GovernedImportAsset) {
+        if self.selected.get_untracked() != Some(asset.id) {
+            self.set_preview_url(String::new());
+        }
         self.selected.set(Some(asset.id));
         self.parent.set(asset.derived_from);
         self.plan.set(None);
@@ -131,6 +142,7 @@ impl Ui {
         self.proof.set(String::new());
     }
     fn new_asset(self) {
+        self.set_preview_url(String::new());
         self.selected.set(None);
         self.parent.set(None);
         self.plan.set(None);
@@ -149,6 +161,7 @@ impl Ui {
             return;
         };
         self.select(&asset);
+        self.set_preview_url(String::new());
         self.selected.set(None);
         self.parent.set(Some(asset.id));
         self.authored.set(true);
@@ -265,6 +278,13 @@ fn refresh(ui: Ui) {
         }
         match result {
             Ok(ImportResponse::State { state }) => {
+                if ui.state.with_untracked(|current| {
+                    current
+                        .as_ref()
+                        .is_some_and(|current| current.revision != state.revision)
+                }) {
+                    ui.set_preview_url(String::new());
+                }
                 let _ = ui.state.try_set(Some(state));
             }
             Ok(_) => {
@@ -281,7 +301,7 @@ fn refresh(ui: Ui) {
 pub(crate) fn AssetImportLauncher() -> impl IntoView {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     let mounted = RwSignal::new(false);
-    view! {<style>{include_str!("asset_import.css")}</style><button class="asset-library-launch" on:click=move |_|{if let Some(dialog)=dialog.get() &&dialog.show_modal().is_ok(){mounted.set(true);}}>"Importer mes assets"</button>
+    view! {<button class="asset-library-launch" on:click=move |_|{if let Some(dialog)=dialog.get() &&dialog.show_modal().is_ok(){mounted.set(true);}}>"Importer mes assets"</button>
     <dialog node_ref=dialog class="asset-import-dialog" aria-label="Importer des assets" on:keydown=move|event|event.stop_propagation() on:mousedown=move|event|event.stop_propagation()>
     <Show when=move ||mounted.get()><ImportPanel close=Callback::new(move|()|{if let Some(dialog)=dialog.get(){dialog.close();}})/></Show></dialog>}
 }
@@ -403,6 +423,7 @@ fn mutate(ui: Ui, request: ImportRequest) {
         }
         match result {
             Ok(ImportResponse::Applied { receipt }) => {
+                ui.set_preview_url(String::new());
                 let _ = ui.plan.try_set(None);
                 let _ = ui.selected.try_set(receipt.asset_id);
                 if let Some(uploads) = ui.uploads.try_get_value() {
@@ -444,10 +465,24 @@ fn preview(ui: Ui, role: ImportReadRole, close: Callback<()>) {
         if ui.busy.try_set(false).is_some() {
             return;
         }
+        if ui.selected.get_untracked() != Some(asset.id) {
+            return;
+        }
         let result = (|| {
             let ImportResponse::File { file } = result? else {
                 return Err("Réponse de fichier inattendue".to_string());
             };
+            let expected = match role {
+                ImportReadRole::Payload => Some(&asset.payload),
+                ImportReadRole::Thumbnail => asset.thumbnail.as_ref(),
+                ImportReadRole::Source => None,
+            };
+            if file.asset_id != asset.id
+                || file.kind != asset.kind
+                || expected.is_none_or(|pin| pin.sha256 != file.sha256)
+            {
+                return Err("Réponse de fichier inattendue".into());
+            }
             if forge_core::bytes_sha256(&file.upload.bytes) != file.sha256 {
                 return Err("Empreinte du fichier reçu différente".into());
             }
@@ -467,10 +502,6 @@ fn preview(ui: Ui, role: ImportReadRole, close: Callback<()>) {
                 .map_err(|_| "Aperçu illisible")?;
             let url = web_sys::Url::create_object_url_with_blob(&blob)
                 .map_err(|_| "Aperçu indisponible")?;
-            let previous = ui.preview_url.get_untracked();
-            if !previous.is_empty() {
-                let _ = web_sys::Url::revoke_object_url(&previous);
-            }
             ui.preview_kind.set(
                 if file.mime_type.starts_with("audio/") {
                     "audio"
@@ -479,7 +510,7 @@ fn preview(ui: Ui, role: ImportReadRole, close: Callback<()>) {
                 }
                 .into(),
             );
-            ui.preview_url.set(url);
+            ui.set_preview_url(url);
             Ok(())
         })();
         if let Err(error) = result {

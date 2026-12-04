@@ -1,17 +1,17 @@
 param(
     [Parameter(Mandatory)][string]$LogName,
     [Parameter(Mandatory)][string[]]$CargoArguments,
-    [string]$EvidenceDirectory = 'F:\OpenRPG_Forge\Preuves-et-analyses\actives\gate5\20261019'
+    [string]$EvidenceDirectory = (Join-Path $PSScriptRoot '..\..\Preuves-et-analyses\actives\gate5\rejeu-local')
 )
 $ErrorActionPreference = 'Stop'
 if ($LogName -notmatch '^[a-z0-9][a-z0-9-]*$') { throw 'Use a simple unique log name' }
-$storage = 'E:\OpenRPG_Forge'
+$storage = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if ((Get-Item -LiteralPath (Join-Path $storage '.build') -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    throw 'Gate 5 development cache must be physically on E:.'
+    throw 'Gate 5 development cache must be a real directory in the checkout.'
 }
 $env:CARGO_TARGET_DIR = Join-Path $storage '.build\cargo-target'
 $env:CARGO_HOME = Join-Path $storage '.build\cargo-home'
-# Share one E: cache and keep incremental file growth bounded.
+# Share the checkout cache and keep incremental file growth bounded.
 $env:CARGO_INCREMENTAL = '0'
 $env:TEMP = Join-Path $storage '.build\tmp'
 $env:TMP = $env:TEMP

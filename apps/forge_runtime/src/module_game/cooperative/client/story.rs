@@ -3,7 +3,7 @@ use super::{
 };
 use bevy::prelude::*;
 use forge_gameplay::{DialogueDefinition, DialogueNode, GameplayDocument, QuestStatus};
-use std::time::Instant;
+use std::{fmt::Write as _, time::Instant};
 
 const PAGE_CHARS: usize = 340;
 
@@ -345,6 +345,39 @@ impl Client {
     }
 }
 
+fn dialogue_body(
+    text: &str,
+    responses: &[&forge_gameplay::DialogueChoice],
+    choice: usize,
+) -> String {
+    let mut body = text.to_owned();
+    if responses.len() <= 4
+        && responses.iter().all(|item| item.text.chars().count() <= 64)
+        && body.chars().count()
+            + responses
+                .iter()
+                .map(|item| item.text.chars().count() + 4)
+                .sum::<usize>()
+            + 2
+            <= PAGE_CHARS
+    {
+        for (index, item) in responses.iter().enumerate() {
+            let prefix = if index == choice { "\n› " } else { "\n  " };
+            body.push_str(prefix);
+            body.push_str(&item.text);
+        }
+    } else if let Some(item) = responses.get(choice) {
+        let _ = write!(
+            body,
+            "\n\nRéponse {}/{}\n{}",
+            choice + 1,
+            responses.len(),
+            item.text
+        );
+    }
+    body
+}
+
 pub(super) fn render_story(
     mut client: ResMut<Client>,
     mut menu: Query<&mut Visibility, With<StoryPanel>>,
@@ -372,34 +405,11 @@ pub(super) fn render_story(
                 .iter()
                 .filter_map(|id| node.choices.iter().find(|item| item.id == *id))
                 .collect::<Vec<_>>();
-            let mut body = node.text.clone();
-            if (responses.len() <= 4
-                && responses.iter().all(|item| item.text.chars().count() <= 64))
-                && (body.chars().count()
-                    + responses
-                        .iter()
-                        .map(|item| item.text.chars().count() + 4)
-                        .sum::<usize>()
-                    + 2
-                    <= PAGE_CHARS)
-            {
-                for (index, item) in responses.iter().enumerate() {
-                    let prefix = if index == *choice { "\n› " } else { "\n  " };
-                    body.push_str(prefix);
-                    body.push_str(&item.text);
-                }
-            } else if let Some(item) = responses.get(*choice) {
-                body.push_str(&format!(
-                    "\n\nRéponse {}/{}\n{}",
-                    choice + 1,
-                    responses.len(),
-                    item.text
-                ));
-            }
+            let body = dialogue_body(&node.text, &responses, *choice);
             let keys = if offer.choices.is_empty() {
                 "Entrée ou Échap pour fermer"
             } else {
-                "↑ ↓ Réponse · Entrée Choisir · Échap Fermer"
+                "Haut/Bas Réponse · Entrée Choisir · Échap Fermer"
             };
             (npc.name.clone(), body, keys)
         }
@@ -428,7 +438,7 @@ pub(super) fn render_story(
             };
             let title = format!("Journal · {}/{}", quest + 1, client.story.quest_count());
             let controls = if client.story.quest_count() > 1 {
-                "↑ ↓ Quête · Échap Fermer"
+                "Haut/Bas Quête · Échap Fermer"
             } else {
                 "Échap Fermer"
             };

@@ -11,8 +11,6 @@ thread_local! {
     static STATUS: RefCell<Option<WriteSignal<String>>> = const { RefCell::new(None) };
     static UPDATES: RefCell<VecDeque<TerrainDocument>> = const { RefCell::new(VecDeque::new()) };
     static INVALIDATED: RefCell<bool> = const { RefCell::new(false) };
-    static PLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PLAYTEST: std::cell::Cell<Option<forge_project::authoring::playtest::PlaytestIdentity>> = const { std::cell::Cell::new(None) };
     static DOCUMENT: RefCell<Option<TerrainDocument>> = const { RefCell::new(None) };
     static SAMPLED_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
@@ -29,7 +27,6 @@ pub(crate) fn imported_document() -> Option<TerrainDocument> {
 pub(super) fn can_preview_asset() -> bool {
     can_project_sources()
         && SAMPLED_READY.with(std::cell::Cell::get)
-        && !PLAYING.with(std::cell::Cell::get)
         && !super::authoring_native_game::paused()
 }
 
@@ -37,8 +34,7 @@ pub(crate) fn sampled_ready(ready: bool) {
     SAMPLED_READY.with(|value| value.set(ready));
 }
 
-/// Source reconstruction must remain available while playtest waits for its caches.
-/// Editing tools still use `can_preview_asset` and remain disabled during playtest.
+/// Source reconstruction continues while collisions and editing tools are unavailable.
 pub(super) fn can_project_sources() -> bool {
     has_projection() && !INVALIDATED.with(|slot| *slot.borrow())
 }
@@ -65,7 +61,7 @@ pub(crate) fn report(message: String) {
     }
     STATUS.with(|slot| {
         if let Some(status) = *slot.borrow() {
-            status.set(message);
+            let _ = status.try_set(message);
         }
     });
 }
@@ -82,6 +78,13 @@ pub fn AuthoringWorkspace() -> impl IntoView {
         signal("Créer, ouvrir ou relire une session pour afficher son terrain.".to_owned());
     provide_context(status);
     STATUS.with(|slot| slot.replace(Some(set_status)));
+    on_cleanup(move || {
+        STATUS.with(|slot| {
+            if *slot.borrow() == Some(set_status) {
+                slot.replace(None);
+            }
+        });
+    });
     view! {
         <main class="authoring-shell" data-game-paused=move || super::authoring_native_game::paused().to_string()
             data-dual-screen=move || atelier.open.get().to_string()
@@ -91,10 +94,10 @@ pub fn AuthoringWorkspace() -> impl IntoView {
             on:mouseleave=move |_| super::authoring_assets::catalog_drop::cancel()
             on:dragover=move |event| event.prevent_default()
             on:drop=move |event| event.prevent_default()>
-            <style>{include_str!("authoring_gold.css")}</style>
+            <a class="studio-skip-link" href="#studio-authoring-view">"Aller à la carte"</a>
             <header class="topbar">
                 <h1>"OpenRPG Forge"</h1><span class="authoring-brand-caption">"Atelier de création"</span>
-                <div inert=super::authoring_native_game::paused style="display:contents">
+                <div inert=super::authoring_native_game::paused class="forge-asset-actions">
                     <super::asset_library_ui::LibraryLauncher/>
                     <crate::asset_import_ui::AssetImportLauncher/>
                 </div>
@@ -110,7 +113,7 @@ pub fn AuthoringWorkspace() -> impl IntoView {
                     inert=super::authoring_native_game::paused>
                     <super::authoring_controls::AuthoringControls/>
                 </aside>
-                <section class="authoring-view" aria-label="Terrain édité">
+                <section class="authoring-view" id="studio-authoring-view" tabindex="-1" aria-label="Terrain édité">
                     <super::authoring_camera::CameraControls/>
                     <details class="gold-view-settings"><summary>"Affichage et diagnostics"</summary>
                     <super::authoring_render_metrics::ViewportMetrics/>
@@ -148,10 +151,7 @@ pub fn AuthoringWorkspace() -> impl IntoView {
                     on:blur=move |_| suspend_tools()
                     on:wheel=move |event| super::authoring_camera::wheel(&event)
                     on:contextmenu=move |event| event.prevent_default()
-                    on:click=move |event| {
-                        super::authoring_brush_pointer::observe(&event, true);
-                        super::authoring_input::capture();
-                    }
+                    on:click=move |event| super::authoring_brush_pointer::observe(&event, true)
                     on:keydown=move |event| canvas_key(&event)></canvas>
                     </div>
                 </section>
@@ -173,19 +173,8 @@ fn canvas_key(event: &web_sys::KeyboardEvent) {
         event.stop_propagation();
         return;
     }
-    super::input_capture::observe_key(&event.code());
     if event.key() == "Escape" {
         cancel_tools();
-    }
-    if let Some(document) = web_sys::window().and_then(|window| window.document())
-        && document.pointer_lock_element().is_some()
-    {
-        if event.key() == "Escape" {
-            document.exit_pointer_lock();
-        }
-        if event.code() == "Space" {
-            event.prevent_default();
-        }
     }
 }
 
@@ -193,21 +182,13 @@ fn canvas_key(event: &web_sys::KeyboardEvent) {
     clippy::too_many_lines,
     reason = "Map observation keeps invalidation, source readiness and loading errors ordered"
 )]
-pub(super) fn observe(
-    document: Option<&TerrainDocument>,
-    playtest: Option<forge_project::authoring::playtest::PlaytestIdentity>,
-) {
+pub(super) fn observe(document: Option<&TerrainDocument>) {
+    use crate::authoring_assets::imported_buildings::{ProjectionResources, ensure_for_projection};
+
     if !requested() {
         return;
     }
     DOCUMENT.with(|slot| slot.replace(document.cloned()));
-    super::authoring_input::set_playing(playtest.is_some());
-    PLAYING.with(|playing| playing.set(playtest.is_some()));
-    PLAYTEST.with(|slot| slot.set(playtest));
-    if playtest.is_some() {
-        super::authoring_assets::cancel_preview();
-        super::authoring_brush_pointer::cancel();
-    }
     let Some(document) = document else {
         super::authoring_loading::finish();
         super::authoring_assets::cancel_preview();
@@ -261,11 +242,7 @@ pub(super) fn observe(
     }
     if document.sampled_source.is_some() {
         super::authoring_loading::begin("Préparation du terrain, des modèles et des textures…");
-        let resources = match crate::authoring_assets::imported_buildings::ensure_for_projection(
-            document,
-            playtest.is_some(),
-        ) {
-            Ok(crate::authoring_assets::imported_buildings::ProjectionResources::Loading) => return,
+        let resources = match ensure_for_projection(document) {
             Ok(resources) => resources,
             Err(error) => {
                 super::authoring_loading::finish();
@@ -274,13 +251,11 @@ pub(super) fn observe(
             }
         };
         let result = match resources {
-            crate::authoring_assets::imported_buildings::ProjectionResources::Canonical => {
-                crate::authoring_sampled_viewport::launch(document)
+            ProjectionResources::Canonical => crate::authoring_sampled_viewport::launch(document),
+            ProjectionResources::Library => {
+                crate::authoring_imported_terrain::launch(document.clone())
             }
-            crate::authoring_assets::imported_buildings::ProjectionResources::Library => {
-                crate::authoring_imported_terrain::launch(document.clone(), playtest)
-            }
-            crate::authoring_assets::imported_buildings::ProjectionResources::Loading => return,
+            ProjectionResources::Loading => return,
         };
         if let Err(error) = result {
             super::authoring_loading::finish();
@@ -295,19 +270,9 @@ pub(super) fn observe(
         report(format!("Terrain non projetable : {error}"));
         return;
     }
-    let plugin = match viewport_plugin(
-        document.clone(),
-        playtest.map(|identity| identity.terrain_hash),
-    ) {
-        Ok(plugin) => plugin,
-        Err(error) => {
-            report(error);
-            return;
-        }
-    };
     SOURCE.with(|slot| slot.replace(Some(hash)));
     report("Préparation de l’affichage de la carte…".into());
-    launch_viewport(plugin, document.clone(), playtest);
+    launch_viewport(document.clone());
 }
 
 pub(crate) fn retry_imported() {
@@ -319,7 +284,7 @@ pub(crate) fn retry_imported() {
         .as_ref()
         .is_some_and(|d| d.sampled_source.is_some())
     {
-        observe(document.as_ref(), PLAYTEST.with(std::cell::Cell::get));
+        observe(document.as_ref());
     }
 }
 
@@ -334,7 +299,6 @@ pub(crate) fn latest_imported_update() -> Option<TerrainDocument> {
 
 pub(crate) fn imported_failure(error: &str) {
     super::authoring_loading::finish();
-    super::authoring_gameplay::invalidate_run();
     INVALIDATED.with(|slot| slot.replace(true));
     UPDATES.with(|slot| slot.borrow_mut().clear());
     super::authoring_brush_pointer::suspend();
@@ -343,11 +307,9 @@ pub(crate) fn imported_failure(error: &str) {
     ));
 }
 
-fn launch_viewport(
-    plugin: forge_engine::VisualValleyPlugin,
-    terrain: TerrainDocument,
-    playtest: Option<forge_project::authoring::playtest::PlaytestIdentity>,
-) {
+fn launch_viewport(terrain: TerrainDocument) {
+    let plugin = forge_engine::VisualValleyPlugin::new(terrain.clone())
+        .with_automation(forge_engine::RuntimeAutomation::default());
     wasm_bindgen_futures::spawn_local(async move {
         let mut app = App::new();
         super::authoring_assets::preview::register(&mut app);
@@ -379,19 +341,11 @@ fn launch_viewport(
                 .chain()
                 .after(bevy::transform::TransformSystems::Propagate),
         )
-        .insert_resource(forge_engine::PlayerInputFocus(false))
-        .add_systems(
-            PreUpdate,
-            super::authoring_input::update_focus.before(bevy::input::InputSystems),
-        )
         .add_systems(Update, project_edits)
-        .add_systems(Last, super::authoring_input::publish)
         .add_systems(Update, super::authoring_preview::draw)
         .add_systems(Update, super::authoring_camera::navigate);
         super::authoring_assets::preview::register_rendering(&mut app);
-        if playtest.is_none() {
-            super::authoring_render::install(&mut app);
-        }
+        super::authoring_render::install(&mut app);
         if let Err(error) = super::authoring_vegetation::install(&mut app, terrain) {
             INVALIDATED.with(|slot| slot.replace(true));
             report(format!("Initialisation végétation refusée : {error}"));
@@ -403,10 +357,6 @@ fn launch_viewport(
         ) {
             INVALIDATED.with(|slot| slot.replace(true));
             report(format!("Initialisation environnement refusée : {error}"));
-            return;
-        }
-        if let Err(error) = super::authoring_playtest::install(&mut app, playtest) {
-            imported_failure(&error);
             return;
         }
         super::authoring_lighting::install(&mut app);
@@ -427,53 +377,6 @@ fn cancel_tools() {
 fn suspend_tools() {
     super::authoring_camera::cancel();
     super::authoring_brush_pointer::suspend();
-}
-
-fn viewport_plugin(
-    document: TerrainDocument,
-    playtest_hash: Option<ContentHash>,
-) -> Result<forge_engine::VisualValleyPlugin, String> {
-    if let Some(expected) = playtest_hash
-        && document.content_hash().map_err(|error| error.to_string())? != expected
-    {
-        return Err("Snapshot de playtest incohérent : retour à l’édition requis.".into());
-    }
-    let launch_terrain = document.clone();
-    let plugin = forge_engine::VisualValleyPlugin::new(document)
-        .with_automation(forge_engine::RuntimeAutomation::default());
-    if playtest_hash.is_some() {
-        // Reuse the original asset-free controller, not the demonstration map.
-        // Its spawn samples the current terrain; simulation owns no file session.
-        let profile = forge_world::VisualValleyPlayerControllerRecipe
-            .build()
-            .map_err(|error| error.to_string())?;
-        let start = super::authoring_playtest::start()
-            .map(|start| {
-                start.validate(&launch_terrain)?;
-                let height = forge_world::TerrainGenerationPlan::from_document(&launch_terrain)
-                    .and_then(|plan| plan.height_at(start.x_m, start.z_m))
-                    .map_err(|e| e.to_string())?;
-                let half_height =
-                    profile.controller.capsule_radius_m + profile.controller.capsule_half_segment_m;
-                Ok::<_, String>(Vec3::new(start.x_m, height + half_height + 0.02, start.z_m))
-            })
-            .transpose()?;
-        let mut plugin = plugin.with_player_controller(profile);
-        if let Some(position) = start
-            && let Some(degrees) = super::authoring_playtest::start().and_then(|s| s.facing_degrees)
-        {
-            let heading = degrees.rem_euclid(360.0).to_radians();
-            plugin = plugin.with_player_camera_target(
-                position + Vec3::new(-heading.sin(), 0.0, -heading.cos()),
-            );
-        }
-        Ok(match start {
-            Some(start) => plugin.with_player_spawn_position(start),
-            None => plugin,
-        })
-    } else {
-        Ok(plugin)
-    }
 }
 
 fn project_edits(

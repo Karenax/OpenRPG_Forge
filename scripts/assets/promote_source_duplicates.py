@@ -43,7 +43,10 @@ import asset_import as model_import
 import source_support_import as support_import
 
 PUBLISH = Path(__file__).resolve().with_name("publish_assets.py")
-DEFAULT_VAULT = Path(os.environ.get("OPENRPG_ASSET_VAULT", "F:/OpenRPG_AssetVault"))
+DEFAULT_VAULT = Path(os.environ.get(
+    "OPENRPG_ASSET_VAULT",
+    str(Path(__file__).resolve().parents[2] / "OpenRPG_AssetVault"),
+))
 JOURNAL_SCHEMA = "openrpg.source-promotion-journal.v1"
 
 

@@ -453,6 +453,14 @@ pub(super) fn executable_path(path: &Path) -> crate::Result<Cow<'_, Path>> {
     ))
 }
 
+pub(super) fn webview_executable_path(path: &Path) -> crate::Result<Cow<'_, Path>> {
+    let prepared = executable_path(path)?;
+    if fits_dos_path(&prepared) {
+        return Ok(prepared);
+    }
+    Err("Le chemin du lanceur est trop long pour ouvrir sa fenêtre. Choisissez un dossier d’installation plus court.".into())
+}
+
 fn fits_dos_path(path: &Path) -> bool {
     path.as_os_str().encode_wide().take(MAX_DOS_PATH).count() < MAX_DOS_PATH
 }

@@ -1036,6 +1036,7 @@ fn authored_zone_passage_survives_workspace_save_and_pinned_module_export() {
         passages,
     };
     let before = workspace.session().head().content_hash().unwrap();
+    let revision_without_passages = workspace.module_content_hash(module_id).unwrap();
     for (key, invalid) in [
         (
             "passage/missing",
@@ -1144,6 +1145,11 @@ fn authored_zone_passage_survives_workspace_save_and_pinned_module_export() {
         assert_eq!(session.document().area_id, area);
     }
     assert_eq!(exported.module_hash, Some(snapshot.content_hash().unwrap()));
+    assert_eq!(
+        exported.module_hash,
+        Some(workspace.module_content_hash(module_id).unwrap())
+    );
+    assert_ne!(exported.module_hash, Some(revision_without_passages));
     println!(
         "passage package_sha256={} transport_sha256={} source={} destination={} playable_seats_per_area=4",
         exported.package_sha256,
