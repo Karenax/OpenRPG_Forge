@@ -1,9 +1,10 @@
 use super::campaign::{Campaign, CampaignState, SeatProgress};
+use super::party_wire::{PartyCatalog, PartyOutcome, PartyReply, PartyRequest, PartyView};
 use super::status::StatusPublisher;
-use super::zone::{DurableView, PERIOD, Seat, Zone};
+use super::zone::{DurableView, PERIOD, PartyResult, Seat, Zone, ZoneState};
 use super::{
-    CampaignQuest, Identity, Input, Intent, JournalPage, JournalStamp, Link, Player, Request,
-    Response, Snapshot, identity,
+    CLOSE_NOTICE_DEADLINE, CampaignQuest, Identity, Input, Intent, JournalPage, JournalStamp, Link,
+    PartyClose, Player, ProgressionView, QuestStates, Request, Response, Snapshot, identity,
     motion::{MotionDatagram, MotionState},
     quic, read_config, valid_key,
 };
@@ -25,6 +26,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsStr,
     fs::File,
+    hash::{Hash, Hasher},
     io,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
@@ -39,6 +41,12 @@ const POSITION_CHECKPOINT_INTERVAL: u64 = 120;
 const POSITION_CHECKPOINT_DISTANCE_M: f32 = 0.05;
 const STEP_TRACE_ENV: &str = "FORGE_COOP_TRACE_STEPS";
 const STEP_TRACE_FILE: &str = "cooperative-steps.jsonl";
+const BIND_FAILED: &str = "FORGE_COOP_SERVER_BIND_FAILED";
+const JOIN_CODE_REFUSED_REASON: &str =
+    "Code d’invitation refusé. Demandez à l’hôte un code à jour pour cette partie.";
+const JOIN_COMPATIBILITY_REFUSED_REASON: &str = "Version ou module incompatibles avec la partie. Utilisez la même version du jeu et du module que l’hôte.";
+const JOIN_SEAT_TAKEN_REASON: &str =
+    "Cette place est déjà occupée. Réessayez plus tard ou demandez à l’hôte de la libérer.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,13 +108,45 @@ struct Peer {
     invitation_admission: u64,
     seen: Instant,
     combat_revision: Option<u64>,
-    quest_revision: Option<u64>,
+    published_quests: Option<QuestStates>,
+    published_progression: Option<ProgressionView>,
+    door_revision: Option<u64>,
     reliable_input_sequence: u64,
     published_revisions: Option<(u64, u64)>,
     follows_passages: bool,
     campaign_journal: bool,
     journal_revision: Option<u64>,
     redirected: bool,
+    party: PartyPeer,
+}
+
+#[derive(Default)]
+struct PartyPeer {
+    /// Latest validated request; kept while a checkpoint or an action defers it.
+    request: Option<PartyRequest>,
+    /// Last request sequence accepted from this connection.
+    sequence: u64,
+    /// Page used for the next confirmed view.
+    page: u32,
+    /// The request was handed to the zone and awaits its result.
+    handed: bool,
+    /// Mutation result waiting for its checkpoint and the next snapshot.
+    pending: Option<PartyPending>,
+    /// Last content sent, with a neutral revision for comparison.
+    sent: Option<PartyView>,
+    sent_revision: Option<u64>,
+    /// The peer opened the overlay at least once on this connection.
+    watch: bool,
+    /// Push the next view even without a page request (offer participant).
+    notify: bool,
+}
+
+struct PartyPending {
+    sequence: u64,
+    outcome: PartyOutcome,
+    page: u32,
+    notify: Option<usize>,
+    confirmed: bool,
 }
 
 struct ZoneCheckpoint {
@@ -123,30 +163,35 @@ struct StagedCheckpoint {
 struct HostedZone {
     identity: Identity,
     zone: Zone,
+    party: PartyCatalog,
     published: DurableView,
     combat_revision: u64,
-    quest_revision: u64,
+    door_revision: u64,
     durable_revision: u64,
     checkpoint_positions: Vec<forge_core::Vec3>,
     checkpoint_tick: u64,
     occupied: bool,
     stepped: bool,
+    effects_pending: bool,
 }
 
 impl HostedZone {
     fn new(identity: Identity, zone: Zone, occupied: bool) -> Self {
         let state = zone.state();
+        let party = PartyCatalog::new(state.session.document());
         Self {
             identity,
+            party,
             published: state.durable_view(),
             combat_revision: 0,
-            quest_revision: 0,
+            door_revision: 0,
             durable_revision: 0,
             checkpoint_positions: state.positions().collect(),
             checkpoint_tick: state.tick(),
             zone,
             occupied,
             stepped: false,
+            effects_pending: false,
         }
     }
 
@@ -175,8 +220,9 @@ impl HostedZone {
                 self.combat_revision += 1;
             }
             let quests_changed = effects.quests != self.published.quests;
-            if quests_changed {
-                self.quest_revision += 1;
+            if effects.doors != self.published.doors {
+                self.zone.confirm_doors();
+                self.door_revision += 1;
             }
             self.published = effects;
             self.durable_revision += 1;
@@ -188,17 +234,13 @@ impl HostedZone {
 
 #[derive(Default)]
 struct CampaignJournal {
-    revision: u64,
     // Exclusive upper bound of each area's entries in the confirmed journal.
     sections: Vec<(u32, AreaId)>,
 }
 
 impl CampaignJournal {
-    fn stamp(&self) -> JournalStamp {
-        JournalStamp {
-            revision: self.revision,
-            total: self.sections.last().map_or(0, |&(end, _)| end),
-        }
+    fn total(&self) -> u32 {
+        self.sections.last().map_or(0, |&(end, _)| end)
     }
 }
 
@@ -206,6 +248,12 @@ struct Worlds {
     residence: Vec<AreaId>,
     areas: BTreeMap<AreaId, HostedZone>,
     journal: CampaignJournal,
+    /// Content fingerprint and monotone revision per seat, refreshed only when
+    /// the confirmed quest projection changes.
+    journal_fingerprints: Vec<u64>,
+    journal_revisions: Vec<u64>,
+    #[cfg(feature = "qualification")]
+    scripted: BTreeSet<usize>,
 }
 
 impl Worlds {
@@ -219,18 +267,74 @@ impl Worlds {
                 self.journal.sections.push((end, area));
             }
         }
-        self.journal.revision = self.journal.revision.saturating_add(1);
+        self.refresh_journal_revisions();
     }
 
-    fn journal_page(&self, index: u32) -> JournalPage {
-        JournalPage {
-            stamp: self.journal.stamp(),
-            index,
-            entry: self.journal_entry(index),
+    fn refresh_journal_revisions(&mut self) {
+        self.journal_fingerprints.resize(self.residence.len(), 0);
+        self.journal_revisions.resize(self.residence.len(), 0);
+        for seat in 0..self.residence.len() {
+            let fingerprint = self.journal_fingerprint(seat);
+            if self.journal_fingerprints[seat] != fingerprint {
+                self.journal_fingerprints[seat] = fingerprint;
+                self.journal_revisions[seat] = self.journal_revisions[seat].saturating_add(1);
+            }
         }
     }
 
-    fn journal_entry(&self, index: u32) -> Option<CampaignQuest> {
+    fn journal_fingerprint(&self, seat: usize) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (&area, host) in &self.areas {
+            area.hash(&mut hasher);
+            host.zone.name().hash(&mut hasher);
+            let quests = &host.zone.state().session.document().quests;
+            quests.len().hash(&mut hasher);
+            for (index, quest) in quests.iter().enumerate() {
+                quest.id.hash(&mut hasher);
+                quest.name.hash(&mut hasher);
+                host.published
+                    .quests
+                    .get(seat)
+                    .and_then(|states| states.code_at(index))
+                    .unwrap_or(u8::MAX)
+                    .hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    /// A seat's own projection. The revision only moves when its group or
+    /// personal statuses change, so one seat's change never pushes its status
+    /// to another seat.
+    fn journal_revision(&self, seat: usize) -> u64 {
+        self.journal_revisions
+            .get(seat)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn journal_stamp(&self, seat: usize) -> JournalStamp {
+        JournalStamp {
+            revision: self.journal_revision(seat),
+            total: self.journal.total(),
+        }
+    }
+
+    fn journal_stamps(&self) -> Vec<JournalStamp> {
+        (0..self.residence.len())
+            .map(|seat| self.journal_stamp(seat))
+            .collect()
+    }
+
+    fn journal_page(&self, seat: usize, index: u32) -> JournalPage {
+        JournalPage {
+            stamp: self.journal_stamp(seat),
+            index,
+            entry: self.journal_entry(seat, index),
+        }
+    }
+
+    fn journal_entry(&self, seat: usize, index: u32) -> Option<CampaignQuest> {
         let sections = &self.journal.sections;
         let section = sections.partition_point(|&(end, _)| end <= index);
         let &(_, area) = sections.get(section)?;
@@ -245,7 +349,7 @@ impl Worlds {
             area_name: host.zone.name().into(),
             quest: quest.id,
             name: quest.name.clone(),
-            status: host.published.quests.status_at(offset)?,
+            status: host.published.quests.get(seat)?.status_at(offset)?,
         })
     }
 
@@ -292,6 +396,12 @@ struct Server {
     passages: PassageHost,
     last_save: Option<Instant>,
     tick: u64,
+    #[cfg(feature = "qualification")]
+    script: Option<qualification::Script>,
+    #[cfg(feature = "qualification")]
+    trace_path: Option<PathBuf>,
+    #[cfg(feature = "qualification")]
+    authority_trace: Vec<qualification::AuthorityTick>,
 }
 
 impl Server {
@@ -369,6 +479,10 @@ impl Server {
             residence,
             areas,
             journal: CampaignJournal::default(),
+            journal_fingerprints: Vec::new(),
+            journal_revisions: Vec::new(),
+            #[cfg(feature = "qualification")]
+            scripted: BTreeSet::new(),
         };
         worlds.refresh_journal();
         Ok(Self {
@@ -383,34 +497,69 @@ impl Server {
             passages: PassageHost::new(loaded, identity.manifest),
             last_save: None,
             tick,
+            #[cfg(feature = "qualification")]
+            script: None,
+            #[cfg(feature = "qualification")]
+            trace_path: None,
+            #[cfg(feature = "qualification")]
+            authority_trace: Vec::new(),
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The authority tick keeps confirmation, party hand-off, stepping and publication in one auditable order."
+    )]
     fn advance(&mut self) -> Result<(), String> {
+        #[cfg(feature = "qualification")]
+        if self.script.is_some() && self.staged.is_some() {
+            // A tick script cannot depend on the storage worker's timing.
+            self.campaign.wait()?;
+            self.confirm_checkpoint()?;
+        } else if self.staged.is_some() && self.campaign.poll()? {
+            self.confirm_checkpoint()?;
+        }
+        #[cfg(not(feature = "qualification"))]
         if self.staged.is_some() && self.campaign.poll()? {
             self.confirm_checkpoint()?;
         }
 
         receive(self);
+        #[cfg(feature = "qualification")]
+        let scripted_tick = self.apply_script()?;
         let allow_actions = self.staged.is_none();
+        if allow_actions && self.worlds.areas.values().all(|host| !host.effects_pending) {
+            self.hand_off_party();
+        }
         let mut changed = Vec::new();
         let mut checkpoint = false;
         for (&area, host) in &mut self.worlds.areas {
-            let step = host
-                .occupied
-                .then(|| host.zone.step(allow_actions))
+            let step = (host.occupied || host.zone.state().awaits_physics_revalidation())
+                .then(|| host.zone.step(allow_actions && host.occupied))
                 .transpose()?
                 .flatten();
             host.stepped = step.is_some();
             if let Some(effects_changed) = step {
-                if effects_changed {
-                    changed.push(area);
-                }
-                checkpoint |= allow_actions && (effects_changed || host.position_checkpoint_due());
+                host.effects_pending |= effects_changed;
             }
+            if host.effects_pending {
+                changed.push(area);
+            }
+            checkpoint |= allow_actions
+                && (host.effects_pending || (host.stepped && host.position_checkpoint_due()));
         }
-        let mut crossing = allow_actions.then(|| self.prepare_crossing()).flatten();
-        if checkpoint || crossing.is_some() {
+        // An encounter activation moves the canonical actors; hold the campaign
+        // write until the next authoritative tick observes that projection.
+        let revalidating = self
+            .worlds
+            .areas
+            .values()
+            .any(|host| host.zone.state().awaits_physics_revalidation());
+        checkpoint |= self.collect_party_results();
+        let mut crossing = (allow_actions && !revalidating)
+            .then(|| self.prepare_crossing())
+            .flatten();
+        if !revalidating && (checkpoint || crossing.is_some()) {
             let mut state = self.worlds.checkpoint();
             if let Some(crossing) = &mut crossing {
                 crossing.stage(&mut state, &self.worlds)?;
@@ -425,6 +574,7 @@ impl Server {
                     .map(|(&area, host)| {
                         let state = host.zone.state();
                         host.checkpoint_tick = state.tick();
+                        host.effects_pending = false;
                         ZoneCheckpoint {
                             area,
                             positions: state.positions().collect(),
@@ -435,8 +585,20 @@ impl Server {
             });
         }
         self.tick = self.tick.saturating_add(1);
+        #[cfg(feature = "qualification")]
+        if let Some(tick) = scripted_tick {
+            let trace = qualification::AuthorityTick::capture(
+                tick,
+                allow_actions,
+                self.staged.is_some(),
+                &self.worlds,
+            )?;
+            self.authority_trace.push(trace);
+        }
         let residence = &self.worlds.residence;
-        let journal = self.worlds.journal.stamp();
+        let journal = self.worlds.journal_stamps();
+        let party_ready =
+            self.staged.is_none() && self.worlds.areas.values().all(|host| !host.effects_pending);
         let mut inventory = [0u64; MAX_COOPERATIVE_PLAYERS];
         for host in self.worlds.areas.values() {
             for (total, count) in inventory.iter_mut().zip(&host.published.inventory) {
@@ -452,7 +614,8 @@ impl Server {
                     &mut self.presence_revision,
                     area,
                     &inventory,
-                    journal,
+                    &journal,
+                    party_ready,
                 );
             }
         }
@@ -463,12 +626,9 @@ impl Server {
         let staged = self.staged.take().expect("pending campaign write");
         let mut refresh_journal = staged.crossing.is_some();
         for saved in staged.zones {
-            refresh_journal |= self
-                .worlds
-                .areas
-                .get_mut(&saved.area)
-                .expect("staged area")
-                .confirm(saved);
+            let host = self.worlds.areas.get_mut(&saved.area).expect("staged area");
+            refresh_journal |= host.confirm(saved);
+            host.zone.commit_returns();
         }
         if let Some(crossing) = staged.crossing {
             self.confirm_crossing(crossing)?;
@@ -476,7 +636,220 @@ impl Server {
         if refresh_journal {
             self.worlds.refresh_journal();
         }
+        self.confirm_party_pending();
         self.last_save = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Hand one decoded request to its authenticated seat. Page-only requests
+    /// are recorded at once; mutations wait for a free action slot and execute
+    /// on the same tick, so their effects enter the campaign checkpoint.
+    fn hand_off_party(&mut self) {
+        for peer in &mut self.peers {
+            let Some(seat) = peer.seat else { continue };
+            if peer.party.handed || peer.party.pending.is_some() {
+                continue;
+            }
+            let Some(request) = peer.party.request.clone() else {
+                continue;
+            };
+            if request.sequence <= peer.party.sequence {
+                peer.party.request = None;
+                continue;
+            }
+            let Some(area) = self.worlds.residence.get(seat).copied() else {
+                continue;
+            };
+            let present = self.worlds.areas.get(&area).is_some_and(|host| {
+                host.zone.state().seats.get(seat).is_some_and(|resident| {
+                    resident.body.is_some() && resident.online && !resident.frozen
+                })
+            });
+            if !present {
+                continue;
+            }
+            if request.intent.is_none() {
+                peer.party.sequence = request.sequence;
+                peer.party.page = request.page;
+                peer.party.watch = true;
+                peer.party.request = None;
+                continue;
+            }
+            let Some(host) = self.worlds.areas.get_mut(&area) else {
+                continue;
+            };
+            if host.zone.state().seats[seat].pending_action.is_some() {
+                continue;
+            }
+            let Some(intent) = request.intent else {
+                continue;
+            };
+            let mut state = host.zone.state_mut();
+            let resident = &mut state.seats[seat];
+            resident.pending_action = Some((request.sequence, super::Intent::Party(intent)));
+            resident.input.sequence = resident.input.sequence.max(request.sequence);
+            peer.reliable_input_sequence = peer.reliable_input_sequence.max(request.sequence);
+            peer.party.sequence = request.sequence;
+            peer.party.page = request.page;
+            peer.party.handed = true;
+        }
+    }
+
+    /// Consume one executed party mutation per seat. Only an accepted mutation
+    /// must reach a campaign checkpoint; a refusal has no durable effect.
+    fn collect_party_results(&mut self) -> bool {
+        let mut results = Vec::new();
+        for host in self.worlds.areas.values_mut() {
+            for (index, seat) in host.zone.state_mut().seats.iter_mut().enumerate() {
+                if let Some(result) = seat.party.take() {
+                    results.push((index, result));
+                } else if seat.frozen
+                    && let Some((sequence, Intent::Party(_))) = seat.pending_action.take()
+                {
+                    // A defeat-return or passage froze the seat before its queued
+                    // party action ran. Answer explicitly instead of leaving the
+                    // peer's request in flight forever.
+                    results.push((
+                        index,
+                        PartyResult {
+                            sequence,
+                            accepted: false,
+                            notify: None,
+                        },
+                    ));
+                }
+            }
+        }
+        let mut accepted = false;
+        for (seat, result) in results {
+            accepted |= result.accepted;
+            let Some(peer) = self.peers.iter_mut().find(|peer| peer.seat == Some(seat)) else {
+                continue;
+            };
+            let page = peer
+                .party
+                .request
+                .as_ref()
+                .filter(|request| request.sequence == result.sequence)
+                .map_or(peer.party.page, |request| request.page);
+            peer.party.handed = false;
+            peer.party.request = None;
+            peer.party.pending = Some(PartyPending {
+                sequence: result.sequence,
+                outcome: if result.accepted {
+                    PartyOutcome::Accepted
+                } else {
+                    PartyOutcome::Refused
+                },
+                page,
+                notify: result.notify,
+                confirmed: !result.accepted,
+            });
+        }
+        accepted
+    }
+
+    /// A checkpoint that carries an accepted party mutation releases its reply.
+    /// The other participant is notified even when its overlay stays closed.
+    fn confirm_party_pending(&mut self) {
+        let mut notifications = Vec::new();
+        for peer in &mut self.peers {
+            if let Some(pending) = &mut peer.party.pending {
+                pending.confirmed = true;
+                if let Some(seat) = pending.notify.take() {
+                    notifications.push(seat);
+                }
+            }
+        }
+        for seat in notifications {
+            if let Some(peer) = self.peers.iter_mut().find(|peer| peer.seat == Some(seat)) {
+                peer.party.notify = true;
+            }
+        }
+    }
+
+    #[cfg(feature = "qualification")]
+    fn install_script(&mut self, script: Option<qualification::Script>) {
+        if script.is_some() {
+            for host in self.worlds.areas.values_mut() {
+                host.zone.prime_qualification_clock();
+            }
+        }
+        self.worlds.scripted = script
+            .as_ref()
+            .map_or_else(BTreeSet::<usize>::new, |script| {
+                script.steps.iter().map(|step| step.seat).collect()
+            });
+        self.script = script;
+    }
+
+    #[cfg(feature = "qualification")]
+    fn apply_script(&mut self) -> Result<Option<u64>, String> {
+        let Some(script) = self.script.as_mut() else {
+            return Ok(None);
+        };
+        let mut applied = None;
+        while let Some(step) = script.steps.get(script.cursor).cloned() {
+            let Some(&area) = self.worlds.residence.get(step.seat) else {
+                return Err(format!(
+                    "La place {} du script de qualification n’existe pas.",
+                    step.seat + 1
+                ));
+            };
+            let next = self.worlds.areas[&area]
+                .zone
+                .state()
+                .tick()
+                .checked_add(1)
+                .ok_or("Le tick de la zone autoritaire est saturé.")?;
+            if next < script.first_tick {
+                break;
+            }
+            if step.tick < next {
+                return Err(format!(
+                    "Le script de qualification a manqué le tick {} alors que l’autorité avance vers {}.",
+                    step.tick, next
+                ));
+            }
+            if step.tick > next {
+                break;
+            }
+            if self.staged.is_some()
+                && (step.pickup.is_some()
+                    || step.attack.is_some()
+                    || step.talk.is_some()
+                    || step.dialogue_choice.is_some())
+            {
+                return Err(format!(
+                    "Le pas {} du script de qualification demande une action pendant une sauvegarde de campagne.",
+                    step.tick
+                ));
+            }
+            let Some(host) = self.worlds.areas.get_mut(&area) else {
+                return Err("La zone de la place scriptée n’est pas hébergée.".into());
+            };
+            // The script owns this seat; receive_peer ignores its network input.
+            qualification::apply_step(&mut host.zone, &step, Instant::now())?;
+            script.cursor += 1;
+            applied = Some(next);
+        }
+        Ok(applied)
+    }
+
+    #[cfg(feature = "qualification")]
+    fn finish_qualification(&self) -> Result<(), String> {
+        if let Some(script) = &self.script
+            && script.cursor != script.steps.len()
+        {
+            return Err(format!(
+                "Le script de qualification n’a exécuté que {} pas sur {}.",
+                script.cursor,
+                script.steps.len()
+            ));
+        }
+        if let Some(path) = &self.trace_path {
+            qualification::write_trace(path, &self.authority_trace)?;
+        }
         Ok(())
     }
 }
@@ -499,6 +872,48 @@ fn reachable_areas(module: &LoadedModuleZone, entry: AreaId) -> BTreeSet<AreaId>
         }
     }
     reachable
+}
+
+/// The launcher maps these stable child statuses to its own recovery text.
+/// Only a real bind cause detected from `ErrorKind` is reported; OS error text
+/// is never parsed or forwarded.
+fn bind_failure(kind: io::ErrorKind) -> String {
+    if let Some(status) = bind_status(kind) {
+        println!("{BIND_FAILED} {status}");
+    }
+    bind_message(kind).into()
+}
+
+const fn bind_status(kind: io::ErrorKind) -> Option<&'static str> {
+    match kind {
+        io::ErrorKind::AddrInUse => Some("address-in-use"),
+        io::ErrorKind::AddrNotAvailable => Some("address-unavailable"),
+        io::ErrorKind::NetworkDown | io::ErrorKind::NetworkUnreachable => {
+            Some("network-unavailable")
+        }
+        io::ErrorKind::PermissionDenied => Some("permission-denied"),
+        _ => None,
+    }
+}
+
+const fn bind_message(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::AddrInUse => {
+            "Ce port est déjà utilisé sur ce PC. Choisissez un autre port, puis réessayez."
+        }
+        io::ErrorKind::AddrNotAvailable => {
+            "Cette adresse réseau n’est pas disponible sur ce PC. Vérifiez l’adresse indiquée, puis réessayez."
+        }
+        io::ErrorKind::NetworkDown | io::ErrorKind::NetworkUnreachable => {
+            "Le réseau n’est pas disponible sur ce PC. Vérifiez la connexion, puis réessayez."
+        }
+        io::ErrorKind::PermissionDenied => {
+            "Le système refuse l’ouverture de ce port. Choisissez un autre port, puis réessayez."
+        }
+        _ => {
+            "La partie n’a pas pu ouvrir son adresse réseau. Vérifiez l’adresse et le port choisis, puis réessayez."
+        }
+    }
 }
 
 #[expect(
@@ -527,6 +942,9 @@ pub(in crate::module_game) fn run(
     let authority_token = std::env::var_os(AUTHORITY_TOKEN_ENV);
     let until_stop = std::env::var_os(HOST_UNTIL_STOP_ENV).as_deref() == Some(OsStr::new("1"));
     let time_limit = config.time_limit(authority_token.is_some(), until_stop)?;
+    #[cfg(feature = "qualification")]
+    let (script, authority_trace_path) =
+        qualification::from_environment(loaded, config.keys.len())?;
     if let Some(stop) = &config.stop {
         let parent = path.parent().ok_or("Dossier de configuration absent")?;
         if stop != &parent.join(STOP_FILE) {
@@ -546,11 +964,29 @@ pub(in crate::module_game) fn run(
     )?;
     let trace = trace_path.map(File::create_new).transpose()?;
     let (listener, address, certificate) = if config.quic {
-        let (listener, certificate) = quic::Listener::bind(config.address)?;
+        let (listener, certificate) = match quic::Listener::bind(config.address) {
+            Ok(bound) => bound,
+            Err(error) => {
+                warn!(%error, "Coop QUIC listener unavailable");
+                let kind = error
+                    .downcast_ref::<quic::BindFailure>()
+                    .map(|failure| failure.0.kind());
+                if let Some(kind) = kind {
+                    return Err(bind_failure(kind).into());
+                }
+                return Err(error);
+            }
+        };
         let address = listener.local_addr();
         (Listener::Quic(listener), address, Some(certificate))
     } else {
-        let listener = TcpListener::bind(config.address)?;
+        let listener = match TcpListener::bind(config.address) {
+            Ok(listener) => listener,
+            Err(error) => {
+                warn!(%error, "Coop TCP listener unavailable");
+                return Err(bind_failure(error.kind()).into());
+            }
+        };
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         (Listener::Tcp(listener), address, None)
@@ -577,6 +1013,11 @@ pub(in crate::module_game) fn run(
         lease.as_ref().and_then(AuthorityLease::session_invitations),
     )?;
     server.live_invitations = live_invitations;
+    #[cfg(feature = "qualification")]
+    {
+        server.install_script(script);
+        server.trace_path = authority_trace_path;
+    }
     let tick = server.tick;
     let started = Instant::now();
     let has_authority = status_endpoint.is_some();
@@ -597,15 +1038,22 @@ pub(in crate::module_game) fn run(
     let mut next = started;
     while time_limit.is_none_or(|limit| started.elapsed() < limit) {
         let step_started = status.as_ref().map(|_| Instant::now());
-        server
-            .advance()
-            .map_err(|error| format!("La campagne s’est arrêtée avant confirmation. {error}"))?;
+        if let Err(error) = server.advance() {
+            announce_party_close(&mut server.peers, PartyClose::Unconfirmed);
+            return Err(format!("La campagne s’est arrêtée avant confirmation. {error}").into());
+        }
         let tick = server.tick;
         if let Some(signal) = &config.stop
             && tick % 15 == 0
-            && signal.try_exists()?
         {
-            break;
+            match signal.try_exists() {
+                Ok(true) => break,
+                Ok(false) => (),
+                Err(error) => {
+                    announce_party_close(&mut server.peers, PartyClose::Unconfirmed);
+                    return Err(error.into());
+                }
+            }
         }
         next += PERIOD;
         if let (Some(status), Some(step_started)) = (&mut status, step_started) {
@@ -631,15 +1079,35 @@ pub(in crate::module_game) fn run(
             next = now;
         }
     }
-    if server.staged.is_some() {
-        server.campaign.wait()?;
-        server.confirm_checkpoint()?;
+    let prepared = (|| -> Result<(), String> {
+        #[cfg(feature = "qualification")]
+        server.finish_qualification()?;
+        if server.staged.is_some() {
+            server.campaign.wait()?;
+            server.confirm_checkpoint()?;
+        }
+        for host in server.worlds.areas.values_mut() {
+            if host.zone.state().awaits_physics_revalidation() {
+                host.zone.step(false)?;
+            }
+        }
+        server.campaign.stage(server.worlds.checkpoint())
+    })();
+    if let Err(error) = prepared {
+        announce_party_close(&mut server.peers, PartyClose::Unconfirmed);
+        return Err(error.into());
     }
-    server.campaign.stage(server.worlds.checkpoint())?;
-    server.campaign.finish()?;
-    if let Some(lease) = lease {
-        lease.saved()?;
+    if let Err(error) = server.campaign.finish() {
+        announce_party_close(&mut server.peers, PartyClose::Unconfirmed);
+        return Err(error.into());
     }
+    if let Some(lease) = lease
+        && let Err(error) = lease.saved()
+    {
+        announce_party_close(&mut server.peers, PartyClose::Unconfirmed);
+        return Err(error.into());
+    }
+    announce_party_close(&mut server.peers, PartyClose::Saved);
     if let Some(status) = status {
         status
             .finish()
@@ -767,29 +1235,51 @@ fn receive(server: &mut Server) {
                 invitation_admission: 0,
                 seen: Instant::now(),
                 combat_revision: None,
-                quest_revision: None,
+                published_quests: None,
+                published_progression: None,
+                door_revision: None,
                 reliable_input_sequence: 0,
                 published_revisions: None,
                 follows_passages: false,
                 campaign_journal: false,
                 journal_revision: None,
                 redirected: false,
+                party: PartyPeer::default(),
             }),
             Ok(None) => (),
             Err(error) => warn!(%error, "Coop accept"),
         }
     }
+    #[cfg(feature = "qualification")]
+    let mut claimed = server
+        .peers
+        .iter()
+        .filter_map(|peer| peer.seat)
+        .collect::<BTreeSet<_>>();
     server.peers.retain_mut(|peer| {
-        if receive_peer(
+        #[cfg(feature = "qualification")]
+        let accepted = receive_peer(
             peer,
             &server.keys,
             server.live_invitations.as_ref(),
             &mut server.worlds,
             &mut server.presence_revision,
-        ) {
+            &mut claimed,
+        );
+        #[cfg(not(feature = "qualification"))]
+        let accepted = receive_peer(
+            peer,
+            &server.keys,
+            server.live_invitations.as_ref(),
+            &mut server.worlds,
+            &mut server.presence_revision,
+        );
+        if accepted {
             return true;
         }
         if let Some(seat) = peer.seat {
+            #[cfg(feature = "qualification")]
+            claimed.remove(&seat);
             let mut state = server.worlds.area_mut(seat).zone.state_mut();
             disconnect(&mut state.seats[seat], &mut server.presence_revision);
         }
@@ -807,6 +1297,7 @@ fn receive_peer(
     live_invitations: Option<&LiveInvitations>,
     worlds: &mut Worlds,
     presence_revision: &mut u64,
+    #[cfg(feature = "qualification")] claimed: &mut BTreeSet<usize>,
 ) -> bool {
     if let (Some(invitations), Some(seat)) = (live_invitations, peer.seat)
         && !invitations.is_current_admission(seat, peer.invitation_admission)
@@ -836,20 +1327,29 @@ fn receive_peer(
                 follow_passages,
                 campaign_journal,
             } if peer.seat.is_none() => {
-                let admission = if player_count.unwrap_or(2) == keys.len() {
-                    match live_invitations {
-                        Some(invitations) => invitations.admission(seat, &key, now),
-                        None => keys
-                            .get(seat)
-                            .filter(|expected| **expected == key)
-                            .map(|_| 0),
-                    }
+                // An out-of-roster seat cannot authenticate anything and must not
+                // index the party or a live invitation table of another size.
+                if seat >= keys.len() || seat >= worlds.residence.len() {
+                    return refuse(peer, JOIN_CODE_REFUSED_REASON);
+                }
+                let admission = if let Some(invitations) = live_invitations {
+                    invitations.admission(seat, &key, now)
                 } else {
-                    None
+                    keys.get(seat)
+                        .filter(|expected| **expected == key)
+                        .map(|_| 0)
                 };
-                let route = admission.map(|_| &worlds.areas[&worlds.residence[seat]]);
-                if let Some(host) = route
-                    && follow_passages
+                // The invitation is the only secret. Until it matches a current,
+                // unexpired seat, every cause gets the same neutral answer so an
+                // unauthenticated client cannot probe seats, versions or presence.
+                let Some(admission) = admission else {
+                    return refuse(peer, JOIN_CODE_REFUSED_REASON);
+                };
+                if player_count.unwrap_or(2) != keys.len() {
+                    return refuse(peer, JOIN_COMPATIBILITY_REFUSED_REASON);
+                }
+                let host = &worlds.areas[&worlds.residence[seat]];
+                if follow_passages
                     && offered != host.identity.on_wire(keys.len())
                     && worlds
                         .areas
@@ -861,30 +1361,48 @@ fn receive_peer(
                     }
                     return redirect(peer, 0, host.identity.on_wire(keys.len()));
                 }
-                if !route.is_some_and(|host| {
-                    offered == host.identity.on_wire(keys.len())
-                        && !host.zone.state().seats[seat].online
-                }) {
-                    let _ = peer.link.queue(&Response::Refused {
-                        reason: "Partie, version ou place indisponible".into(),
-                    });
-                    return false;
+                if offered != host.identity.on_wire(keys.len()) {
+                    return refuse(peer, JOIN_COMPATIBILITY_REFUSED_REASON);
+                }
+                #[cfg(feature = "qualification")]
+                let seat_available = !host.zone.state().seats[seat].online
+                    || (worlds.scripted.contains(&seat) && !claimed.contains(&seat));
+                #[cfg(not(feature = "qualification"))]
+                let seat_available = !host.zone.state().seats[seat].online;
+                if !seat_available {
+                    return refuse(peer, JOIN_SEAT_TAKEN_REASON);
                 }
                 if !peer.link.complete_admission() {
                     return false;
                 }
-                let mut state = worlds.area_mut(seat).zone.state_mut();
-                let resident = &mut state.seats[seat];
-                resident.input = Input {
-                    sequence: resident.input.sequence,
-                    heading: resident.input.heading,
-                    ..default()
+                let host = worlds.area_mut(seat);
+                let interrupted_door = {
+                    let mut state = host.zone.state_mut();
+                    let Ok(interrupted) = state.interrupt_reconnecting_door(seat) else {
+                        return refuse(
+                            peer,
+                            "Impossible de reprendre le geste de porte ; réessayez après vérification de la partie.",
+                        );
+                    };
+                    let resident = &mut state.seats[seat];
+                    resident.input = Input {
+                        sequence: resident.input.sequence,
+                        heading: resident.input.heading,
+                        ..default()
+                    };
+                    resident.online = true;
+                    resident.seen = now;
+                    peer.reliable_input_sequence = resident.input.sequence;
+                    peer.party.sequence = resident.input.sequence;
+                    interrupted
                 };
-                resident.online = true;
-                resident.seen = now;
-                peer.reliable_input_sequence = resident.input.sequence;
+                if interrupted_door {
+                    host.effects_pending = true;
+                }
                 peer.seat = Some(seat);
-                peer.invitation_admission = admission.expect("authenticated seat");
+                #[cfg(feature = "qualification")]
+                claimed.insert(seat);
+                peer.invitation_admission = admission;
                 peer.follows_passages = follow_passages;
                 peer.campaign_journal = follow_passages && campaign_journal;
                 *presence_revision += 1;
@@ -892,6 +1410,11 @@ fn receive_peer(
             }
             Request::Input(input) if peer.seat.is_some() => {
                 let index = peer.seat.expect("admitted peer");
+                #[cfg(feature = "qualification")]
+                if worlds.scripted.contains(&index) {
+                    peer.seen = now;
+                    continue;
+                }
                 let mut state = worlds.area_mut(index).zone.state_mut();
                 let seat = &mut state.seats[index];
                 if !seat.frozen
@@ -906,8 +1429,43 @@ fn receive_peer(
                     continue;
                 }
             }
+            Request::CancelDoor {
+                sequence,
+                door,
+                open,
+            } if peer.seat.is_some() => {
+                let index = peer.seat.expect("admitted peer");
+                let mut state = worlds.area_mut(index).zone.state_mut();
+                let seat = &mut state.seats[index];
+                if sequence > peer.reliable_input_sequence && !seat.frozen {
+                    peer.reliable_input_sequence = sequence;
+                    seat.input.sequence = seat.input.sequence.max(sequence);
+                    if seat.pending_action.is_none() {
+                        seat.pending_action =
+                            Some((sequence, super::Intent::CancelDoor { door, open }));
+                    } else {
+                        seat.action = Some(super::ActionResult {
+                            sequence,
+                            accepted: false,
+                            attack_target: None,
+                            dialogue_speaker: None,
+                        });
+                        seat.last_door = Some(super::DoorResult {
+                            object: door,
+                            open,
+                            cancelled: true,
+                        });
+                        state.actions_changed = true;
+                    }
+                }
+            }
             Request::Cross { sequence, door } if peer.follows_passages && peer.seat.is_some() => {
                 let index = peer.seat.expect("admitted peer");
+                #[cfg(feature = "qualification")]
+                if worlds.scripted.contains(&index) {
+                    peer.seen = now;
+                    continue;
+                }
                 let mut state = worlds.area_mut(index).zone.state_mut();
                 let seat = &mut state.seats[index];
                 if sequence > peer.reliable_input_sequence && !seat.frozen {
@@ -926,14 +1484,25 @@ fn receive_peer(
             Request::Journal { index } if peer.campaign_journal && peer.seat.is_some() => {
                 requested_page = Some(index);
             }
+            Request::Party(request) if peer.seat.is_some() => {
+                if let Err(reason) = request.validate() {
+                    return refuse(peer, &reason);
+                }
+                // Stale duplicates never execute twice; the original reply is
+                // already on the reliable stream.
+                if request.sequence > peer.party.sequence {
+                    peer.party.request = Some(request);
+                }
+            }
             _ => return false,
         }
         peer.seen = now;
     }
     if let Some(index) = requested_page
+        && let Some(seat) = peer.seat
         && peer
             .link
-            .queue(&Response::Journal(worlds.journal_page(index)))
+            .queue(&Response::Journal(worlds.journal_page(seat, index)))
             .is_err()
     {
         return false;
@@ -941,6 +1510,11 @@ fn receive_peer(
     if let Some(MotionDatagram::Input(input)) = peer.link.receive_motion()
         && let Some(seat) = peer.seat
     {
+        #[cfg(feature = "qualification")]
+        if worlds.scripted.contains(&seat) {
+            peer.seen = now;
+            return true;
+        }
         let input = Input {
             sequence: input.sequence,
             axis: input.axis,
@@ -955,6 +1529,28 @@ fn receive_peer(
         }
     }
     true
+}
+
+fn refuse(peer: &mut Peer, reason: &str) -> bool {
+    let _ = peer.link.queue(&Response::Refused {
+        reason: reason.into(),
+    });
+    false
+}
+
+fn announce_party_close(peers: &mut [Peer], outcome: PartyClose) {
+    for peer in peers.iter_mut().filter(|peer| peer.seat.is_some()) {
+        let _ = peer.link.queue(&Response::Refused {
+            reason: outcome.reason().into(),
+        });
+        if let Link::Quic(link) = &mut peer.link {
+            link.begin_finish_notice();
+        }
+    }
+    let deadline = Instant::now() + CLOSE_NOTICE_DEADLINE;
+    for peer in peers.iter_mut().filter(|peer| peer.seat.is_some()) {
+        let _ = peer.link.finish_notice(deadline);
+    }
 }
 
 fn redirect(peer: &mut Peer, sequence: u64, destination: Identity) -> bool {
@@ -1015,6 +1611,14 @@ fn disconnect(seat: &mut Seat, presence_revision: &mut u64) {
     *presence_revision += 1;
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The publication pass keeps the authority revision, resident peers and confirmed party gate together."
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One peer publication keeps snapshot, doors, dialogue and confirmed party state in wire order."
+)]
 fn send_snapshot(
     host: &mut HostedZone,
     residence: &[AreaId],
@@ -1022,7 +1626,8 @@ fn send_snapshot(
     revision: &mut u64,
     area: AreaId,
     inventory: &[u64; MAX_COOPERATIVE_PLAYERS],
-    journal: JournalStamp,
+    journal: &[JournalStamp],
+    party_ready: bool,
 ) {
     let mut zone = host.zone.state_mut();
     let tick = zone.tick();
@@ -1033,14 +1638,23 @@ fn send_snapshot(
             continue;
         }
         let actor = &zone.session.state().actors[&seat.actor];
+        let position = seat
+            .return_pending
+            .as_ref()
+            .map_or(actor.position, |pending| pending.position);
         *slot = Player {
             online: seat.online,
-            position: [actor.position.x, actor.position.y, actor.position.z],
+            position: [position.x, position.y, position.z],
             heading: seat.input.heading,
             applied: seat.input.sequence,
             motion_started_us: seat.input.motion_started_us,
             inventory: inventory[index],
             action: host.published.action[index],
+            door: host.published.door_action[index],
+            pending_door: seat.pending_door.map(|pending| super::DoorIntent {
+                object: pending.door,
+                open: pending.open,
+            }),
         };
     }
     let players = &slots[..zone.seats.len()];
@@ -1053,21 +1667,48 @@ fn send_snapshot(
         .expect("admitted party size"),
     );
     let revisions = (presence_revision, host.durable_revision);
+    let door_revision = host.door_revision;
     peers.retain_mut(|peer| {
         let Some(seat) = peer.seat else { return true };
         if residence[seat] != area {
             return true;
         }
+        let stamp = journal[seat];
         let split = peer.link.supports_motion_datagrams();
         let journal_changed =
-            peer.campaign_journal && peer.journal_revision != Some(journal.revision);
-        let send_snapshot =
-            !split || peer.published_revisions != Some(revisions) || journal_changed;
+            peer.campaign_journal && peer.journal_revision != Some(stamp.revision);
+        let projected_quests = host.published.quests.get(seat);
+        let quests = match projected_quests {
+            Some(states) if peer.published_quests.as_ref() != Some(states) => Some(states.clone()),
+            _ => None,
+        };
+        let projected_progression = host
+            .published
+            .progression
+            .get(seat)
+            .map(|&(experience, rank)| ProgressionView { experience, rank });
+        let progression = (peer.published_progression != projected_progression)
+            .then_some(projected_progression)
+            .flatten();
+        let doors =
+            (peer.door_revision != Some(door_revision)).then(|| host.published.doors.clone());
+        let party_due = party_ready
+            && (peer
+                .party
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.confirmed)
+                || peer.party.notify
+                || (peer.party.watch && peer.party.sent_revision != Some(host.durable_revision)));
+        let send_snapshot = !split
+            || peer.published_revisions != Some(revisions)
+            || quests.is_some()
+            || journal_changed
+            || progression.is_some()
+            || party_due;
         let result = if send_snapshot {
             let combat = (peer.combat_revision != Some(host.combat_revision))
                 .then(|| host.published.combat.clone());
-            let quests = (peer.quest_revision != Some(host.quest_revision))
-                .then(|| host.published.quests.clone());
             peer.link.queue(&Response::Snapshot(Snapshot {
                 tick,
                 presence_revision: split.then_some(presence_revision),
@@ -1075,10 +1716,18 @@ fn send_snapshot(
                 taken: host.published.taken.clone(),
                 combat,
                 quests,
-                journal: journal_changed.then_some(journal),
+                progression,
+                journal: journal_changed.then_some(stamp),
             }))
         } else {
             Ok(())
+        };
+        let result = match (result, doors) {
+            (Ok(()), Some(states)) => peer.link.queue(&Response::Doors {
+                revision: door_revision,
+                states,
+            }),
+            (result, _) => result,
         };
         if result.is_err()
             || (split && peer.link.queue_motion(&motion).is_err())
@@ -1095,13 +1744,542 @@ fn send_snapshot(
             return false;
         }
         peer.combat_revision = Some(host.combat_revision);
-        peer.quest_revision = Some(host.quest_revision);
+        peer.published_quests = projected_quests.cloned();
+        peer.published_progression = projected_progression;
+        peer.door_revision = Some(door_revision);
         peer.published_revisions = Some(revisions);
         if journal_changed {
-            peer.journal_revision = Some(journal.revision);
+            peer.journal_revision = Some(stamp.revision);
+        }
+        if party_due {
+            let page = peer
+                .party
+                .pending
+                .as_ref()
+                .map_or(peer.party.page, |p| p.page);
+            match party_reply(&host.party, &zone, seat, host.durable_revision, page) {
+                Ok(view) => {
+                    let mut key = view.clone();
+                    key.revision = 0;
+                    let changed = peer.party.sent.as_ref() != Some(&key);
+                    let outcome = peer
+                        .party
+                        .pending
+                        .as_ref()
+                        .filter(|pending| pending.confirmed)
+                        .map(|pending| (pending.sequence, pending.outcome));
+                    if outcome.is_some() || peer.party.notify || changed {
+                        let reply = PartyReply {
+                            sequence: outcome.map_or(0, |(sequence, _)| sequence),
+                            outcome: outcome.map(|(_, outcome)| outcome),
+                            view,
+                        };
+                        if peer.link.queue(&Response::Party(reply)).is_err() {
+                            disconnect(&mut zone.seats[seat], revision);
+                            return false;
+                        }
+                        peer.party.sent = Some(key);
+                        peer.party.pending = None;
+                        peer.party.notify = false;
+                    }
+                    peer.party.sent_revision = Some(host.durable_revision);
+                }
+                Err(error) => {
+                    warn!(%error, seat, "Cooperative party view refused");
+                    disconnect(&mut zone.seats[seat], revision);
+                    return false;
+                }
+            }
         }
         true
     });
+}
+
+/// Build one seat's confirmed overlay from the durable authority state. The
+/// roster is the set of connected seats with a physical body in this area.
+fn party_reply(
+    catalog: &PartyCatalog,
+    zone: &ZoneState,
+    seat: usize,
+    revision: u64,
+    page: u32,
+) -> Result<PartyView, String> {
+    let online = zone
+        .seats
+        .iter()
+        .enumerate()
+        .filter_map(|(index, resident)| {
+            if !(resident.body.is_some() && resident.online) {
+                return None;
+            }
+            let slot = u8::try_from(index + 1).ok()?;
+            Some((slot, resident.actor))
+        })
+        .collect::<Vec<_>>();
+    let viewer = zone.seats.get(seat).ok_or("party seat is absent")?.actor;
+    PartyView::confirmed(catalog, &zone.session, &online, viewer, revision, page)
+}
+
+/// Opt-in tick script and authority trace for the SIM-31 qualification runs.
+/// The module is absent from delivered builds and inactive without both
+/// `FORGE_COOP_QUALIFY_INPUT_SCRIPT` and `FORGE_COOP_QUALIFY_AUTHORITY_TRACE`.
+#[cfg(feature = "qualification")]
+mod qualification {
+    use super::super::zone::{SeatContacts, Zone};
+    use super::super::{ActionResult, CombatView, DialogueChoice, Input, Intent, QuestStates};
+    use super::Worlds;
+    use forge_core::{AreaId, ContentHash, EntityId, ModuleId};
+    use forge_delivery::module_runtime::LoadedModuleZone;
+    use forge_gameplay::GameplayEvent;
+    use serde::{Deserialize, Serialize};
+    use std::{
+        collections::BTreeMap,
+        fs::{self, File},
+        io::{BufWriter, Write},
+        path::{Path, PathBuf},
+        time::Instant,
+    };
+
+    const SCRIPT_SCHEMA: &str = "forge.cooperative-script.v1";
+    const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_SCRIPT_STEPS: usize = 20_000;
+
+    #[derive(Clone, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Script {
+        pub(super) schema: String,
+        pub(super) module: ModuleId,
+        pub(super) area: AreaId,
+        pub(super) first_tick: u64,
+        pub(super) steps: Vec<ScriptStep>,
+        #[serde(skip)]
+        pub(super) cursor: usize,
+    }
+
+    #[derive(Clone, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct ScriptStep {
+        pub(super) tick: u64,
+        pub(super) seat: usize,
+        pub(super) sequence: u64,
+        pub(super) axis: [f32; 2],
+        pub(super) heading: f32,
+        #[serde(default)]
+        pub(super) sprint: bool,
+        #[serde(default)]
+        pub(super) jump: bool,
+        #[serde(default)]
+        pub(super) pickup: Option<EntityId>,
+        #[serde(default)]
+        pub(super) attack: Option<EntityId>,
+        #[serde(default)]
+        pub(super) talk: Option<EntityId>,
+        #[serde(default)]
+        pub(super) dialogue_choice: Option<DialogueChoice>,
+    }
+
+    impl Script {
+        fn read(path: &Path, loaded: &LoadedModuleZone, seats: usize) -> Result<Self, String> {
+            if !path.is_absolute() {
+                return Err("Le script de qualification exige un chemin absolu.".into());
+            }
+            let metadata = fs::metadata(path)
+                .map_err(|error| format!("Le script de qualification est illisible. {error}"))?;
+            if !metadata.is_file() || metadata.len() > MAX_SCRIPT_BYTES {
+                return Err(
+                    "Le script de qualification doit être un fichier de 4 Mio au plus.".into(),
+                );
+            }
+            let bytes = fs::read(path)
+                .map_err(|error| format!("Le script de qualification est illisible. {error}"))?;
+            let script: Self = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Le script de qualification est invalide. {error}"))?;
+            script.validate(loaded, seats)?;
+            Ok(script)
+        }
+
+        fn validate(&self, loaded: &LoadedModuleZone, seats: usize) -> Result<(), String> {
+            if self.schema != SCRIPT_SCHEMA {
+                return Err(format!(
+                    "Le script de qualification doit déclarer le schéma {SCRIPT_SCHEMA}."
+                ));
+            }
+            if self.module != loaded.manifest.module_id {
+                return Err(
+                    "Le script de qualification ne correspond pas au module chargé.".into(),
+                );
+            }
+            if self.area != loaded.zone.head().base.terrain.area_id {
+                return Err(
+                    "Le script de qualification ne correspond pas à la zone ouverte.".into(),
+                );
+            }
+            if self.steps.is_empty() || self.steps.len() > MAX_SCRIPT_STEPS {
+                return Err("Le script de qualification doit contenir de 1 à 20 000 pas.".into());
+            }
+            if self.first_tick == 0 {
+                return Err("Le script de qualification doit commencer au tick 1 ou après.".into());
+            }
+            let mut sequences = BTreeMap::new();
+            for (index, step) in self.steps.iter().enumerate() {
+                let offset = u64::try_from(index)
+                    .map_err(|_| "Le script de qualification est trop long.".to_string())?;
+                let expected = self
+                    .first_tick
+                    .checked_add(offset)
+                    .ok_or("Le script de qualification dépasse le tick maximal.")?;
+                if step.tick != expected {
+                    return Err(format!(
+                        "Les ticks du script de qualification doivent être contigus à partir de {}.",
+                        self.first_tick
+                    ));
+                }
+                if step.seat >= seats {
+                    return Err(format!(
+                        "La place {} du script de qualification n’existe pas.",
+                        step.seat + 1
+                    ));
+                }
+                if step.sequence == 0 {
+                    return Err(format!(
+                        "La séquence du pas {} doit être strictement positive.",
+                        step.tick
+                    ));
+                }
+                if !step.axis[0].is_finite()
+                    || !step.axis[1].is_finite()
+                    || !step.heading.is_finite()
+                    || step.axis[0] * step.axis[0] + step.axis[1] * step.axis[1] > 1.01
+                {
+                    return Err(format!(
+                        "Le pas {} du script de qualification contient un axe ou un cap invalide.",
+                        step.tick
+                    ));
+                }
+                let intentions = usize::from(step.pickup.is_some())
+                    + usize::from(step.attack.is_some())
+                    + usize::from(step.talk.is_some())
+                    + usize::from(step.dialogue_choice.is_some());
+                if intentions > 1 {
+                    return Err(format!(
+                        "Le pas {} du script de qualification contient plusieurs intentions.",
+                        step.tick
+                    ));
+                }
+                match sequences.get(&step.seat) {
+                    Some(&previous) if step.sequence <= previous => {
+                        return Err(format!(
+                            "Les séquences de la place {} doivent strictement croître.",
+                            step.seat + 1
+                        ));
+                    }
+                    _ => {
+                        sequences.insert(step.seat, step.sequence);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl ScriptStep {
+        fn intent(&self) -> Option<Intent> {
+            match (self.pickup, self.attack, self.talk, self.dialogue_choice) {
+                (Some(object), None, None, None) => Some(Intent::Pickup(object)),
+                (None, Some(target), None, None) => Some(Intent::Attack(target)),
+                (None, None, Some(speaker), None) => Some(Intent::Talk(speaker)),
+                (None, None, None, Some(choice)) => Some(Intent::ChooseDialogue(choice)),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn apply_step(
+        zone: &mut Zone,
+        step: &ScriptStep,
+        now: Instant,
+    ) -> Result<(), String> {
+        let mut state = zone.state_mut();
+        let Some(seat) = state.seats.get_mut(step.seat) else {
+            return Err(format!(
+                "La place {} du script de qualification n’existe pas.",
+                step.seat + 1
+            ));
+        };
+        if seat.body.is_none() {
+            return Err(format!(
+                "La place {} du script de qualification n’est pas résidente dans la zone autoritaire.",
+                step.seat + 1
+            ));
+        }
+        if step.sequence <= seat.input.sequence {
+            return Err(format!(
+                "La séquence {} du script de qualification doit dépasser l’entrée appliquée {} de la place {}.",
+                step.sequence,
+                seat.input.sequence,
+                step.seat + 1
+            ));
+        }
+        if seat.pending_action.is_some() {
+            return Err(format!(
+                "Une action de la place {} n’a pas été consommée avant le pas {}.",
+                step.seat + 1,
+                step.tick
+            ));
+        }
+        seat.online = true;
+        seat.seen = now;
+        seat.input = Input {
+            sequence: step.sequence,
+            axis: step.axis,
+            heading: step.heading,
+            sprint: step.sprint,
+            jump: step.jump,
+            pickup: None,
+            attack: None,
+            talk: None,
+            dialogue_choice: None,
+            door: None,
+            motion_started_us: 0,
+        };
+        seat.pending_action = step.intent().map(|intent| (step.sequence, intent));
+        Ok(())
+    }
+
+    pub(super) fn from_environment(
+        loaded: &LoadedModuleZone,
+        seats: usize,
+    ) -> Result<(Option<Script>, Option<PathBuf>), String> {
+        let script_path = std::env::var_os("FORGE_COOP_QUALIFY_INPUT_SCRIPT").map(PathBuf::from);
+        let trace_path = std::env::var_os("FORGE_COOP_QUALIFY_AUTHORITY_TRACE").map(PathBuf::from);
+        match (&script_path, &trace_path) {
+            (None, None) => return Ok((None, None)),
+            (None, Some(_)) => {
+                return Err(
+                    "La trace autoritaire de qualification exige un script d’entrées.".into(),
+                );
+            }
+            (Some(_), None) => {
+                return Err("Le script de qualification exige une trace autoritaire.".into());
+            }
+            (Some(_), Some(path)) => {
+                if !path.is_absolute() {
+                    return Err(
+                        "La trace autoritaire de qualification exige un chemin absolu.".into(),
+                    );
+                }
+                if path.exists() {
+                    return Err("La trace autoritaire de qualification existe déjà.".into());
+                }
+            }
+        }
+        let script = script_path
+            .as_deref()
+            .map(|path| Script::read(path, loaded, seats))
+            .transpose()?;
+        Ok((script, trace_path))
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    pub(super) struct ActionTrace {
+        pub(super) sequence: u64,
+        pub(super) accepted: bool,
+        pub(super) attack_target: Option<EntityId>,
+        pub(super) dialogue_speaker: Option<EntityId>,
+    }
+
+    impl From<ActionResult> for ActionTrace {
+        fn from(action: ActionResult) -> Self {
+            Self {
+                sequence: action.sequence,
+                accepted: action.accepted,
+                attack_target: action.attack_target,
+                dialogue_speaker: action.dialogue_speaker,
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub(super) struct AreaTrace {
+        pub(super) area: AreaId,
+        pub(super) tick: u64,
+        pub(super) source_hash: ContentHash,
+        pub(super) positions: Vec<[u32; 3]>,
+        pub(super) contacts: Vec<SeatContacts>,
+        pub(super) online: Vec<bool>,
+        pub(super) applied: Vec<u64>,
+        pub(super) inventory: Vec<u64>,
+        pub(super) action: Vec<Option<ActionTrace>>,
+        pub(super) taken: Vec<EntityId>,
+        pub(super) combat: CombatView,
+        pub(super) quests: QuestStates,
+        pub(super) events: Vec<GameplayEvent>,
+        pub(super) action_events: Vec<GameplayEvent>,
+    }
+
+    impl AreaTrace {
+        #[must_use]
+        pub(super) fn capture(area: AreaId, zone: &Zone) -> Self {
+            let state = zone.state();
+            let durable = state.durable_view();
+            Self {
+                area,
+                tick: state.tick(),
+                source_hash: state.session.source_hash(),
+                positions: state
+                    .positions()
+                    .map(|position| {
+                        [
+                            position.x.to_bits(),
+                            position.y.to_bits(),
+                            position.z.to_bits(),
+                        ]
+                    })
+                    .collect(),
+                contacts: zone.qualification_contacts(),
+                online: state.seats.iter().map(|seat| seat.online).collect(),
+                applied: state.seats.iter().map(|seat| seat.input.sequence).collect(),
+                inventory: durable.inventory,
+                action: durable
+                    .action
+                    .into_iter()
+                    .map(|action| action.map(ActionTrace::from))
+                    .collect(),
+                taken: durable.taken,
+                combat: durable.combat,
+                quests: durable.quests.into_iter().next().expect("admitted party"),
+                events: state
+                    .session
+                    .state()
+                    .last_frame
+                    .as_ref()
+                    .map_or_else(Vec::<GameplayEvent>::new, |receipt| receipt.events.clone()),
+                action_events: state
+                    .session
+                    .state()
+                    .receipts
+                    .iter()
+                    .filter(|receipt| receipt.tick == state.tick())
+                    .flat_map(|receipt| receipt.events.clone())
+                    .collect(),
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub(super) struct AuthorityTick {
+        pub(super) tick: u64,
+        pub(super) allow_actions: bool,
+        pub(super) staged: bool,
+        pub(super) areas: Vec<AreaTrace>,
+    }
+
+    impl AuthorityTick {
+        pub(super) fn capture(
+            tick: u64,
+            allow_actions: bool,
+            staged: bool,
+            worlds: &Worlds,
+        ) -> Result<Self, String> {
+            let areas = worlds
+                .areas
+                .iter()
+                .filter(|(_, host)| host.stepped)
+                .map(|(&area, host)| AreaTrace::capture(area, &host.zone))
+                .collect::<Vec<_>>();
+            if areas.is_empty() {
+                return Err(
+                    "La zone scriptée n’a pas avancé pendant le tick de qualification.".into(),
+                );
+            }
+            if areas.iter().any(|area| area.tick != tick) {
+                return Err(format!(
+                    "Le script de qualification attend le tick {tick}, mais une zone autoritaire observe un autre tick."
+                ));
+            }
+            Ok(Self {
+                tick,
+                allow_actions,
+                staged,
+                areas,
+            })
+        }
+
+        #[cfg(test)]
+        #[must_use]
+        pub(super) fn single(tick: u64, area: AreaId, zone: &Zone) -> Self {
+            Self {
+                tick,
+                allow_actions: true,
+                staged: false,
+                areas: vec![AreaTrace::capture(area, zone)],
+            }
+        }
+    }
+
+    pub(super) fn write_trace(path: &Path, ticks: &[AuthorityTick]) -> Result<(), String> {
+        let file = File::create_new(path)
+            .map_err(|error| format!("La trace autoritaire ne peut pas être créée. {error}"))?;
+        let mut writer = BufWriter::new(file);
+        for tick in ticks {
+            serde_json::to_writer(&mut writer, tick)
+                .map_err(|error| format!("La trace autoritaire est invalide. {error}"))?;
+            writer
+                .write_all(b"\n")
+                .map_err(|error| format!("La trace autoritaire est incomplète. {error}"))?;
+        }
+        writer
+            .flush()
+            .map_err(|error| format!("La trace autoritaire est incomplète. {error}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::module_game::cooperative::zone::tests::linked_fixture;
+
+        fn step(tick: u64, sequence: u64) -> ScriptStep {
+            ScriptStep {
+                tick,
+                seat: 0,
+                sequence,
+                axis: [0.0, 0.0],
+                heading: 0.0,
+                sprint: false,
+                jump: false,
+                pickup: None,
+                attack: None,
+                talk: None,
+                dialogue_choice: None,
+            }
+        }
+
+        #[test]
+        fn script_requires_contiguous_ticks_and_forward_sequences() {
+            let (_fixture, passage, loaded, _) = linked_fixture();
+            let valid = Script {
+                schema: SCRIPT_SCHEMA.into(),
+                module: loaded[0].manifest.module_id,
+                area: passage.source,
+                first_tick: 1,
+                steps: vec![step(1, 1), step(2, 2)],
+                cursor: 0,
+            };
+            assert!(valid.validate(&loaded[0], 2).is_ok());
+
+            let mut gap = valid.clone();
+            gap.steps[1].tick = 3;
+            assert!(gap.validate(&loaded[0], 2).is_err());
+
+            let mut regression = valid.clone();
+            regression.steps[1].sequence = 1;
+            assert!(regression.validate(&loaded[0], 2).is_err());
+
+            let mut duplicate_tick = valid.clone();
+            duplicate_tick.steps[1].tick = 1;
+            assert!(duplicate_tick.validate(&loaded[0], 2).is_err());
+        }
+    }
 }
 
 #[cfg(test)]

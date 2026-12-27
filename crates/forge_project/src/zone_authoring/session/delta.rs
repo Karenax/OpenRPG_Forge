@@ -29,6 +29,21 @@ fn difference<T: Serialize + Clone>(old: &T, new: &T) -> Result<Change<T>, Strin
         Ok(Change::Set(new.clone()))
     }
 }
+// Old wire versions omit a field only when neither revision knows about it.
+// Keep an explicit change to None when the new revision removes a field.
+fn optional_difference<T: Serialize + Clone>(
+    old: Option<&T>,
+    new: Option<&T>,
+) -> Result<Option<Change<Option<T>>>, String> {
+    if old.is_none() && new.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(match difference(&old, &new)? {
+        Change::Keep => Change::Keep,
+        Change::Set(value) => Change::Set(value.cloned()),
+    }))
+}
+
 fn assign<T>(change: Change<T>, target: &mut T) {
     if let Change::Set(value) = change {
         *target = value;
@@ -38,6 +53,8 @@ fn assign<T>(change: Change<T>, target: &mut T) {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CorrectionsDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scene_look: Option<Change<Option<crate::zone_authoring::look::SceneLook>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wind: Option<Change<Option<crate::zone_authoring::wind::SceneWindSettings>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,106 +93,59 @@ struct CorrectionsDelta {
     material_overrides: Change<Option<Vec<crate::TerrainMaterialOverride>>>,
     density: Change<Vec<crate::zone_authoring::DensityOverride>>,
     placements: Change<Option<Vec<crate::zone_authoring::placements::ManualPlacement>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    derived_texture_pins:
+        Option<Change<Option<Vec<crate::zone_authoring::placements::DerivedTexturePlacementPin>>>>,
 }
 impl CorrectionsDelta {
     fn between(a: &ZoneCorrections, b: &ZoneCorrections) -> Result<Self, String> {
         Ok(Self {
-            wind: if a.wind.is_some() || b.wind.is_some() {
-                Some(difference(&a.wind, &b.wind)?)
-            } else {
-                None
-            },
-            gameplay_visuals: if a.gameplay_visuals.is_some() || b.gameplay_visuals.is_some() {
-                Some(difference(&a.gameplay_visuals, &b.gameplay_visuals)?)
-            } else {
-                None
-            },
-            physics: if a.physics.is_some() || b.physics.is_some() {
-                Some(difference(&a.physics, &b.physics)?)
-            } else {
-                None
-            },
-            source_object_edits: if a.source_object_edits.is_some()
-                || b.source_object_edits.is_some()
-            {
-                Some(difference(&a.source_object_edits, &b.source_object_edits)?)
-            } else {
-                None
-            },
-            gameplay: if a.gameplay.is_some() || b.gameplay.is_some() {
-                Some(difference(&a.gameplay, &b.gameplay)?)
-            } else {
-                None
-            },
-            imported_plant_placements: if a.imported_plant_placements.is_some()
-                || b.imported_plant_placements.is_some()
-            {
-                Some(difference(
-                    &a.imported_plant_placements,
-                    &b.imported_plant_placements,
-                )?)
-            } else {
-                None
-            },
-            imported_plant_offsets: if a.imported_plant_offsets.is_some()
-                || b.imported_plant_offsets.is_some()
-            {
-                Some(difference(
-                    &a.imported_plant_offsets,
-                    &b.imported_plant_offsets,
-                )?)
-            } else {
-                None
-            },
-            vegetation_exclusions: if a.vegetation_exclusions.is_some()
-                || b.vegetation_exclusions.is_some()
-            {
-                Some(difference(
-                    &a.vegetation_exclusions,
-                    &b.vegetation_exclusions,
-                )?)
-            } else {
-                None
-            },
-            promotions: if a.promotions.is_some() || b.promotions.is_some() {
-                Some(difference(&a.promotions, &b.promotions)?)
-            } else {
-                None
-            },
-            species: if a.species.is_some() || b.species.is_some() {
-                Some(difference(&a.species, &b.species)?)
-            } else {
-                None
-            },
-            start: if a.start.is_some() || b.start.is_some() {
-                Some(difference(&a.start, &b.start)?)
-            } else {
-                None
-            },
-            buildings: if a.buildings.is_some() || b.buildings.is_some() {
-                Some(difference(&a.buildings, &b.buildings)?)
-            } else {
-                None
-            },
-            rivers: if a.rivers.is_some() || b.rivers.is_some() {
-                Some(difference(&a.rivers, &b.rivers)?)
-            } else {
-                None
-            },
-            paths: if a.paths.is_some() || b.paths.is_some() {
-                Some(difference(&a.paths, &b.paths)?)
-            } else {
-                None
-            },
+            scene_look: optional_difference(a.scene_look.as_ref(), b.scene_look.as_ref())?,
+            wind: optional_difference(a.wind.as_ref(), b.wind.as_ref())?,
+            gameplay_visuals: optional_difference(
+                a.gameplay_visuals.as_ref(),
+                b.gameplay_visuals.as_ref(),
+            )?,
+            physics: optional_difference(a.physics.as_ref(), b.physics.as_ref())?,
+            source_object_edits: optional_difference(
+                a.source_object_edits.as_ref(),
+                b.source_object_edits.as_ref(),
+            )?,
+            gameplay: optional_difference(a.gameplay.as_ref(), b.gameplay.as_ref())?,
+            imported_plant_placements: optional_difference(
+                a.imported_plant_placements.as_ref(),
+                b.imported_plant_placements.as_ref(),
+            )?,
+            imported_plant_offsets: optional_difference(
+                a.imported_plant_offsets.as_ref(),
+                b.imported_plant_offsets.as_ref(),
+            )?,
+            vegetation_exclusions: optional_difference(
+                a.vegetation_exclusions.as_ref(),
+                b.vegetation_exclusions.as_ref(),
+            )?,
+            promotions: optional_difference(a.promotions.as_ref(), b.promotions.as_ref())?,
+            species: optional_difference(a.species.as_ref(), b.species.as_ref())?,
+            start: optional_difference(a.start.as_ref(), b.start.as_ref())?,
+            buildings: optional_difference(a.buildings.as_ref(), b.buildings.as_ref())?,
+            rivers: optional_difference(a.rivers.as_ref(), b.rivers.as_ref())?,
+            paths: optional_difference(a.paths.as_ref(), b.paths.as_ref())?,
             name: difference(&a.name, &b.name)?,
             base_elevation_m: difference(&a.base_elevation_m, &b.base_elevation_m)?,
             height_deltas: difference(&a.height_deltas, &b.height_deltas)?,
             material_overrides: difference(&a.material_overrides, &b.material_overrides)?,
             density: difference(&a.density, &b.density)?,
             placements: difference(&a.placements, &b.placements)?,
+            derived_texture_pins: optional_difference(
+                a.derived_texture_pins.as_ref(),
+                b.derived_texture_pins.as_ref(),
+            )?,
         })
     }
     fn apply(self, target: &mut ZoneCorrections) {
+        if let Some(change) = self.scene_look {
+            assign(change, &mut target.scene_look);
+        }
         if let Some(change) = self.wind {
             assign(change, &mut target.wind);
         }
@@ -224,6 +194,9 @@ impl CorrectionsDelta {
         assign(self.material_overrides, &mut target.material_overrides);
         assign(self.density, &mut target.density);
         assign(self.placements, &mut target.placements);
+        if let Some(change) = self.derived_texture_pins {
+            assign(change, &mut target.derived_texture_pins);
+        }
     }
 }
 #[derive(Serialize, Deserialize)]

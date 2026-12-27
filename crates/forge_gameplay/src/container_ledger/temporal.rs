@@ -4,6 +4,10 @@ use crate::GameplayError;
 use forge_core::EntityId;
 
 impl ItemLedger<'_> {
+    /// Debit only a receipt that actually carries `AbilityUsed`. A cast-start
+    /// receipt (`PartyCombat` `CastStarted`) must not reach this method; the
+    /// completion receipt, recorded as a `UseAbility` carrying `AbilityUsed`,
+    /// is the single debit point.
     pub(super) fn spend_ability_costs(
         &mut self,
         actor: EntityId,

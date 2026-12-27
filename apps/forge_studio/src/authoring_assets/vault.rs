@@ -9,8 +9,11 @@ use forge_project::zone_authoring::placements::{
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 
+mod saved_attestations;
 mod saved_particles;
 mod saved_physics;
+pub(super) use saved_attestations::for_placement as saved_derived_for_placement;
+pub(in crate::authoring_assets) use saved_attestations::summary as derived_pin_summary;
 pub(super) use saved_particles::load_for_model as saved_particles_for_model;
 pub(crate) use saved_physics::SavedPhysicsDetails;
 pub(super) use saved_physics::load_for_model as saved_physics_for_model;
@@ -212,6 +215,39 @@ async fn particles_for_model(
     }))
 }
 
+/// Read the native attestation projection for one active Vault card. The
+/// command accepts catalog identities and the displayed page pin only.
+async fn attestations(
+    pack: &str,
+    id: &str,
+    revision: &str,
+) -> Result<crate::asset_library_protocol::VaultAttestationReport, String> {
+    use crate::asset_library_protocol::{LibraryAttestationRequest, LibraryResponse};
+    let request = LibraryAttestationRequest {
+        schema_version: 1,
+        pack: pack.to_owned(),
+        id: id.to_owned(),
+        revision: revision.to_owned(),
+    };
+    let arguments = js_sys::Object::new();
+    let text = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+    js_sys::Reflect::set(
+        &arguments,
+        &JsValue::from_str("request"),
+        &JsValue::from_str(&text),
+    )
+    .map_err(|_| "Requête d’attestations illisible".to_owned())?;
+    let response =
+        crate::web::invoke_tauri_raw("read_asset_attestations", arguments.as_ref()).await?;
+    let response = response
+        .as_string()
+        .ok_or("Réponse d’attestations illisible")?;
+    match serde_json::from_str::<LibraryResponse>(&response).map_err(|e| e.to_string())? {
+        LibraryResponse::Attestations { attestations } => Ok(attestations),
+        _ => Err("Réponse d’attestations inattendue".into()),
+    }
+}
+
 /// Read-only collision information is usable without mounting a 3D scene.
 /// The source host still requires separately resolved contact policy.
 #[component]
@@ -371,6 +407,7 @@ pub(crate) fn VaultActions(
     selected: RwSignal<String>,
     close: Callback<()>,
 ) -> impl IntoView {
+    let documents = use_context::<crate::authoring_documents::DocumentNavigation>();
     let bindings = use_context::<crate::atelier_ui::MainBindings>().or_else(|| {
         use_context::<crate::atelier_ui::Link>().and_then(|link| link.main.get_untracked())
     });
@@ -384,6 +421,10 @@ pub(crate) fn VaultActions(
         if working.get_untracked() || bindings.busy.get_untracked() {
             return;
         }
+        if place && bindings.preview.get_untracked().is_some() {
+            status.set(super::placement_controls::PREVIEW_PENDING.into());
+            return;
+        }
         let Some(head) = placement_head(&bindings, status) else {
             return;
         };
@@ -392,6 +433,7 @@ pub(crate) fn VaultActions(
         }
         let id = card.id.clone();
         let name = card.name.clone();
+        let pack = card.pack.clone();
         let revision = revision.clone();
         let profile = profile.clone();
         super::cancel_preview();
@@ -403,7 +445,8 @@ pub(crate) fn VaultActions(
                 let model = self::selected(id.clone(), revision.clone()).await?;
                 let physics = physics_for_model(&model, &revision, &profile).await?;
                 let particles = particles_for_model(&model, &revision, &profile).await?;
-                Ok::<_, String>((model, physics, particles))
+                let attestations = attestations(&pack, &model.id, &revision).await?;
+                Ok::<_, String>((model, physics, particles, attestations))
             }
             .await;
             let _ = working.try_set(false);
@@ -414,7 +457,7 @@ pub(crate) fn VaultActions(
             {
                 return;
             }
-            let (model, physics, particles) = match result {
+            let (model, physics, particles, attestations) = match result {
                 Ok(model) => model,
                 Err(e) => {
                     let _ = status.try_set(format!("Modèle refusé : {e}"));
@@ -432,6 +475,31 @@ pub(crate) fn VaultActions(
                 return;
             }
             if place {
+                let derived = match (|| -> Result<_, String> {
+                    if attestations.state
+                        == crate::asset_library_protocol::VaultAttestationReportState::AttestedByRegistryPin
+                    {
+                        let catalog_revision = ContentHash::parse(&revision)
+                            .map_err(|_| "Révision de catalogue illisible")?;
+                        let reference =
+                            crate::asset_library_protocol::derived_reference_from_report(
+                                &attestations,
+                                catalog_revision,
+                            )?;
+                        if reference.model_sha256 != model.sha256 {
+                            return Err("Ancres attestées liées à un autre modèle".into());
+                        }
+                        Ok(Some(Box::new(reference)))
+                    } else {
+                        Ok(None)
+                    }
+                })() {
+                    Ok(derived) => derived,
+                    Err(error) => {
+                        let _ = status.try_set(format!("Placement refusé : {error}"));
+                        return;
+                    }
+                };
                 if let Err(reason) = check_placement_frames(&model.bytes) {
                     let _ = status.try_set(reason);
                     return;
@@ -462,20 +530,32 @@ pub(crate) fn VaultActions(
                         package_sha256: payload.package_sha256,
                     })
                 });
-                arm_placement(
+                if let Some(documents) = documents {
+                    documents.back_to_map();
+                    documents.reveal_panels();
+                }
+                if let Err(reason) = arm_placement(
                     bindings,
                     head,
                     name,
                     reference,
                     (physics_pin, particle_pin),
-                    close,
-                );
+                    derived,
+                ) {
+                    let _ = status.try_set(reason);
+                    return;
+                }
+                if let Some(palette) = bindings.model_palette_open {
+                    palette.set(false);
+                }
+                close.run(());
             } else if super::preview::submit_scene_with_physics(
                 ticket,
                 model.id,
                 model.bytes,
                 physics,
                 particles,
+                Some(attestations),
             ) {
                 bindings
                     .status
@@ -503,14 +583,15 @@ fn arm_placement(
         Option<Box<PhysicsPackageReference>>,
         Option<Box<ParticlePackageReference>>,
     ),
-    close: Callback<()>,
-) {
+    derived: Option<Box<forge_project::zone_authoring::placements::DerivedTextureReference>>,
+) -> Result<(), String> {
+    if bindings.preview.get_untracked().is_some() {
+        return Err(super::placement_controls::PREVIEW_PENDING.into());
+    }
     // The regular projection reads this saved reference itself;
     // never inject bytes into a second map or bypass Preview/Apply.
-    crate::authoring_brush_pointer::arm(
-        2.0,
-        false,
-        Callback::new(move |points: Result<Vec<[f32; 2]>, String>| {
+    crate::authoring_brush_pointer::arm_placement(Callback::new(
+        move |points: Result<Vec<[f32; 2]>, String>| {
             let request = (|| {
                 let current = super::placement_controls::head(bindings.state.get_untracked())?;
                 if current.content_hash()? != head.content_hash()? {
@@ -530,15 +611,16 @@ fn arm_placement(
                     ),
                     point,
                     packages.clone(),
+                    derived.clone(),
                 )
             })();
             bindings.send.run(request);
-        }),
-    );
+        },
+    ))?;
     bindings
         .status
         .set("Cliquer le terrain pour proposer le placement ; Échap annule.".into());
-    close.run(());
+    Ok(())
 }
 
 fn placement_head(

@@ -7,6 +7,7 @@ use wasm_bindgen::JsCast;
 struct Pick {
     radius: f32,
     continuous: bool,
+    placement: bool,
     points: Vec<[f32; 2]>,
     callback: Callback<Result<Vec<[f32; 2]>, String>>,
 }
@@ -45,19 +46,37 @@ pub(super) fn arm(
     continuous: bool,
     callback: Callback<Result<Vec<[f32; 2]>, String>>,
 ) {
+    let _ = start_pick(radius, continuous, false, callback);
+}
+
+pub(super) fn arm_placement(
+    callback: Callback<Result<Vec<[f32; 2]>, String>>,
+) -> Result<(), String> {
+    start_pick(2.0, false, true, callback)
+}
+
+fn start_pick(
+    radius: f32,
+    continuous: bool,
+    placement: bool,
+    callback: Callback<Result<Vec<[f32; 2]>, String>>,
+) -> Result<(), String> {
     if PREVIEW_READY.with(Cell::get) {
-        report_mode("Aperçu prêt · Appliquer ou Abandonner avant un autre tracé".into());
-        return;
+        let message = "Aperçu prêt · Appliquer ou Abandonner avant un autre tracé";
+        report_mode(message.into());
+        return Err(message.into());
     }
     if COMMAND_BUSY.with(Cell::get) {
-        report_mode("Calcul en cours · attendez le résultat avant de retracer".into());
-        return;
+        let message = "Calcul en cours · attendez le résultat avant de retracer";
+        report_mode(message.into());
+        return Err(message.into());
     }
     cancel();
     PICK.with(|slot| {
         slot.replace(Some(Pick {
             radius,
             continuous,
+            placement,
             points: Vec::new(),
             callback,
         }))
@@ -66,6 +85,7 @@ pub(super) fn arm(
     report_mode(format!(
         "{gesture} · rayon {radius:.0} m · clic gauche · Échap pour annuler"
     ));
+    Ok(())
 }
 
 pub(super) fn cancel() {
@@ -83,7 +103,6 @@ pub(super) fn cancel() {
     RELEASED.with(|slot| slot.set(false));
     EVENTS.with(|slot| slot.borrow_mut().clear());
     OVERFLOW.with(|slot| slot.set(false));
-    PREVIEW_READY.with(|slot| slot.set(false));
 }
 
 pub(super) fn set_preview_ready(ready: bool) {
@@ -114,6 +133,14 @@ pub(super) fn set_command_busy(busy: bool) {
 
 pub(super) fn ready_for_tool() -> bool {
     !PREVIEW_READY.with(Cell::get) && !COMMAND_BUSY.with(Cell::get)
+}
+
+pub(super) fn owns_primary_click() -> bool {
+    !ready_for_tool() || PICK.with(|slot| slot.borrow().is_some())
+}
+
+pub(super) fn placement_owns_primary_click() -> bool {
+    PICK.with(|slot| slot.borrow().as_ref().is_some_and(|pick| pick.placement))
 }
 
 /// Leaving the canvas or navigating cancels a held stroke, not the chosen tool.
@@ -154,7 +181,10 @@ pub(super) fn pick_at(position: Vec2, callback: Callback<Result<Vec<[f32; 2]>, S
         return;
     }
     // The shared terrain cursor accepts radii in 2..=128 m, even for a single pick.
-    arm(2.0, false, callback);
+    if let Err(error) = arm_placement(callback) {
+        callback.run(Err(error));
+        return;
+    }
     POSITION.with(|slot| slot.set(Some(position)));
     EVENTS.with(|slot| slot.borrow_mut().push(position));
     CLICKED.with(|slot| slot.set(true));
@@ -308,8 +338,76 @@ pub(super) fn picked(cursor: Res<forge_engine::TerrainBrushCursor>) {
         }
     });
     if let Some((callback, result)) = result {
-        // Keep the chosen brush after a stroke; only its transient gesture ends.
-        suspend();
+        if placement_owns_primary_click() {
+            cancel();
+        } else {
+            // Repeat a brush stroke without asking the author to select the brush again.
+            suspend();
+        }
         callback.run(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn cancelling_a_gesture_preserves_a_reviewed_preview() {
+        let owner = Owner::new();
+        owner.with(|| {
+            set_preview_ready(true);
+            cancel();
+            let callback = Callback::new(|_| {});
+            assert!(!ready_for_tool());
+            assert!(arm_placement(callback).is_err());
+            assert!(!placement_owns_primary_click());
+            set_preview_ready(false);
+            assert!(arm_placement(callback).is_ok());
+            assert!(placement_owns_primary_click());
+            cancel();
+        });
+    }
+
+    #[test]
+    fn placement_consumes_one_pick_and_ordinary_brush_remains_repeatable() {
+        let owner = Owner::new();
+        owner.with(|| {
+            set_preview_ready(false);
+            cancel();
+            let mut app = App::new();
+            app.insert_resource(forge_engine::TerrainBrushCursor {
+                path_hits: vec![Some(Vec3::new(1.0, 0.0, 2.0))],
+                ..Default::default()
+            });
+            app.add_systems(Update, picked);
+            let hits = Arc::new(AtomicUsize::new(0));
+            let record_hit = Arc::clone(&hits);
+            let callback = Callback::new(move |point: Result<Vec<[f32; 2]>, String>| {
+                assert_eq!(point.as_deref(), Ok(&[[1.0, 2.0]][..]));
+                record_hit.fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(arm_placement(callback).is_ok());
+            assert!(placement_owns_primary_click());
+            CLICKED.with(|slot| slot.set(true));
+            app.update();
+            assert!(!owns_primary_click());
+            CLICKED.with(|slot| slot.set(true));
+            app.update();
+            assert_eq!(hits.load(Ordering::Relaxed), 1);
+            arm(2.0, true, callback);
+            assert!(!placement_owns_primary_click());
+            for _ in 0..2 {
+                RELEASED.with(|slot| slot.set(true));
+                app.update();
+            }
+            assert_eq!(hits.load(Ordering::Relaxed), 3);
+            assert!(owns_primary_click());
+            cancel();
+        });
     }
 }

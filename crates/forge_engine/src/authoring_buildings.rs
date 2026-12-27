@@ -1,4 +1,5 @@
 //! Disposable building projection shared by native and Studio adapters.
+mod palette;
 use crate::source_shadows::casters::scene::OpaqueCaster;
 use crate::source_surface::PROCEDURAL_SOLID_KIND;
 use crate::source_surface::SourceSurfaceMaterial;
@@ -61,6 +62,9 @@ pub struct BuildingProjection {
     mesh: Option<Handle<Mesh>>,
     material: Option<Handle<StandardMaterial>>,
     scene_material: Option<Handle<SourceSurfaceMaterial>>,
+    palette: Option<forge_project::zone_authoring::look::BuildingPalette>,
+    lintel: Option<Handle<StandardMaterial>>,
+    scene_lintel: Option<Handle<SourceSurfaceMaterial>>,
     source_hash: Option<ContentHash>,
     preview: bool,
     expected: Vec<(BuildingPartIdentity, Transform)>,
@@ -103,6 +107,14 @@ impl BuildingProjection {
             return Ok(());
         }
         self.ensure_resources(world, preview);
+        let style = head
+            .corrections
+            .scene_look
+            .as_ref()
+            .and_then(|look| look.palette.as_ref());
+        if !preview {
+            self.restore_palette(world, style)?;
+        }
 
         let mut previous: Vec<_> = self
             .entities
@@ -171,6 +183,9 @@ impl BuildingProjection {
     }
 
     fn resources_are_live(&self, world: &World) -> bool {
+        if self.palette.is_some() && !self.palette_is_live(world) {
+            return false;
+        }
         match (&self.mesh, &self.material, &self.scene_material) {
             (None, None, None) => self.entities.is_empty(),
             (Some(mesh), _, Some(material)) => {
@@ -200,12 +215,12 @@ impl BuildingProjection {
         if self.preview {
             return Err("A building preview cannot replace the accepted scene material".into());
         }
-        let surface = self
-            .material
+        let accent = self
+            .lintel
             .as_ref()
-            .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(handle))
-            .ok_or("Accepted building surface absent")?;
-        let material = neutral_scene_material(material, surface)?;
+            .map(|h| Self::scene_finish(world, material, Some(h)))
+            .transpose()?;
+        let material = Self::scene_finish(world, material, self.material.as_ref())?;
         crate::source_lighting::SceneLighting::new(
             material.scene_lighting.sun_direction.truncate().to_array(),
             material.scene_lighting.sun_color.truncate().to_array(),
@@ -240,27 +255,22 @@ impl BuildingProjection {
             // Neutral source kind never changes UV, geometry or surface parameters.
             mesh.insert_attribute(DATA, vec![[0.0_f32; 4]; count]);
         }
-        let handle = {
-            let mut assets = world.resource_mut::<Assets<SourceSurfaceMaterial>>();
-            match self.scene_material.as_ref() {
-                Some(handle) if assets.get(handle).is_some() => {
-                    if assets.get(handle) != Some(&material) {
-                        *assets
-                            .get_mut(handle)
-                            .ok_or("Building scene material absent")? = material;
-                    }
-                    handle.clone()
-                }
-                _ => assets.add(material),
-            }
-        };
+        palette::publish(world, &mut self.scene_material, material);
+        if let Some(accent) = accent {
+            palette::publish(world, &mut self.scene_lintel, accent);
+        } else {
+            self.release_scene_lintel(world);
+        }
         for &entity in &self.entities {
+            let handle = self
+                .scene_for(palette::role(world, entity))
+                .ok_or("Building scene finish missing")?
+                .clone();
             world
                 .entity_mut(entity)
                 .remove::<MeshMaterial3d<StandardMaterial>>()
-                .insert((MeshMaterial3d(handle.clone()), OpaqueCaster));
+                .insert((MeshMaterial3d(handle), OpaqueCaster));
         }
-        self.scene_material = Some(handle);
         Ok(())
     }
 
@@ -269,21 +279,16 @@ impl BuildingProjection {
         world: &World,
         lighting: &SourceSurfaceMaterial,
     ) -> bool {
-        let Some(surface) = self
-            .material
-            .as_ref()
-            .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(handle))
-        else {
+        let Some(assets) = world.get_resource::<Assets<SourceSurfaceMaterial>>() else {
             return false;
         };
-        let Ok(expected) = neutral_scene_material(lighting, surface) else {
-            return false;
+        let matches = |src: Option<&Handle<StandardMaterial>>,
+                       handle: Option<&Handle<SourceSurfaceMaterial>>| {
+            Self::scene_finish(world, lighting, src)
+                .is_ok_and(|value| handle.is_some_and(|h| assets.get(h) == Some(&value)))
         };
-        self.scene_material.as_ref().is_some_and(|handle| {
-            world
-                .get_resource::<Assets<SourceSurfaceMaterial>>()
-                .is_some_and(|assets| assets.get(handle) == Some(&expected))
-        })
+        matches(self.material.as_ref(), self.scene_material.as_ref())
+            && (self.palette.is_none() || matches(self.lintel.as_ref(), self.scene_lintel.as_ref()))
     }
 
     #[must_use]
@@ -315,11 +320,16 @@ impl BuildingProjection {
             return Err("Building derived render parts absent".into());
         }
         for &entity in &self.entities {
+            let standard = self
+                .standard_for(palette::role(world, entity))
+                .ok_or("Building standard finish missing")?
+                .clone();
             world
                 .entity_mut(entity)
                 .remove::<(MeshMaterial3d<SourceSurfaceMaterial>, OpaqueCaster)>()
-                .insert(MeshMaterial3d(material.clone()));
+                .insert(MeshMaterial3d(standard));
         }
+        self.release_scene_lintel(world);
         if let Some(handle) = self.scene_material.take() {
             world
                 .resource_mut::<Assets<SourceSurfaceMaterial>>()
@@ -329,7 +339,8 @@ impl BuildingProjection {
     }
 
     fn material_is_live(&self, world: &World, entity: Entity) -> bool {
-        if let Some(expected) = &self.scene_material {
+        let role = palette::role(world, entity);
+        if let Some(expected) = self.scene_for(role) {
             world
                 .get::<MeshMaterial3d<SourceSurfaceMaterial>>(entity)
                 .is_some_and(|material| {
@@ -349,7 +360,7 @@ impl BuildingProjection {
                     .is_none()
                 && world.get::<OpaqueCaster>(entity).is_some()
         } else {
-            self.material.as_ref().is_some_and(|material| {
+            self.standard_for(role).is_some_and(|material| {
                 crate::source_lighting::surfaces::host::matches_standard(world, entity, material)
             }) && world
                 .get::<MeshMaterial3d<SourceSurfaceMaterial>>(entity)
@@ -392,8 +403,8 @@ impl BuildingProjection {
             .clone()
             .ok_or_else(|| "Building projection mesh was not prepared".to_owned())?;
         let material = self
-            .material
-            .clone()
+            .standard_for(Some(identity.role))
+            .cloned()
             .ok_or_else(|| "Building projection material was not prepared".to_owned())?;
         let mut entity = world.spawn((
             Name::new(format!(
@@ -408,7 +419,7 @@ impl BuildingProjection {
         if !preview {
             // Standalone static collider, as for accepted asset primitives.
             entity.insert(Collider::cuboid(0.5, 0.5, 0.5));
-            if let Some(material) = &self.scene_material {
+            if let Some(material) = self.scene_for(Some(identity.role)) {
                 entity
                     .remove::<MeshMaterial3d<StandardMaterial>>()
                     .insert((MeshMaterial3d(material.clone()), OpaqueCaster));
@@ -480,6 +491,7 @@ impl BuildingProjection {
         {
             assets.remove(material.id());
         }
+        self.clear_lintel(world);
         self.source_hash = None;
         self.preview = false;
         self.expected.clear();
@@ -615,6 +627,18 @@ impl BuildingProjection {
                     && crate::physics::static_collider_ready(world, entity)
             })
     }
+}
+
+/// Exact static cuboids used by the building projection, for spawn admission.
+/// The boolean identifies horizontal surfaces capable of supporting an actor.
+pub fn admission_cuboids(head: &ZoneAuthoringHead) -> Result<Vec<(Transform, bool)>, String> {
+    Ok(prepare(head)?
+        .into_iter()
+        .map(|(identity, transform)| {
+            let support = matches!(identity.role, PartRole::Floor | PartRole::Roof);
+            (transform, support)
+        })
+        .collect())
 }
 
 fn prepare(head: &ZoneAuthoringHead) -> Result<Vec<(BuildingPartIdentity, Transform)>, String> {
@@ -762,6 +786,117 @@ mod tests {
             .unwrap();
         session.execute(&request).unwrap();
         session.head().clone()
+    }
+
+    fn palette_scene() -> App {
+        use bevy_rapier3d::prelude::{NoUserData, RapierPhysicsPlugin};
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule(),
+        ));
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<SourceSurfaceMaterial>>();
+        app
+    }
+
+    #[test]
+    fn palette_changes_only_finishes_and_survives_both_lighting_paths() {
+        use bevy_rapier3d::prelude::RapierColliderHandle;
+        use forge_project::zone_authoring::look::{
+            BuildingPalette, Finish, MaterialKind, SceneLook,
+        };
+        let mut app = palette_scene();
+        let mut head = head();
+        let mut projection = BuildingProjection::default();
+        projection.replace(app.world_mut(), &head, false).unwrap();
+        app.update();
+        app.world_mut().run_schedule(FixedUpdate);
+        let before = projection.entities.clone();
+        let geometry = |app: &App| {
+            before
+                .iter()
+                .map(|&e| {
+                    (
+                        *app.world().get::<Transform>(e).unwrap(),
+                        app.world().get::<RapierColliderHandle>(e).unwrap().0,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let actual = geometry(&app);
+        let original = head.corrections.clone();
+        let wall = Finish {
+            material: MaterialKind::Plaster,
+            color_srgb: [0x9d, 0x68, 0x49],
+        };
+        let lintel = Finish {
+            material: MaterialKind::Metal,
+            color_srgb: [0x31, 0x4d, 0x91],
+        };
+        head.corrections.scene_look = Some(SceneLook {
+            version: 1,
+            project_id: head.base.terrain.project_id,
+            palette: Some(BuildingPalette {
+                name: "Cuivre".into(),
+                walls: wall,
+                lintel,
+            }),
+            atmosphere: None,
+        });
+        head.version = head.corrections.schema_version();
+        projection.replace(app.world_mut(), &head, false).unwrap();
+        let selected = before
+            .iter()
+            .filter(|&&e| {
+                let role = app.world().get::<BuildingPartIdentity>(e).unwrap().role;
+                let h = &app
+                    .world()
+                    .get::<MeshMaterial3d<StandardMaterial>>(e)
+                    .unwrap()
+                    .0;
+                let surface = app
+                    .world()
+                    .resource::<Assets<StandardMaterial>>()
+                    .get(h)
+                    .unwrap();
+                let finish = if role == PartRole::EntranceLintel {
+                    lintel
+                } else {
+                    wall
+                };
+                let [r, g, b] = finish.color_srgb;
+                assert_eq!(surface.base_color, Color::srgb_u8(r, g, b));
+                role == PartRole::EntranceLintel
+            })
+            .count();
+        assert_eq!(selected, 1);
+        let light = lighting_fixture();
+        projection
+            .use_scene_material(app.world_mut(), &light)
+            .unwrap();
+        assert!(projection.scene_material_is_current(app.world(), &light));
+        assert_ne!(projection.scene_material, projection.scene_lintel);
+        assert!(projection.ready(app.world(), head.content_hash().unwrap(), 1));
+        assert_eq!(projection.entities, before);
+        assert_eq!(geometry(&app), actual);
+        head.corrections = original;
+        head.version = head.corrections.schema_version();
+        projection.replace(app.world_mut(), &head, false).unwrap();
+        assert!(projection.scene_lintel.is_none());
+        assert!(projection.scene_material_is_current(app.world(), &light));
+        projection.use_standard_material(app.world_mut()).unwrap();
+        assert_eq!(projection.entities, before);
+        assert_eq!(geometry(&app), actual);
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
+        assert!(
+            app.world()
+                .resource::<Assets<SourceSurfaceMaterial>>()
+                .is_empty()
+        );
+        assert!(projection.ready(app.world(), head.content_hash().unwrap(), 1));
     }
 
     #[test]

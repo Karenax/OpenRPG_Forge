@@ -36,6 +36,7 @@ fn selection() -> Selection {
         placements: vec![],
         objects: vec![id("door")],
         dialogue_lines: vec![line()],
+        quest_statuses: vec![],
         zone_properties: true,
         create_content: false,
     }
@@ -346,4 +347,323 @@ fn invalid_duplicate_unknown_and_outside_selections_cannot_authorize_context() {
     let mut invalid = region();
     invalid.maximum.x = invalid.minimum.x - 1.0;
     assert!(SelectionScope::new(session.head(), &selection(), invalid).is_err());
+}
+
+#[test]
+fn selected_mara_resolves_only_direct_references_and_mock_cannot_edit_neighbors() {
+    use forge_project::assistant::provider::{ApiKind, ProviderRequest};
+
+    let mut session = session();
+    let mut document = add_mara_fixture(&mut session);
+    let selected = Selection {
+        objects: vec![id("pickup")],
+        dialogue_lines: vec![line()],
+        ..Selection::default()
+    };
+    let scope = SelectionScope::new(session.head(), &selected, region()).unwrap();
+    assert_eq!(scope.context().referenced_speakers.len(), 1);
+    assert_eq!(scope.context().referenced_speakers[0].id, id("mara"));
+    assert_eq!(scope.context().referenced_items[0].id, id("key"));
+    let json = serde_json::to_string(scope.context()).unwrap();
+    for private in [
+        "PRIVATE_ITEM".to_owned(),
+        id("other-mara").to_string(),
+        id("hidden-dialogue").to_string(),
+        "UNSHARED_DIALOGUE_SECRET".to_owned(),
+    ] {
+        assert!(!json.contains(&private));
+    }
+    let hash = scope.context().content_hash().unwrap();
+    let mock = ProviderRequest::new(
+        ApiKind::ChatCompletions,
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "mock",
+        "Edit Mara's line",
+        scope.context(),
+        512,
+    )
+    .unwrap();
+    let proposal = serde_json::json!({
+        "context_hash": hash, "summary": "Selected line", "missing_capabilities": [],
+        "operations": [{"operation":"set_dialogue_text", "dialogue_id":line().dialogue_id,
+            "node_id":line().node_id, "text":"Mock correction"}]
+    });
+    let response = serde_json::json!({"id":"mock-1","model":"mock","choices":[{
+        "finish_reason":"stop","message":{"role":"assistant","content":proposal.to_string()}
+    }],"usage":{"prompt_tokens":10,"completion_tokens":10}});
+    let parsed = mock
+        .parse_response(&serde_json::to_vec(&response).unwrap())
+        .unwrap();
+    assert!(
+        parsed
+            .proposal
+            .compile(
+                session.head(),
+                &scope,
+                CommandId::deterministic("mock-selected")
+            )
+            .is_ok()
+    );
+    let neighbor = proposal_for_hidden(&scope);
+    assert!(
+        neighbor
+            .compile(session.head(), &scope, CommandId::deterministic("neighbor"))
+            .is_err()
+    );
+    document
+        .actors
+        .iter_mut()
+        .filter(|actor| actor.id == id("mara"))
+        .for_each(|actor| actor.dialogue = None);
+    document
+        .dialogues
+        .retain(|dialogue| dialogue.id != line().dialogue_id);
+    let request = session
+        .head()
+        .prepare_gameplay(
+            Some(document),
+            CommandId::deterministic("remove-selected-dialogue"),
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+    assert!(scope.validate_head(session.head()).is_err());
+    assert!(SelectionScope::new(session.head(), &selected, region()).is_err());
+}
+
+fn proposal_for_hidden(scope: &SelectionScope) -> PlanProposal {
+    proposal(
+        scope,
+        vec![PlannedOperation::SetDialogueText {
+            dialogue_id: id("hidden-dialogue"),
+            node_id: id("hidden-node"),
+            text: "Forbidden".into(),
+        }],
+    )
+}
+
+#[test]
+fn reviewed_branch_preserves_unselected_line_and_rejects_mixed_scope_atomically() {
+    let mut session = session();
+    let selected = Selection {
+        dialogue_lines: vec![line()],
+        ..Selection::default()
+    };
+    let scope = SelectionScope::new(session.head(), &selected, region()).unwrap();
+    let before = session.archive_bytes().unwrap();
+    let valid = PlannedOperation::SetDialogueText {
+        dialogue_id: line().dialogue_id,
+        node_id: line().node_id,
+        text: "Selected branch".into(),
+    };
+    let mixed = proposal(
+        &scope,
+        vec![
+            valid.clone(),
+            PlannedOperation::SetDialogueText {
+                dialogue_id: id("hidden-dialogue"),
+                node_id: id("hidden-node"),
+                text: "Forbidden".into(),
+            },
+        ],
+    );
+    assert!(
+        mixed
+            .compile(session.head(), &scope, CommandId::deterministic("mixed"))
+            .is_err()
+    );
+    assert_eq!(session.archive_bytes().unwrap(), before);
+    let command = proposal(&scope, vec![valid])
+        .compile(
+            session.head(),
+            &scope,
+            CommandId::deterministic("selected-branch"),
+        )
+        .unwrap();
+    let review = assistant::prepare(&session, &command, scope.policy(), audit()).unwrap();
+    assert_eq!(session.archive_bytes().unwrap(), before);
+    assert_eq!(review.changes().len(), 1);
+    let approval = review.approve(review.content_hash().unwrap()).unwrap();
+    assistant::apply(&mut session, scope.policy(), &review, &approval).unwrap();
+    let doc = session.head().corrections.gameplay.as_ref().unwrap();
+    assert_eq!(
+        doc.dialogues
+            .iter()
+            .find(|d| d.id == id("dialogue"))
+            .unwrap()
+            .nodes[0]
+            .text,
+        "Selected branch"
+    );
+    assert_eq!(
+        doc.dialogues
+            .iter()
+            .find(|d| d.id == id("hidden-dialogue"))
+            .unwrap()
+            .nodes[0]
+            .text,
+        "UNSHARED_DIALOGUE_SECRET"
+    );
+    let undo = forge_project::zone_authoring::session::ZoneRequest {
+        command_id: CommandId::deterministic("undo-selected-branch"),
+        expected_hash: session.head().content_hash().unwrap(),
+        expected_revision: session.head().revision,
+        action: forge_project::zone_authoring::session::ZoneAction::Undo,
+    };
+    session.execute(&undo).unwrap();
+    assert_eq!(
+        session
+            .head()
+            .corrections
+            .gameplay
+            .as_ref()
+            .unwrap()
+            .dialogues[0]
+            .nodes[0]
+            .text,
+        "Human corrected line"
+    );
+}
+
+#[test]
+fn manual_door_edit_invalidates_review_and_replanning_never_rebinds_by_name() {
+    let mut session = session();
+    let scope = SelectionScope::new(session.head(), &selection(), region()).unwrap();
+    let old = proposal(
+        &scope,
+        vec![PlannedOperation::MoveObject {
+            id: id("door"),
+            position: Vec3::new(4.0, 0.0, 0.0),
+        }],
+    );
+    let request = old
+        .compile(session.head(), &scope, CommandId::deterministic("old-door"))
+        .unwrap();
+    let review = assistant::prepare(&session, &request, scope.policy(), audit()).unwrap();
+    let approval = review.approve(review.content_hash().unwrap()).unwrap();
+    let mut doc = session
+        .head()
+        .corrections
+        .gameplay
+        .as_deref()
+        .unwrap()
+        .clone();
+    doc.objects
+        .iter_mut()
+        .find(|o| o.id == id("door"))
+        .unwrap()
+        .position = Vec3::new(2.0, 0.0, 0.0);
+    let request = session
+        .head()
+        .prepare_gameplay(Some(doc.clone()), CommandId::deterministic("human-door"))
+        .unwrap();
+    session.execute(&request).unwrap();
+    assert!(assistant::apply(&mut session, scope.policy(), &review, &approval).is_err());
+    let fresh = SelectionScope::new(
+        session.head(),
+        &Selection {
+            dialogue_lines: vec![line()],
+            ..Selection::default()
+        },
+        region(),
+    )
+    .unwrap();
+    let plan = proposal(
+        &fresh,
+        vec![PlannedOperation::SetDialogueText {
+            dialogue_id: line().dialogue_id,
+            node_id: line().node_id,
+            text: "New line".into(),
+        }],
+    );
+    let request = plan
+        .compile(
+            session.head(),
+            &fresh,
+            CommandId::deterministic("fresh-line"),
+        )
+        .unwrap();
+    let review = assistant::prepare(&session, &request, fresh.policy(), audit()).unwrap();
+    let approval = review.approve(review.content_hash().unwrap()).unwrap();
+    assistant::apply(&mut session, fresh.policy(), &review, &approval).unwrap();
+    assert_eq!(
+        session
+            .head()
+            .corrections
+            .gameplay
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find(|o| o.id == id("door"))
+            .unwrap()
+            .position,
+        Vec3::new(2.0, 0.0, 0.0)
+    );
+    doc = session
+        .head()
+        .corrections
+        .gameplay
+        .as_deref()
+        .unwrap()
+        .clone();
+    let door = doc.objects.iter_mut().find(|o| o.id == id("door")).unwrap();
+    door.id = id("replacement-door");
+    let request = session
+        .head()
+        .prepare_gameplay(Some(doc), CommandId::deterministic("replace-door"))
+        .unwrap();
+    session.execute(&request).unwrap();
+    assert!(SelectionScope::new(session.head(), &selection(), region()).is_err());
+}
+
+fn add_mara_fixture(session: &mut ZoneEditSession) -> forge_gameplay::GameplayDocument {
+    use forge_gameplay::{ActorDefinition, ActorRole, ItemDefinition};
+    let mut document = session
+        .head()
+        .corrections
+        .gameplay
+        .as_deref()
+        .unwrap()
+        .clone();
+    for (key, dialogue) in [("mara", "dialogue"), ("other-mara", "hidden-dialogue")] {
+        document.actors.push(ActorDefinition {
+            id: id(key),
+            name: "Mara".into(),
+            role: ActorRole::Friendly,
+            position: Vec3::new(1.0, 0.0, 0.0),
+            max_vitality: 100,
+            protection: 0,
+            inventory_capacity: 12,
+            dialogue: Some(id(dialogue)),
+            patrol: vec![],
+            flees_danger: false,
+        });
+    }
+    for (key, name) in [("key", "Door key"), ("private-item", "PRIVATE_ITEM")] {
+        document.items.push(ItemDefinition {
+            rules: None,
+            id: id(key),
+            name: name.into(),
+            max_stack: 1,
+        });
+    }
+    document.objects.push(ObjectDefinition {
+        id: id("pickup"),
+        name: "Key pickup".into(),
+        position: Vec3::ZERO,
+        kind: ObjectKind::Pickup {
+            item: id("key"),
+            quantity: 1,
+        },
+        physics: ObjectPhysics::default(),
+    });
+    let request = session
+        .head()
+        .prepare_gameplay(
+            Some(document.clone()),
+            CommandId::deterministic("linked-fixture"),
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+    document
 }

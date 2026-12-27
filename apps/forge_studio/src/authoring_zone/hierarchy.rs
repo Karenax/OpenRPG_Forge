@@ -17,6 +17,7 @@ pub(crate) fn Hierarchy(
     placement: RwSignal<Option<EntityId>>,
     vegetation: RwSignal<String>,
 ) -> impl IntoView {
+    let documents = use_context::<crate::authoring_documents::DocumentNavigation>();
     let filter = RwSignal::new(String::new());
     let page = RwSignal::new(0_usize);
     let entries = Memo::new(move |_| {
@@ -66,6 +67,10 @@ pub(crate) fn Hierarchy(
                             view! { <li><button title=title
                                 aria-pressed=move || selected.map_or_else(|| placement.get() == placement_id, |selected| selected.get() == active_id).to_string()
                                 on:click=move |_| {
+                                    if let Some(documents) = documents {
+                                        documents.back_to_map();
+                                        documents.reveal_panels();
+                                    }
                                     crate::authoring_brush_pointer::cancel();
                                     crate::authoring_building_projection::selection::cancel();
                                     crate::authoring_assets::placements::selection::cancel();

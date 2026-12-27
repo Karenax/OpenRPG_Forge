@@ -17,7 +17,12 @@ impl CinematicsDefinition {
         document: &GameplayDocument,
         ids: &mut BTreeSet<EntityId>,
     ) -> Result<(), GameplayError> {
-        if self.version != 1 || self.sequences.len() > MAX_CINEMATICS {
+        let needs_script = self
+            .sequences
+            .iter()
+            .any(|sequence| sequence.finish_script.is_some());
+        let version = if needs_script { 2 } else { 1 };
+        if self.version != version || self.sequences.len() > MAX_CINEMATICS {
             return Err(invalid("unsupported version or sequence quota exceeded"));
         }
         for sequence in &self.sequences {
@@ -28,6 +33,12 @@ impl CinematicsDefinition {
                 || sequence.cues.len() > MAX_CINEMATIC_CUES
             {
                 return Err(invalid("invalid sequence identity, name or cue count"));
+            }
+            if sequence
+                .finish_script
+                .is_some_and(|script| document.script_definition(script).is_none())
+            {
+                return Err(invalid("sequence finish script is absent"));
             }
             let mut total_ms = 0_u64;
             for cue in &sequence.cues {

@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use thiserror::Error;
 
+#[path = "world_sketch/calibrated_relief.rs"]
+mod calibrated_relief;
+pub use calibrated_relief::CalibratedReliefSample;
+
 pub const WORLD_SKETCH_SCHEMA: &str = "forge.world-sketch";
 pub const WORLD_SKETCH_SCHEMA_VERSION: u32 = 1;
 pub const VISUAL_VALLEY_WORLD_SKETCH_JSON: &str =

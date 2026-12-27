@@ -1,0 +1,12 @@
+# OpenRPG Forge — validation du bestiaire filaire v10
+
+12 décembre 2026. **Prévisualisation locale, pas une publication.** Dessins 2D paramétriques et lumières issus de Canvas, sans texture de créature ni image de la vidéo de référence. Le dessin et les appuis de Brumaille v9, déjà validés, restent identiques. Le nouveau compositing s'applique à toutes les fiches et au carrousel.
+
+- **Cohérence :** 50 silhouettes, détails, volumes et poses revus par famille. Pose immobile et au moins deux autres positions revues ; correction après première inspection. Contrôles distincts : aile autour du poignet mais ancrée à l'épaule, pied portant la masse avec une direction propre, outil solidaire de la main, matériaux mous déformés sans décrocher de leur support. Les poses sont volontairement des attitudes d'observation, pas des cycles complets de locomotion où chaque créature tournerait en 3D.
+- **Rendu :** [vidéo de Mia](https://x.com/MiaAI_lab/status/2131712513259773964/video/1), média inspecté à 720p, 60 images/s selon la table des échantillons MP4 (5262 images / 87,7 s). Repères : 8–13 s Nacre, membrane bleue ondulante ; 25 s Helix, lumière teintée et particules ; 65–73 s Morrow, couches d'éclairage et volutes. La v10 adapte le fond presque noir, les faisceaux diffus et le halo issu des traits. Le fichier vidéo n'est ni repris sur le site ni redistribué.
+- **Cadence mesurée :** Edge sur le PC de recette. À 1440 × 900, la Raie et Brumaille passent d'environ 30 à 60 appels de dessin par seconde ; 59,59–60 sur la version finale. En mode mobile émulé 390 × 844, 60 sur ces deux cas. p95 entre dessins 16,80 ms ; aucune pause supérieure à 50 ms lors de ces quatre relevés finaux. Ce sont des appels de dessin, pas un relevé de présentation de l'écran ni une garantie sur téléphone réel.
+- **Périmètre :** un script partagé et les références de cache de 52 HTML. Aucune modification du moteur, de l'accueil, des illustrations ou du journal public. Un écart préexistant sur le journal a été exclu de la recette de publication.
+- **Comparateur autonome :** les 51 créatures sont navigables ; ancienne et nouvelle pose utilisent la même horloge en lecture, avec leurs cadences respectives, et restent inspectables au curseur. Fichier d'aperçu indépendant du site, sans connexion nécessaire.
+
+Fichier contrôlé : `assets/bestiaire.js` v10, SHA-256 `b236a9a34498df158854681e7522fcb2536795ea19d855277087c6fa40f0521b`.
+

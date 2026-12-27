@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "fallback": "fr",
+  "languages": {
+    "fr": {
+      "audit.legacy": {"other": "Archive historique : acteur et horodatage non disponibles."},
+      "audit.human": {"other": "Auteur humain : {subject} · {time}"},
+      "audit.ai": {"other": "Assistant IA : {subject} · {time}"},
+      "audit.local": {"other": "Contrôle local déterministe · {time}"},
+      "audit.invalid_time": {"other": "horodatage non disponible"},
+      "issues.count": {"one": "{count} problème à consulter", "other": "{count} problèmes à consulter"},
+      "settings.profile": {"other": "Profil : {value}"},
+      "settings.subtitles": {"other": "Sous-titres : {value}"},
+      "settings.speaker": {"other": "Nom du locuteur : {value}"},
+      "settings.text_size": {"other": "Taille du texte : {value} %"},
+      "settings.sensitivity": {"other": "Sensibilité : {value} %"},
+      "settings.motion": {"other": "Réduire les mouvements de caméra : {value}"},
+      "settings.forward": {"other": "Avancer : {value}"},
+      "settings.backward": {"other": "Reculer : {value}"},
+      "settings.left": {"other": "Gauche : {value}"},
+      "settings.right": {"other": "Droite : {value}"},
+      "settings.language": {"other": "Langue : {value}"},
+      "settings.master": {"other": "Volume général : {value} %"},
+      "settings.voice": {"other": "Voix : {value} %"},
+      "settings.music": {"other": "Musique : {value} %"},
+      "settings.effects": {"other": "Effets : {value} %"},
+      "settings.yes": {"other": "Oui"},
+      "settings.no": {"other": "Non"},
+      "settings.save": {"other": "Enregistrer"},
+      "settings.reset": {"other": "Valeurs initiales"},
+      "settings.cancel": {"other": "Annuler les modifications"},
+      "settings.close": {"other": "Fermer"}
+      ,"key.arrow_up": {"other": "Flèche haut"}
+      ,"key.arrow_down": {"other": "Flèche bas"}
+      ,"key.arrow_left": {"other": "Flèche gauche"}
+      ,"key.arrow_right": {"other": "Flèche droite"}
+    },
+    "en": {
+      "audit.legacy": {"other": "Historical archive: author and timestamp unavailable."},
+      "audit.human": {"other": "Human author: {subject} · {time}"},
+      "audit.ai": {"other": "AI assistant: {subject} · {time}"},
+      "audit.local": {"other": "Deterministic local check · {time}"},
+      "audit.invalid_time": {"other": "timestamp unavailable"},
+      "issues.count": {"one": "{count} issue to review", "other": "{count} issues to review"},
+      "settings.profile": {"other": "Profile: {value}"},
+      "settings.subtitles": {"other": "Subtitles: {value}"},
+      "settings.speaker": {"other": "Speaker name: {value}"},
+      "settings.text_size": {"other": "Text size: {value}%"},
+      "settings.sensitivity": {"other": "Sensitivity: {value}%"},
+      "settings.motion": {"other": "Reduce camera motion: {value}"},
+      "settings.forward": {"other": "Forward: {value}"},
+      "settings.backward": {"other": "Back: {value}"},
+      "settings.left": {"other": "Left: {value}"},
+      "settings.right": {"other": "Right: {value}"},
+      "settings.language": {"other": "Language: {value}"},
+      "settings.master": {"other": "Master volume: {value}%"},
+      "settings.voice": {"other": "Voice: {value}%"},
+      "settings.music": {"other": "Music: {value}%"},
+      "settings.effects": {"other": "Effects: {value}%"},
+      "settings.yes": {"other": "Yes"},
+      "settings.no": {"other": "No"},
+      "settings.save": {"other": "Save"},
+      "settings.reset": {"other": "Restore defaults"},
+      "settings.cancel": {"other": "Discard changes"},
+      "settings.close": {"other": "Close"}
+      ,"key.arrow_up": {"other": "Up arrow"}
+      ,"key.arrow_down": {"other": "Down arrow"}
+      ,"key.arrow_left": {"other": "Left arrow"}
+      ,"key.arrow_right": {"other": "Right arrow"}
+    }
+  }
+}

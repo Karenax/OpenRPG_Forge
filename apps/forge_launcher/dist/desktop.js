@@ -138,10 +138,33 @@
     let coopProblem = null;
     let coopPanel = null;
     let coopTimer = null;
+    // The host's explicit choice between the two campaign copies stays local
+    // until the launcher command carries it.
+    let recoveryChoice = 'committed';
+    let recoveryConfirmed = false;
+    let recoveryPinsShown = null;
+    // The guest's own short address stays in memory only, to seed the retry
+    // after its client exits. The chosen code is never kept or restored.
+    let guestReturn = null;
 
     function entryZone() {
       return game.modules.flatMap(module => module.zones).find(zone =>
         zone.selection.module_id === game.entry.module_id && zone.selection.area_id === game.entry.area_id);
+    }
+
+    // The slot and its reviewed hash stay with the starting map. The resident
+    // map is display-only, and must belong to that same admitted module.
+    function soloResumeDescription(zone) {
+      if (!zone?.resident_area_id || !canLaunchZone(zone, true)) return resumeDescription(zone);
+      const source = game.modules.find(module => module.zones.includes(zone));
+      const matches = source?.zones.filter(candidate =>
+        candidate.selection.module_id === zone.selection.module_id &&
+        candidate.selection.area_id === zone.resident_area_id);
+      const name = matches?.length === 1 ? matches[0].name?.trim() : '';
+      if (!name) return resumeDescription(zone);
+      return zone.pending_resume
+        ? `Une reprise est en attente sur « ${name} ». Choisissez Reprendre.`
+        : `Dernière sauvegarde : « ${name} ». Choisissez Reprendre pour continuer.`;
     }
 
     function zoneFor(choice) {
@@ -193,6 +216,9 @@
           return;
         }
         trackedLaunch = null;
+        // A normal client exit says nothing about admission: bring the guest
+        // back to its address, never to the invitation code.
+        const returned = guestReturn?.launchId === launchId ? guestReturn.gameId : null;
         if (status.state === 'superseded') {
           setLaunchStatus('Le suivi de ce lancement a changé. Les sauvegardes vont être vérifiées.');
         } else if (status.success) {
@@ -200,7 +226,7 @@
         } else {
           setLaunchStatus('Le programme du jeu s’est arrêté avec une erreur. Consultez le journal game dans le dossier de données utilisateur.');
         }
-        await refresh();
+        await refresh(returned);
       } catch (error) {
         if (trackedLaunch !== launchId) return;
         setLaunchStatus(`Impossible de suivre le jeu : ${String(error)}. Nouvel essai automatique.`);
@@ -309,7 +335,7 @@
       selections.set(start, null);
       const resumeEntry = button(panel, 'Reprendre', 'button');
       selections.set(resumeEntry, {resume: true});
-      const notice = resumeDescription(entryZone());
+      const notice = soloResumeDescription(entryZone());
       const status = appendText(panel, 'p', launchStatus === 'Prêt à jouer.' && notice ? notice : launchStatus);
       status.setAttribute('role', 'status');
       status.id = 'standalone-launch-status';
@@ -349,10 +375,10 @@
         selections.set(play, {module, select});
         const resume = button(item, 'Reprendre cette carte', 'button');
         selections.set(resume, {module, select, resume: true});
-        const saveStatus = appendText(item, 'p', resumeDescription(module.zones[select.selectedIndex]));
+        const saveStatus = appendText(item, 'p', soloResumeDescription(module.zones[select.selectedIndex]));
         saveStatus.setAttribute('role', 'status');
         select.addEventListener('change', () => {
-          saveStatus.textContent = resumeDescription(module.zones[select.selectedIndex]);
+          saveStatus.textContent = soloResumeDescription(module.zones[select.selectedIndex]);
           updateControls();
         });
         list.append(item);
@@ -439,9 +465,40 @@
       const forwarding = appendText(portField, 'p', 'Sur le routeur, redirigez ce port UDP vers l’adresse locale de ce PC et gardez le même port.');
       forwarding.id = 'cooperative-forwarding';
       port.setAttribute('aria-describedby', forwarding.id);
-      const recoveryNote = appendText(panel, 'p', 'Une écriture a été interrompue. La partie repartira de la dernière sauvegarde validée et le fichier partiel sera conservé.');
+      const recoveryNote = appendText(panel, 'p', 'Deux copies de la campagne ont été trouvées. Choisissez celle à reprendre ; les deux seront archivées avant toute modification.');
       recoveryNote.id = 'cooperative-recovery';
       recoveryNote.hidden = true;
+      const recoveryField = appendText(panel, 'div', '', 'setting');
+      recoveryField.id = 'cooperative-recovery-choice';
+      recoveryField.setAttribute('role', 'radiogroup');
+      recoveryField.setAttribute('aria-labelledby', recoveryNote.id);
+      recoveryField.hidden = true;
+      const recoveryOption = (id, label) => {
+        const option = appendText(recoveryField, 'label', '', 'check');
+        const input = document.createElement('input');
+        input.type = 'radio';
+        input.name = 'cooperative-recovery';
+        input.id = id;
+        input.value = id === 'cooperative-recovery-committed' ? 'committed' : 'interrupted';
+        option.append(input);
+        appendText(option, 'span', label);
+        const hash = appendText(option, 'span', '');
+        hash.id = `${id}-hash`;
+        return {input, hash};
+      };
+      const validatedCopy = recoveryOption('cooperative-recovery-committed', 'Sauvegarde validée');
+      const interruptedCopy = recoveryOption('cooperative-recovery-interrupted', 'Copie interrompue');
+      const recoveryWarning = appendText(recoveryField, 'p', 'La copie interrompue peut contenir des modifications non confirmées.');
+      recoveryWarning.id = 'cooperative-recovery-warning';
+      const recoveryConfirmField = appendText(recoveryField, 'div', '', 'check');
+      const recoveryConfirm = document.createElement('input');
+      recoveryConfirm.type = 'checkbox';
+      recoveryConfirm.id = 'cooperative-recovery-confirm';
+      recoveryConfirmField.append(recoveryConfirm);
+      const recoveryConfirmLabel = document.createElement('label');
+      recoveryConfirmLabel.htmlFor = recoveryConfirm.id;
+      recoveryConfirmLabel.textContent = 'J’ai examiné les deux copies et je confirme restaurer la copie interrompue.';
+      recoveryConfirmField.append(recoveryConfirmLabel);
       const hostActions = appendText(panel, 'div', '', 'cooperative-host-actions');
       const open = button(hostActions, 'Héberger', 'button primary');
       const fresh = button(hostActions, 'Nouvelle campagne', 'button');
@@ -472,6 +529,7 @@
       copyStatus.setAttribute('role', 'status');
 
       const serverPanel = appendText(panel, 'section', '', 'cooperative-server');
+      serverPanel.id = 'cooperative-server';
       const serverHeading = appendText(serverPanel, 'h3', 'État du serveur');
       serverHeading.id = 'cooperative-server-heading';
       serverPanel.setAttribute('aria-labelledby', serverHeading.id);
@@ -509,6 +567,7 @@
       input.autocomplete = 'off';
       input.required = true;
       input.maxLength = 4200;
+      if (guestReturn && guestReturn.gameId === game.game_id) input.value = guestReturn.address;
       label.htmlFor = input.id;
       field.append(input);
       const joinError = appendText(field, 'p', '', 'cooperative-error');
@@ -521,6 +580,7 @@
       guestCode.id = 'cooperative-join-code';
       guestCode.type = 'password';
       guestCode.autocomplete = 'off';
+      guestCode.setAttribute('aria-describedby', joinError.id);
       guestCodeLabel.htmlFor = guestCode.id;
       guestCodeField.append(guestCode);
       const join = button(form, 'Rejoindre', 'button primary');
@@ -530,15 +590,28 @@
       status.setAttribute('role', 'status');
       status.id = 'cooperative-status';
       coopPanel = {open, fresh, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, hostError, joinError,
+        guestAddress: input, guestCode,
         serverPanel, facts, hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
-        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp};
+        recoveryNote, recoveryField, validatedCopy, interruptedCopy, recoveryWarning, recoveryConfirmField, recoveryConfirm,
+        capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp};
       if (coopState) coopState = {...coopState, server: null};
 
       scope.addEventListener('change', showCoopStatus);
       capacity.addEventListener('change', showCoopStatus);
       guestSeat.addEventListener('change', showCoopStatus);
+      const chooseRecovery = choice => {
+        recoveryChoice = choice;
+        if (choice === 'committed') recoveryConfirmed = false;
+        showCoopStatus();
+      };
+      validatedCopy.input.addEventListener('change', () => chooseRecovery('committed'));
+      interruptedCopy.input.addEventListener('change', () => chooseRecovery('interrupted'));
+      recoveryConfirm.addEventListener('change', () => {
+        recoveryConfirmed = recoveryConfirm.checked;
+        showCoopStatus();
+      });
       const host = (newCampaign = false) => {
-        if (open.disabled || open.hidden) return;
+        if ((newCampaign ? fresh : open).disabled || open.hidden) return;
         const onNetwork = scope.value !== 'computer';
         const destination = onNetwork ? address.value?.trim() : null;
         if (onNetwork && !destination) {
@@ -566,6 +639,7 @@
         if (recovery && !newCampaign) {
           const command = {kind: 'recover-cooperative', address: destination, recovery, code};
           command.player_count = playerCount;
+          if (recoveryChoice === 'interrupted') command.restore = 'interrupted';
           if (internet) command.internet = internet;
           askCooperative(command);
         } else if (internet) {
@@ -624,23 +698,52 @@
       if (!coopPanel) return;
       const {open, fresh, play, stop, invitationField, code, copy, replaceCode, disconnectGuest, copyStatus, join, status, hostError, joinError,
         hostOptions, scope, address, addressField, publicAddress, internetField, port, portField,
-        recoveryNote, capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp} = coopPanel;
+        recoveryNote, recoveryField, validatedCopy, interruptedCopy, recoveryWarning, recoveryConfirmField, recoveryConfirm,
+        capacity, campaignHint, inviteChoice, guestSeat, hostCode, inviteLabel, shareHelp} = coopPanel;
       const hosted = !!coopState?.hosted;
       const stopping = !!coopState?.stopping;
       if (hosted && Array.from(capacity.options).some(option => Number(option.value) === coopState.player_count)) capacity.value = String(coopState.player_count);
       const playerCount = Number(capacity.value);
       const checkingCampaign = !hosted && (coopState?.player_count ?? 2) !== playerCount;
-      const canRecover = !hosted && !!cooperativeRecovery(playerCount);
+      const recovery = !hosted ? cooperativeRecovery(playerCount) : null;
+      const canRecover = !!recovery;
+      if (!canRecover) {
+        recoveryPinsShown = null;
+        recoveryChoice = 'committed';
+        recoveryConfirmed = false;
+      } else {
+        const pins = `${recovery.committed}:${recovery.interrupted}`;
+        if (recoveryPinsShown !== pins) {
+          recoveryPinsShown = pins;
+          recoveryChoice = 'committed';
+          recoveryConfirmed = false;
+        }
+      }
+      const interruptedChosen = canRecover && recoveryChoice === 'interrupted';
       campaignHint.hidden = false;
       recoveryNote.hidden = !canRecover;
-      const openLabel = canRecover ? 'Reprendre la sauvegarde' : 'Héberger';
+      recoveryField.hidden = !canRecover;
+      recoveryWarning.hidden = !interruptedChosen;
+      recoveryConfirmField.hidden = !interruptedChosen;
+      recoveryConfirm.checked = interruptedChosen && recoveryConfirmed;
+      if (canRecover) {
+        const shortHash = hash => typeof hash === 'string' ? hash.slice(0, 16) : '';
+        validatedCopy.input.checked = !interruptedChosen;
+        interruptedCopy.input.checked = interruptedChosen;
+        validatedCopy.hash.textContent = `Empreinte ${shortHash(recovery.committed)}`;
+        interruptedCopy.hash.textContent = `Empreinte ${shortHash(recovery.interrupted)}`;
+      }
+      const baseDisabled = !coopState || coopBusy || checkingCampaign;
+      const openLabel = canRecover
+        ? (interruptedChosen ? 'Restaurer la copie interrompue' : 'Reprendre la sauvegarde')
+        : 'Héberger';
       if (open.textContent !== openLabel) open.textContent = openLabel;
       if (canRecover) open.setAttribute('aria-describedby', recoveryNote.id);
       else open.removeAttribute('aria-describedby');
       open.hidden = hosted;
-      open.disabled = !coopState || coopBusy || checkingCampaign;
+      open.disabled = baseDisabled || (interruptedChosen && !recoveryConfirmed);
       fresh.hidden = hosted;
-      fresh.disabled = open.disabled;
+      fresh.disabled = baseDisabled;
       fresh.setAttribute('aria-describedby', campaignHint.id);
       hostOptions.hidden = hosted;
       addressField.hidden = scope.value === 'computer';
@@ -697,7 +800,32 @@
     function showCooperativeServer(hosted) {
       const {serverPanel, facts} = coopPanel;
       serverPanel.hidden = !hosted;
-      if (!hosted) return;
+      const diagnostics = status => {
+        const stamp = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+        const simulated = status?.simulation ? stamp(status.simulation_sampled_at_ms) : null;
+        const resources = status?.resources;
+        const interval = Number.isFinite(resources?.cpu_percent_one_core) ? resources?.cpu_interval : null;
+        const values = {
+          simulationSampledAtMs: simulated,
+          cpuIntervalStartMs: interval ? stamp(interval.start_ms) : null,
+          cpuIntervalEndMs: interval ? stamp(interval.end_ms) : null,
+        };
+        for (const [key, value] of Object.entries(values)) {
+          if (value === null) delete serverPanel.dataset[key];
+          else serverPanel.dataset[key] = value;
+        }
+        const text = [
+          values.simulationSampledAtMs !== null && `simulation_sampled_at_ms=${values.simulationSampledAtMs}`,
+          values.cpuIntervalStartMs !== null && `cpu_interval_start_ms=${values.cpuIntervalStartMs}`,
+          values.cpuIntervalEndMs !== null && `cpu_interval_end_ms=${values.cpuIntervalEndMs}`,
+        ].filter(Boolean).join(';');
+        if (status?.timing_diagnostics === true && text) serverPanel.setAttribute('aria-description', text);
+        else serverPanel.removeAttribute('aria-description');
+      };
+      if (!hosted) {
+        diagnostics(null);
+        return;
+      }
 
       const {simulation, resources} = coopState?.server || {};
       const network = simulation?.network;
@@ -738,6 +866,7 @@
       for (const [key, label] of Object.entries(values)) {
         if (facts[key].textContent !== label) facts[key].textContent = label;
       }
+      diagnostics(coopState?.server);
     }
 
     async function pollCooperative() {
@@ -751,7 +880,7 @@
           if (!coopBusy) coopState = response;
         } catch (error) {
           if (!coopBusy) {
-            coopProblem ??= {form: 'host', message: errorMessage(error)};
+            coopProblem ??= {form: 'host', message: cooperativeFailureMessage(error, 'host')};
             if (coopState) coopState = {...coopState, server: null};
           }
         }
@@ -760,28 +889,93 @@
       if (coopPanel && coopTimer === null) coopTimer = setTimeout(pollCooperative, 1000);
     }
 
+    function canFocusCooperative() {
+      return location.hash === '#multijoueur' && !closing && !exitDialog.open &&
+        !coopBusy && trackedLaunch === null && document.hasFocus();
+    }
+
+    // The document store and the runtime report internal diagnostics. Keep the
+    // one known English lock, and replace the runtime's `Error:` line with a
+    // cause-neutral recovery path. A typed native cause is still required to
+    // name the port, the address or the network without guessing.
+    const campaignLockedReason = 'document is open for editing in another session';
+    const campaignLockedMessage =
+      'Cette campagne est déjà ouverte dans une autre session. Fermez l’autre partie ou attendez qu’elle ait fini de s’ouvrir, puis réessayez.';
+    const cooperativeFailureMessages = {
+      join: 'La partie n’a pas pu être rejointe. Vérifiez l’adresse d’invitation et la connexion réseau, puis réessayez.',
+      internet: 'La partie n’a pas pu s’ouvrir. Vérifiez l’adresse de ce PC et la connexion réseau, puis réessayez avec un autre port UDP.',
+      lan: 'La partie n’a pas pu s’ouvrir. Vérifiez l’adresse de ce PC et la connexion au réseau local, puis réessayez.',
+      host: 'La partie n’a pas pu s’ouvrir. Vérifiez la version du jeu installé, puis rouvrez le lanceur et réessayez.',
+    };
+    function cooperativeFailureMessage(error, context, command = {}) {
+      const message = errorMessage(error).trim();
+      if (message === campaignLockedReason || message === `Error: "${campaignLockedReason}"`) {
+        return campaignLockedMessage;
+      }
+      const repeatsCredential = [command.code, command.invitation]
+        .some(value => typeof value === 'string' && value.length > 0 && message.includes(value));
+      return message.startsWith('Error:') || repeatsCredential
+        ? cooperativeFailureMessages[context] ?? cooperativeFailureMessages.host
+        : message;
+    }
+
     async function askCooperative(command) {
-      if (coopBusy) return;
+      if (coopBusy || !coopPanel) return;
+      const panel = coopPanel;
+      const origin = document.activeElement;
+      const joining = command.kind === 'join-local-cooperative';
+      const hosting = !coopState?.hosted && (command.kind.startsWith('host-') || command.kind === 'recover-cooperative');
+      const failureContext = joining ? 'join'
+        : command.internet ? 'internet'
+          : command.address ? 'lan' : 'host';
+      const fromForm = joining ? [panel.join, panel.guestAddress, panel.guestCode].includes(origin)
+        : hosting && [panel.open, panel.fresh, panel.address, panel.publicAddress, panel.port, panel.hostCode].includes(origin);
+      const sameGuest = () => joining && panel.guestAddress.value.trim() === command.invitation &&
+        (command.code === undefined || (panel.guestCode.value ?? '') === command.code);
+      let focusTarget = null;
       coopBusy = true;
       coopProblem = null;
       showCoopStatus();
+      // Disabling the submitter can move focus to the body before the native reply.
+      const waitingFocus = document.activeElement;
+      const stillHere = () => fromForm && panel === coopPanel && document.activeElement === waitingFocus &&
+        (waitingFocus === origin || waitingFocus === document.body);
       try {
         const response = await invoke('execute_launcher_command', {command});
         if (response.kind === 'cooperative-status') {
           coopState = response;
+          if (hosting && response.hosted && !response.stopping) focusTarget = panel.play;
         } else if (response.kind === 'launch-started' && Number.isSafeInteger(response.launch_id) && response.launch_id > 0) {
           trackedLaunch = response.launch_id;
+          if (sameGuest()) {
+            // A short address is the invitation to keep for a retry; a pasted
+            // full code carries the admission key and the chosen code is a
+            // secret, so neither stays on screen.
+            const retry = command.code === undefined ? '' : command.invitation;
+            panel.guestCode.value = '';
+            if (!retry) panel.guestAddress.value = '';
+            guestReturn = stillHere() && !exitDialog.open && !closing
+              ? {gameId: game?.game_id ?? null, launchId: trackedLaunch, address: retry}
+              : null;
+          }
           setLaunchStatus('Consultez l’état de la connexion dans le jeu.');
           scheduleLaunchObservation(trackedLaunch);
         } else {
           throw new Error(response.reason || 'La demande n’a pas abouti.');
         }
       } catch (error) {
-        const form = command.kind === 'join-local-cooperative' ? 'join' : 'host';
-        coopProblem = {form, message: errorMessage(error)};
+        guestReturn = null;
+        coopProblem = {form: joining ? 'join' : 'host', message: cooperativeFailureMessage(error, failureContext, command)};
+        if (sameGuest()) {
+          focusTarget = command.code === undefined ? panel.guestAddress : panel.guestCode;
+        }
       } finally {
         coopBusy = false;
         showCoopStatus();
+        if (focusTarget && stillHere() && canFocusCooperative() &&
+            focusTarget.isConnected && !focusTarget.hidden && !focusTarget.disabled) {
+          focusTarget.focus();
+        }
       }
     }
 
@@ -983,7 +1177,7 @@
       return refresh();
     }
 
-    async function refresh() {
+    async function refresh(guestGameId = null) {
       const request = ++generation;
       game = null;
       problem = '';
@@ -996,6 +1190,7 @@
           throw new Error(response.reason || 'La vérification du jeu a échoué.');
         }
         game = response.game;
+        if (guestReturn && guestReturn.gameId !== game.game_id) guestReturn = null;
         legacyInstallationFound = response.legacy_installation_found === true;
         brand.textContent = game.title;
         if (typeof game.presentation?.icon === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(game.presentation.icon)) {
@@ -1014,6 +1209,10 @@
         if (request === generation) {
           loading = false;
           render();
+          if (guestGameId && game?.game_id === guestGameId && coopPanel && canFocusCooperative() &&
+              document.activeElement === document.body && coopPanel.guestAddress.isConnected) {
+            coopPanel.guestAddress.focus();
+          }
         }
       }
     }

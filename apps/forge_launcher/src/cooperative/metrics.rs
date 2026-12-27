@@ -5,11 +5,18 @@ use forge_delivery::cooperative_status::{
     unix_millis,
 };
 use forge_launcher_frontend::CooperativeResources;
+#[cfg(all(windows, feature = "standalone"))]
+use forge_launcher_frontend::CpuInterval;
 use std::{
     net::UdpSocket,
     path::Path,
     time::{Duration, Instant},
 };
+
+pub(super) struct StatusSample {
+    pub(super) sampled_at_ms: u64,
+    pub(super) simulation: SimulationStatus,
+}
 
 pub(super) struct AttachedObservation {
     reader: StatusReader,
@@ -56,12 +63,12 @@ impl AttachedObservation {
         }
     }
 
-    pub(super) fn latest(&mut self) -> Option<SimulationStatus> {
+    pub(super) fn latest(&mut self) -> Option<StatusSample> {
         if let Ok(Some(sample)) = self.reader.receive() {
             self.record(&sample);
         }
         let _ = self.request();
-        current_status(&self.current, unix_millis()?)
+        current_status(self.current.as_ref(), unix_millis()?)
     }
 }
 
@@ -88,7 +95,7 @@ impl Observation {
         ))
     }
 
-    pub(super) fn latest(&mut self, pid: u32) -> Option<SimulationStatus> {
+    pub(super) fn latest(&mut self, pid: u32) -> Option<StatusSample> {
         let now = unix_millis()?;
         let mut bytes = [0; MAX_DATAGRAM + 1];
         for _ in 0..16 {
@@ -102,7 +109,7 @@ impl Observation {
                 self.accept(sample, pid, now);
             }
         }
-        current_status(&self.current, now)
+        current_status(self.current.as_ref(), now)
     }
 
     fn accept(&mut self, sample: Datagram, pid: u32, now: u64) {
@@ -123,21 +130,31 @@ fn accept(current: &mut Option<Datagram>, sample: Datagram, token: Token, pid: u
     }
 }
 
-fn current_status(current: &Option<Datagram>, now: u64) -> Option<SimulationStatus> {
+fn current_status(current: Option<&Datagram>, now: u64) -> Option<StatusSample> {
     current
-        .as_ref()
         .filter(|latest| fresh(latest.sampled_at_ms, now))
-        .map(|latest| latest.simulation.clone())
+        .map(|latest| StatusSample {
+            sampled_at_ms: latest.sampled_at_ms,
+            simulation: latest.simulation.clone(),
+        })
 }
 
 fn fresh(sample: u64, now: u64) -> bool {
     sample <= now && now - sample <= MAX_AGE_MS
 }
 
+#[cfg(all(windows, feature = "standalone"))]
+#[derive(Clone, Copy)]
+struct CpuSample {
+    at: Instant,
+    wall_ms: Option<u64>,
+    total: Duration,
+}
+
 #[derive(Default)]
 pub(super) struct ResourceProbe {
     #[cfg(all(windows, feature = "standalone"))]
-    previous: Option<(std::time::Instant, std::time::Duration)>,
+    previous: Option<CpuSample>,
 }
 
 impl ResourceProbe {
@@ -151,18 +168,31 @@ impl ResourceProbe {
         let resident_bytes = process.as_ref().and_then(|handle| {
             u64::try_from(handle.GetProcessMemoryInfo().ok()?.WorkingSetSize).ok()
         });
-        let cpu_percent_one_core = process.as_ref().and_then(|handle| {
+        let cpu = process.as_ref().and_then(|handle| {
+            let at = Instant::now();
+            let wall_ms = unix_millis();
             let (_, _, kernel, user) = handle.GetProcessTimes().ok()?;
             let units = u64::from(kernel).saturating_add(u64::from(user));
             let total = Duration::from_nanos(units.saturating_mul(100));
-            let now = Instant::now();
-            let (previous_time, previous_total) = self.previous.replace((now, total))?;
-            let wall = now.duration_since(previous_time);
+            let previous = self.previous.replace(CpuSample { at, wall_ms, total })?;
+            let wall = at.duration_since(previous.at);
             if wall.is_zero() {
                 return None;
             }
-            Some(100.0 * total.checked_sub(previous_total)?.as_secs_f64() / wall.as_secs_f64())
+            let percent =
+                100.0 * total.checked_sub(previous.total)?.as_secs_f64() / wall.as_secs_f64();
+            let interval = match (previous.wall_ms, wall_ms) {
+                (Some(start_ms), Some(end_ms))
+                    if end_ms > start_ms
+                        && u128::from(end_ms - start_ms).abs_diff(wall.as_millis()) <= 10 =>
+                {
+                    Some(CpuInterval { start_ms, end_ms })
+                }
+                _ => None,
+            };
+            Some((percent, interval))
         });
+        let (cpu_percent_one_core, cpu_interval) = cpu.unzip();
         let campaign_free_bytes = campaign.to_str().and_then(|directory| {
             let mut free = 0;
             winsafe::GetDiskFreeSpaceEx(Some(directory), Some(&mut free), None, None).ok()?;
@@ -170,6 +200,7 @@ impl ResourceProbe {
         });
         CooperativeResources {
             cpu_percent_one_core,
+            cpu_interval: cpu_interval.flatten(),
             resident_bytes,
             campaign_free_bytes,
         }
@@ -217,6 +248,10 @@ mod tests {
         assert!(observation.current.is_none());
         observation.accept(sample(4, destination.nonce, now), 4, now);
         observation.accept(sample(4, destination.nonce, now - 1), 4, now);
+        let current = current_status(observation.current.as_ref(), now).unwrap();
+        assert_eq!(current.sampled_at_ms, now);
+        assert_eq!(current.simulation.step_p99_us, 800);
+        assert!(current_status(observation.current.as_ref(), now + MAX_AGE_MS + 1).is_none());
         assert_eq!(observation.current.unwrap().sampled_at_ms, now);
     }
 }

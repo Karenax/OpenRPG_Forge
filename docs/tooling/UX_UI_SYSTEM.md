@@ -62,6 +62,29 @@ Utiliser les contrôles existants `Test-StudioGoldContrast.mjs` et
 `Test-StudioGoldLayout.mjs` lorsque le changement les concerne ; aucun nouveau
 contrôle heuristique n'est ajouté au build Rust ni aux critères de gate.
 
+## Résolutions de test du projet
+
+Depuis le 26 décembre 2026, la résolution minimale de test est 1080p. Toute validation visuelle d’OpenRPG Forge couvre les trois
+formats 16:9 suivants sur chaque surface touchée, y compris les écrans secondaires,
+les dialogues, le launcher et le jeu exporté quand ils sont concernés.
+
+| Format | Surface utile en pixels |
+| --- | --- |
+| 1080p | 1920 × 1080 |
+| 1440p | 2560 × 1440 |
+| 4K UHD | 3840 × 2160 |
+
+Les scripts partagent la [liste des tailles en pixels](../../scripts/forge-ui-resolutions.json).
+Rejouer le même parcours et relever la taille intérieure obtenue, l’échelle système,
+le zoom ou le facteur de rendu applicable. Vérifier la lisibilité, les commandes
+au clavier et à la souris, les débordements, le cadrage et la correspondance entre
+clic et objet affiché. Examiner les captures à leur taille réelle. Le zoom et la mise à l’échelle peuvent réduire la surface logique en pixels CSS.
+
+Consigner par format et par surface le résultat et la méthode (fenêtre native,
+surface émulée ou rendu hors écran). Un redimensionnement de capture ne compte pas.
+Signaler les formats non exécutés et les écarts. Une émulation ne qualifie ni
+la performance GPU native ni l’affichage physique sur moniteur 4K.
+
 ## Audit complet sur demande
 
 « audit UX complet » déclenche `ux-visual-audit` : périmètre, écrans accessibles,

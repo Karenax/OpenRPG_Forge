@@ -16,6 +16,8 @@ mod game_export_form;
 mod game_form;
 mod game_visuals;
 mod module_import;
+mod passage_form;
+mod passages;
 
 #[derive(Clone, Copy)]
 struct Creation {
@@ -53,6 +55,7 @@ impl Creation {
                             WorkspaceAction::Undo
                                 | WorkspaceAction::Redo
                                 | WorkspaceAction::ConfigureGame { .. }
+                                | WorkspaceAction::ConfigurePassages { .. }
                         );
                         let details = if describe {
                             game_form::describe_workspace_change(
@@ -205,6 +208,7 @@ pub(super) fn CreateControls(
                   <module_import::ModuleImportControls controls=controls blocked=Signal::derive(move || game_draft_dirty.get() || controls.pending.get().is_some())/>
                   <game::GameControls state=state controls=controls draft_dirty=game_draft_dirty selected=game_project/>
                   <fieldset disabled=move || game_draft_dirty.get() || controls.pending.get().is_some()>
+                    <passages::PassageControls controls=controls selected=selected project=game_project/>
                     <super::history::HistoryControls state=state send=Callback::new(move |request| controls.send(request, None))/>
                     <p>"L’annulation et le rétablissement concernent la dernière opération de tout l’espace de travail."</p>
                     <button type="button" on:click=move |_| controls.review(WorkspaceAction::Undo, "Examiner l’annulation dans l’espace de travail".into())>"Examiner l’annulation de l’espace de travail"</button>

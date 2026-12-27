@@ -102,6 +102,7 @@ fn fixture_narrative() -> NarrativeDefinition {
         }],
         quests: vec![QuestFlow {
             quest: id("quest"),
+            scope: QuestScope::Group,
             prerequisites: vec![],
             solutions: vec![
                 QuestSolution {
@@ -356,6 +357,49 @@ fn prerequisites_prevent_acceptance_and_cycles_are_rejected() {
 }
 
 #[test]
+fn group_scope_stays_implicit_and_personal_scope_is_a_functional_choice() {
+    let mut document = fixture();
+    let group = serde_json::to_value(document.narrative.as_ref().unwrap()).unwrap();
+    assert!(group["quests"][0].get("scope").is_none());
+    let legacy: NarrativeDefinition = serde_json::from_value(group).unwrap();
+    assert_eq!(legacy.quests[0].scope, QuestScope::Group);
+    let group_hash = document.functional_hash().unwrap();
+    document.narrative.as_mut().unwrap().quests[0].scope = QuestScope::Personal;
+    let personal = serde_json::to_value(document.narrative.as_ref().unwrap()).unwrap();
+    assert_eq!(personal["quests"][0]["scope"], "personal");
+    assert_ne!(group_hash, document.functional_hash().unwrap());
+    let reopened: NarrativeDefinition = serde_json::from_value(personal).unwrap();
+    assert_eq!(reopened.quests[0].scope, QuestScope::Personal);
+}
+
+#[test]
+fn untouched_personal_progress_is_available_for_every_actor_and_absent_from_saves() {
+    let mut document = fixture();
+    document.narrative.as_mut().unwrap().quests[0].scope = QuestScope::Personal;
+    let game = session(document.clone());
+    assert_eq!(
+        game.quest_status_for(id("player"), id("quest")),
+        Some(QuestStatus::Available)
+    );
+    assert_eq!(
+        game.quest_status_for(id("giver"), id("quest")),
+        Some(QuestStatus::Available)
+    );
+    assert!(
+        game.state()
+            .narrative
+            .as_ref()
+            .unwrap()
+            .personal_quests
+            .is_empty()
+    );
+    let bytes = game.save_bytes().unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(saved["state"]["narrative"].get("personal_quests").is_none());
+    assert!(GameSession::resume(document, game.source_hash(), &bytes, false).is_ok());
+}
+
+#[test]
 fn explicit_adoption_preserves_choice_identity_text_and_links() {
     let mut document = fixture();
     let flow = document.narrative.as_mut().unwrap().quests.remove(0);
@@ -375,4 +419,67 @@ fn explicit_adoption_preserves_choice_identity_text_and_links() {
         solution: id("reason"),
     }];
     assert_eq!(adopted.dialogues[0].nodes[0].choices[2], expected);
+}
+
+#[test]
+fn item_absence_is_detected_in_each_condition_surface_and_rejects_missing_references() {
+    let nested = Condition::All {
+        conditions: vec![Condition::Any {
+            conditions: vec![
+                Condition::LacksItem { item: id("proof") },
+                Condition::Always,
+            ],
+        }],
+    };
+    let base = fixture();
+    assert!(!base.uses_lacks_item_condition());
+    let mut document = base.clone();
+    document.dialogues[0].nodes[0].choices[0].condition = nested.clone();
+    assert!(document.uses_lacks_item_condition());
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let decoded: GameplayDocument = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, document);
+    let game = session(decoded);
+    assert!(game.condition(id("player"), &Condition::LacksItem { item: id("proof") }));
+    assert!(!game.condition(
+        id("missing-actor"),
+        &Condition::LacksItem { item: id("proof") }
+    ));
+    let mut document = base.clone();
+    document.narrative.as_mut().unwrap().quests[0].solutions[0].condition = nested.clone();
+    assert!(document.uses_lacks_item_condition());
+    let mut document = base.clone();
+    document.narrative.as_mut().unwrap().quests[0].failure_condition = Some(nested.clone());
+    assert!(document.uses_lacks_item_condition());
+    let mut document = base.clone();
+    let mut simulation = SimulationDefinition::default();
+    simulation.abilities.push(AbilityDefinition {
+        id: id("ability"),
+        name: "Ability".into(),
+        target: AbilityTarget::SelfOnly,
+        range_m: 0.0,
+        condition: nested.clone(),
+        stamina_cost: 0,
+        item_costs: vec![],
+        effects: vec![],
+    });
+    document.simulation = Some(simulation);
+    assert!(document.uses_lacks_item_condition());
+    let mut document = base.clone();
+    let mut simulation = SimulationDefinition::default();
+    simulation.encounters.push(EncounterDefinition {
+        id: id("encounter"),
+        name: "Encounter".into(),
+        event: id("event"),
+        participants: vec![],
+        condition: nested,
+        rearm: EncounterRearm::Once,
+    });
+    document.simulation = Some(simulation);
+    assert!(document.uses_lacks_item_condition());
+    let mut document = base;
+    document.dialogues[0].nodes[0].choices[0].condition = Condition::LacksItem {
+        item: id("missing-item"),
+    };
+    assert!(GameSession::new(document, ContentHash::from_bytes([30; 32])).is_err());
 }

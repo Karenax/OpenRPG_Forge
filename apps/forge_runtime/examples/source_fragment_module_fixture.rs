@@ -96,6 +96,7 @@ pub(crate) fn create_fixture(
         };
         let request = zone.head().prepare_gameplay_visuals(
             Some(vec![GameplayVisualBinding {
+                animation: None,
                 area_id: zone.head().base.terrain.area_id,
                 entity_id: npc,
                 asset: visual,

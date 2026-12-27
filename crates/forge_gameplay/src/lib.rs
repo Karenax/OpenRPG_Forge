@@ -3,6 +3,7 @@
 
 mod ability_runtime;
 mod actions;
+mod audio;
 mod blueprints;
 mod campaign_inventory;
 mod cinematic_ledger;
@@ -12,10 +13,14 @@ mod cinematics;
 mod container_ledger;
 mod containers;
 mod creator;
+mod dialogue_diagnostics;
 mod document;
 mod environment;
+mod equipment;
+mod experience;
 mod faction_ledger;
 mod faction_observation;
+mod faction_pursuit;
 mod faction_runtime;
 mod factions;
 mod integrity;
@@ -27,6 +32,7 @@ mod narrative_edit;
 mod narrative_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_storage;
+mod party_combat;
 mod presentation_edit;
 mod rules;
 mod save;
@@ -42,26 +48,41 @@ mod temporal_edit;
 mod temporal_integrity;
 mod temporal_schedule;
 mod temporal_validation;
+mod trade_runtime;
 mod validation;
+mod village;
+mod village_memory;
+mod village_response;
+mod village_stock;
 
 pub use actions::{DialogueOption, DialogueView};
+pub use audio::*;
 pub use blueprints::*;
 pub use campaign_inventory::CampaignInventoryTransfer;
 pub use cinematics::*;
 pub use containers::{ContainerDefinition, ContainerState, MAX_INVENTORY_UNITS, TransferDirection};
 pub use creator::*;
+pub use dialogue_diagnostics::{
+    DialogueDiagnostic, DialogueDiagnosticKind, analyze_dialogue, analyze_dialogue_in,
+};
 pub use document::*;
 pub use environment::{
     ActorObservation, ContactObservation, ContactReceipt, DangerObservation, HeatExposure,
     ObjectObservation, PhysicsFrame, PhysicsFrameReceipt,
 };
+pub use equipment::{EquipmentDefinition, EquipmentSlot, EquippedItems, ItemRules};
+pub use experience::{CampaignProgressionTransfer, EncounterPresence};
+pub use faction_pursuit::{PursuitCandidate, PursuitMemory};
 pub use factions::*;
 pub use module_creator::{
     MAX_MODULE_CREATOR_BYTES, MODULE_CREATOR_SCHEMA, MODULE_CREATOR_VERSION, ModuleCreatorProfile,
 };
 pub use narrative::*;
 pub use narrative_runtime::QuestJournalEntry;
+pub use party_combat::*;
 pub use rules::{RuleField, RuleKey, RuleUnit};
+pub use save::linked_solo;
+pub use save::linked_solo_v2;
 pub use script_edit::{ScriptBranch, ScriptTreeLocation};
 pub use scripts::{
     MAX_SCRIPT_DEPTH, MAX_SCRIPT_ITERATIONS, MAX_SCRIPT_MESSAGE_BYTES, MAX_SCRIPT_NODES,
@@ -70,6 +91,11 @@ pub use scripts::{
 };
 pub use simulation::*;
 pub use temporal::*;
+pub use trade_runtime::*;
+pub use village::*;
+pub use village_memory::*;
+pub use village_response::*;
+pub use village_stock::*;
 
 use thiserror::Error;
 

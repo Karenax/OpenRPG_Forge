@@ -2,8 +2,14 @@
 //! Explicit frame/clock inputs remain the caller's qualification responsibility.
 //! Resource admission is not evidence of rendered equivalence or Studio readiness.
 use crate::{
-    source_graph::{SourceGraphMaterial, SourceGraphShaderRegistry, SourceGraphUniforms},
-    source_graph_glb::{source_graph_mesh_from_glb, source_graph_program_from_glb},
+    source_graph::{
+        SourceGraphDerivedRecordAnchor, SourceGraphMaterial, SourceGraphSamplerSettings,
+        SourceGraphShaderRegistry, SourceGraphUniforms,
+    },
+    source_graph_glb::{
+        SourceGraphGlbProgram, source_graph_mesh_from_glb, source_graph_program_from_glb,
+        source_graph_program_from_glb_with_derived_anchors,
+    },
     source_graph_scene_attachment::{OrdinaryPrimitive, SceneBindings},
     source_graph_scene_geometry::{
         ScenePrimitiveRoute, SourceGraphSceneGeometry, SourcePrimitiveKey,
@@ -12,6 +18,9 @@ use crate::{
 use bevy::{
     prelude::*,
     render::{renderer::RenderDevice, settings::WgpuFeatures},
+};
+use forge_assets::source_graph_bundle::{
+    SOURCE_GRAPH_DERIVED_TEXTURE_SCHEMA_VERSION, SourceGraphMaterialContract,
 };
 use forge_assets::source_graph_glb::SourceGraphGlb;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,10 +118,8 @@ pub fn register(
     )
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep resource admission, allocation and failure cleanup in one ordered registration transaction."
-)]
+/// Register an admitted source scene through the unchanged legacy assembly.
+/// Schema 8 and every derived family stay refused by `source_graph_program_from_glb`.
 pub fn register_with_sampling(
     world: &mut World,
     glb: &SourceGraphGlb<'_>,
@@ -120,6 +127,113 @@ pub fn register_with_sampling(
     uniforms: &BTreeMap<(usize, usize), SourceGraphUniforms>,
     ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
     sampling: crate::source_graph::SourceGraphSceneSampling,
+) -> Result<RegisteredScene, String> {
+    register_with_admission(
+        world,
+        glb,
+        scene,
+        uniforms,
+        ordinary,
+        sampling,
+        source_graph_program_from_glb,
+    )
+}
+
+/// Register a schema 8 source scene from caller-authenticated derived anchors.
+///
+/// This is a distinct, fail-closed route: every used material must declare
+/// schema 8, and every bound derived record is admitted only through
+/// [`source_graph_program_from_glb_with_derived_anchors`] with the supplied
+/// anchors. No anchor is read or inferred from `glb`. The legacy route keeps
+/// refusing schema 8 and is not widened by this entry point.
+///
+/// GPU format support, sampler qualification, orientation, material parity and
+/// rendered output remain host responsibilities. Scene textures are refused
+/// because schema 8 derived slot images need their own admitted bindings.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Registration context plus the caller-authenticated schema 8 anchors and mask sampler"
+)]
+pub fn register_with_derived_anchors(
+    world: &mut World,
+    glb: &SourceGraphGlb<'_>,
+    scene: &SourceGraphSceneGeometry,
+    uniforms: &BTreeMap<(usize, usize), SourceGraphUniforms>,
+    ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
+    sampling: crate::source_graph::SourceGraphSceneSampling,
+    anchors: &[SourceGraphDerivedRecordAnchor],
+    mask_sampler: Option<SourceGraphSamplerSettings>,
+) -> Result<RegisteredScene, String> {
+    require_attested_schema8_contracts(glb, scene)?;
+    register_with_admission(
+        world,
+        glb,
+        scene,
+        uniforms,
+        ordinary,
+        sampling,
+        |contract, views| {
+            source_graph_program_from_glb_with_derived_anchors(
+                contract,
+                views,
+                anchors,
+                mask_sampler,
+            )
+        },
+    )
+}
+
+/// Refuse a non-schema-8 material before any renderer lookup or image
+/// allocation. The full contract and anchor admission still run inside the
+/// attested program assembly; this cheap preflight only selects the route.
+fn require_attested_schema8_contracts(
+    glb: &SourceGraphGlb<'_>,
+    scene: &SourceGraphSceneGeometry,
+) -> Result<(), String> {
+    let mut checked = BTreeSet::new();
+    for primitive in &scene.instances {
+        let ScenePrimitiveRoute::SourceGraph { material } = primitive.route else {
+            continue;
+        };
+        if !checked.insert(material) {
+            continue;
+        }
+        let contract = &glb
+            .materials
+            .iter()
+            .find(|(index, _)| *index == material)
+            .ok_or("Source material declaration absent")?
+            .1;
+        if contract.schema_version != SOURCE_GRAPH_DERIVED_TEXTURE_SCHEMA_VERSION {
+            return Err(format!(
+                "Attested derived registration requires schema 8; material {material} declares schema {}",
+                contract.schema_version
+            ));
+        }
+        if (!contract.derived_textures.is_empty() || !contract.derived_mask_textures.is_empty())
+            && contract.derived_texture_bindings.is_none()
+        {
+            return Err(
+                "Schema 8 derived records must be bound to authored slots before program assembly"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep resource admission, allocation and failure cleanup in one ordered registration transaction."
+)]
+fn register_with_admission(
+    world: &mut World,
+    glb: &SourceGraphGlb<'_>,
+    scene: &SourceGraphSceneGeometry,
+    uniforms: &BTreeMap<(usize, usize), SourceGraphUniforms>,
+    ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
+    sampling: crate::source_graph::SourceGraphSceneSampling,
+    admit: impl Fn(&SourceGraphMaterialContract, &[&[u8]]) -> Result<SourceGraphGlbProgram, String>,
 ) -> Result<RegisteredScene, String> {
     let mut expected = BTreeSet::new();
     let mut expected_ordinary = BTreeSet::new();
@@ -184,7 +298,7 @@ pub fn register_with_sampling(
             .find(|(i, _)| *i == index)
             .ok_or("Source material declaration absent")?
             .1;
-        let program = source_graph_program_from_glb(contract, &glb.views)?.with_scene_sampling(
+        let program = admit(contract, &glb.views)?.with_scene_sampling(
             sampling,
             world.get_resource::<bevy::render::renderer::RenderAdapter>(),
         )?;
@@ -374,5 +488,61 @@ mod tests {
         source = explicit_fixture();
         source.source_scale_mip_min.x = 0.0;
         assert!(validate_uniforms(&source).is_err());
+    }
+
+    fn mask_sampler() -> SourceGraphSamplerSettings {
+        SourceGraphSamplerSettings {
+            filter_mode: 1,
+            wrap_u: 1,
+            wrap_v: 1,
+            wrap_w: 1,
+            anisotropy: 1,
+            mip_bias: 0.0,
+            source_mipmaps_enabled: true,
+        }
+    }
+
+    fn host_frame() -> crate::source_graph_context::HostFrame {
+        crate::source_graph_context::HostFrame {
+            source_world_from_target_world: Mat4::IDENTITY,
+            source_absolute_world_from_target_world: Mat4::IDENTITY,
+            time_parameters: Vec4::ZERO,
+            previous_time_parameters: Vec4::ZERO,
+            global_mip_bias: 0.0,
+            source_float_min: f32::MIN_POSITIVE,
+        }
+    }
+
+    #[test]
+    fn attested_derived_registration_refuses_a_legacy_contract_before_renderer_lookup() {
+        let bytes = crate::source_graph_host::source_graph_test_fixture::fixture().unwrap();
+        let crate::source_graph_intake::SceneIntake::SourceGraph { glb, geometry } =
+            crate::source_graph_intake::prepare(&bytes, None).unwrap()
+        else {
+            panic!("fixture must declare a source graph");
+        };
+        let frame = host_frame();
+        let contexts = crate::source_graph_bootstrap::initial_contexts(
+            &glb,
+            &geometry,
+            Mat4::IDENTITY,
+            &frame,
+        )
+        .unwrap();
+        let mut world = World::new();
+        let error = register_with_derived_anchors(
+            &mut world,
+            &glb,
+            &geometry,
+            &contexts,
+            BTreeMap::new(),
+            crate::source_graph::SourceGraphSceneSampling::Authored,
+            &[],
+            Some(mask_sampler()),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("requires schema 8"), "{error}");
+        assert!(world.get_resource::<RenderDevice>().is_none());
     }
 }

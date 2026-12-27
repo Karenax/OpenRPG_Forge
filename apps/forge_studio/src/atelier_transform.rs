@@ -38,7 +38,8 @@ fn prepare_preview_with(
         return Err("Revenir à l’édition".into());
     }
     let head = session.zone_head.as_ref().ok_or("Aucune zone éditable")?;
-    if head.base.terrain.area_id.to_string() != draft.scope.area
+    if head.base.terrain.project_id.to_string() != draft.scope.project
+        || head.base.terrain.area_id.to_string() != draft.scope.area
         || head.content_hash()?.to_string() != draft.scope.base_hash
     {
         return Err("La carte a changé. Ce brouillon est conservé mais ne peut plus être appliqué à cette révision.".into());
@@ -236,6 +237,7 @@ mod tests {
         };
         let mut draft = TransformDraft {
             scope: DraftScope {
+                project: head.base.terrain.project_id.to_string(),
                 area: head.base.terrain.area_id.to_string(),
                 object: id.to_string(),
                 base_hash: head.content_hash().unwrap().to_string(),
@@ -260,6 +262,10 @@ mod tests {
                 .transform,
             Transform::IDENTITY
         );
+        let mut wrong_project = draft.clone();
+        wrong_project.scope.project =
+            forge_core::ProjectId::deterministic("other-project").to_string();
+        assert!(prepare_preview(Some(&session), &wrong_project).is_err());
         let mut stale = draft.clone();
         stale.scope.base_hash = "0".repeat(64);
         assert!(prepare_preview(Some(&session), &stale).is_err());
@@ -320,6 +326,7 @@ mod tests {
         };
         let mut draft = TransformDraft {
             scope: DraftScope {
+                project: head.base.terrain.project_id.to_string(),
                 area: head.base.terrain.area_id.to_string(),
                 object: source.id.to_string(),
                 base_hash: head.content_hash().unwrap().to_string(),

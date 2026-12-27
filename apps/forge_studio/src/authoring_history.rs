@@ -79,7 +79,7 @@ pub(super) fn HistoryControls(state: RwSignal<Option<AuthoringState>>) -> impl I
                 <output aria-live="polite">{move || status.get()}</output>
                 <p>{move || if state.get().is_some_and(|s| s.dirty) { "La session contient des retouches non sauvegardées." } else { "Aucune retouche non sauvegardée dans la session." }}</p>
                 <Show when=move || state.get().is_some_and(|s| s.zone_head.is_some())>
-                    <p>"Commandes depuis la conversion en zone unifiée. L’historique antérieur reste conservé dans le checkpoint, non listé ici. Les valeurs héritées proviennent de la recette ; aucun masque complet n’est transféré dans cette liste."</p>
+                    <p>"Historique depuis la conversion de la zone. Le journal antérieur reste conservé, mais n’est pas affiché ici."</p>
                 </Show>
                 <ol>{move || page.get().map(|p| p.entries.into_iter().map(|entry| view! {
                     <li><p>{label(&entry)}</p><p>{audit_label(&entry.audit)}</p><details><summary>"Identité de la commande"</summary>
@@ -123,5 +123,5 @@ fn label(entry: &HistoryEntry) -> String {
             format!("relief : {before} → {after} échantillons dans la recette")
         }
     };
-    format!("{:?} · {action} · {change}", entry.revision)
+    format!("Révision {} · {action} · {change}", entry.revision.get())
 }

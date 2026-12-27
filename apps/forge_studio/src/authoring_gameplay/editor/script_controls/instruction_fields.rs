@@ -1,7 +1,7 @@
 use super::super::variable_value_field::{
     ComparisonField, VariableValueField, comparison_key, parse_comparison,
 };
-use super::{Fields, document, id, instruction, kind, rows};
+use super::{Fields, diagnostics::format_diagnostic, document, id, instruction, kind, rows};
 use forge_core::{EntityId, canonical_json_sha256};
 use forge_gameplay::{
     GameplayDocument, NarrativeValue, ScriptBranch, ScriptDefinition, ScriptInstruction,
@@ -230,7 +230,7 @@ impl OperationFields {
         };
         fields
             .draft
-            .set(result.map_err(|error| format!("{} {}", error.cause, error.remedy))?);
+            .set(result.map_err(|error| format_diagnostic(&error))?);
         Ok(())
     }
     fn move_selected(self, fields: Fields) -> Result<(), String> {
@@ -238,7 +238,7 @@ impl OperationFields {
             .draft
             .get_untracked()
             .draft_move_instruction(id(&self.selected.get_untracked())?, self.location()?)
-            .map_err(|error| format!("{} {}", error.cause, error.remedy))?;
+            .map_err(|error| format_diagnostic(&error))?;
         fields.draft.set(result);
         Ok(())
     }
@@ -247,7 +247,7 @@ impl OperationFields {
             .draft
             .get_untracked()
             .draft_remove_instruction(id(&self.selected.get_untracked())?)
-            .map_err(|error| format!("{} {}", error.cause, error.remedy))?;
+            .map_err(|error| format_diagnostic(&error))?;
         fields.draft.set(result);
         self.selected.set(String::new());
         Ok(())

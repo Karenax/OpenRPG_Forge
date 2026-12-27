@@ -35,6 +35,7 @@ pub fn run(
     source_graph_qualification: bool,
     default_display_mode: Option<forge_project::workspace::launcher::DisplayMode>,
     cooperative: Option<super::cooperative::client::Client>,
+    linked: Option<PreparedNativeGameplay>,
 ) -> Result<(), String> {
     let is_cooperative = cooperative.is_some();
     #[cfg(feature = "qualification")]
@@ -53,7 +54,8 @@ pub fn run(
     )?;
     let imported = super::imported::prepare(&loaded)?;
     let species = super::species::prepare(&loaded)?;
-    let (terrain, vegetation) = loaded.zone.head().effective()?;
+    let (terrain, vegetation) =
+        forge_world::river_projection::effective_terrain(loaded.zone.head())?;
     let sampled = super::streamed::prepare_with_imported(
         &loaded,
         &terrain,
@@ -197,6 +199,8 @@ pub fn run(
     }
     let prepared_gameplay = if is_cooperative {
         None
+    } else if let Some(linked) = linked {
+        Some(linked)
     } else {
         prepare_gameplay(&loaded, &options.save_root, options.start_intent)?
     };
@@ -223,6 +227,7 @@ pub fn run(
         default_display_mode.unwrap_or(DisplayMode::Windowed),
         synchronous_cooperative_render,
     );
+    super::player_preferences::install(&mut app, &options.save_root)?;
     if is_cooperative {
         configure_cooperative_frame_pacing(&mut app)?;
     }
@@ -234,6 +239,10 @@ pub fn run(
     if let Some(mode) = default_display_mode {
         app.add_plugins(forge_engine::native_display::InitialDisplayPlugin(mode));
     }
+    forge_engine::scene_look::install(
+        &mut app,
+        forge_engine::scene_look::SceneMood::from_head(loaded.zone.head())?,
+    );
     forge_engine::source_wind::SceneWind::publish(
         app.world_mut(),
         loaded.zone.head().corrections.wind,
@@ -245,10 +254,17 @@ pub fn run(
         resize_request: options.resize_request,
         ..default()
     };
-    let facing = start.and_then(|start| start.facing_degrees).map(|angle| {
-        let angle = angle.to_radians();
-        spawn + Vec3::new(-angle.sin(), 0.0, -angle.cos())
-    });
+    let arrival_facing = prepared_gameplay
+        .as_ref()
+        .map(PreparedNativeGameplay::arrival_facing_degrees)
+        .transpose()?
+        .flatten();
+    let facing = arrival_facing
+        .or_else(|| start.and_then(|start| start.facing_degrees))
+        .map(|angle| {
+            let angle = angle.to_radians();
+            spawn + Vec3::new(-angle.sin(), 0.0, -angle.cos())
+        });
     let streamed = sampled.is_some() || procedural_streaming;
     let terrain_host = if let Some(sampled) = sampled {
         TerrainHost::Sampled(sampled)
@@ -272,8 +288,9 @@ pub fn run(
         spawn,
         automation,
         facing,
-        &loaded,
+        (&loaded, &terrain),
     )?;
+    super::rivers::install(&mut app, loaded.zone.head(), &terrain)?;
     app.insert_resource(DiagnosticsOverlaySettings { visible: false });
     if imported.is_none() {
         install_vegetation(&mut app, &loaded, terrain, vegetation)?;
@@ -297,9 +314,26 @@ pub fn run(
         )?;
     }
     if let Some(prepared) = prepared_gameplay {
+        #[cfg(windows)]
+        if let Some(destination) = prepared.linked_destination() {
+            // The source process stays alive to own the destination worker.
+            // Hide its native window before Winit handles AppExit in Last.
+            app.add_systems(
+                PostUpdate,
+                move |mut windows: Query<&mut Window, With<PrimaryWindow>>| {
+                    if destination.get().is_some()
+                        && let Ok(mut window) = windows.single_mut()
+                        && window.visible
+                    {
+                        window.visible = false;
+                    }
+                },
+            );
+        }
         prepared.install(&mut app)?;
     }
     install_gameplay_visuals(&mut app, &loaded)?;
+    super::audio::install(&mut app, &loaded)?;
     forge_engine::runtime_buildings::install(&mut app, loaded.zone.head())?;
     super::graphics::install(
         &mut app,
@@ -583,8 +617,9 @@ fn install_terrain(
     spawn: Vec3,
     automation: RuntimeAutomation,
     facing: Option<Vec3>,
-    loaded: &LoadedModuleZone,
+    source: (&LoadedModuleZone, &forge_project::TerrainDocument),
 ) -> Result<(), String> {
+    let (loaded, terrain_document) = source;
     app.add_plugins(forge_engine::finite_perspective::FinitePerspectivePlugin);
     let session = forge_core::EntityId::deterministic(format!(
         "module-stream:{}:{}",
@@ -617,7 +652,7 @@ fn install_terrain(
         }
         app.add_plugins(plugin);
     } else {
-        let mut terrain_plugin = VisualValleyPlugin::new(loaded.zone.head().effective()?.0)
+        let mut terrain_plugin = VisualValleyPlugin::new(terrain_document.clone())
             .with_player_controller(profile)
             .with_player_spawn_position(spawn)
             .with_automation(automation);
@@ -686,7 +721,7 @@ fn module_app(
     }
     let plugins = DefaultPlugins.set(AssetPlugin { file_path: root.into(), ..default() })
         .set(WindowPlugin { primary_window: Some(Window {
-            title: format!("{name} | clic : jouer · G : actions · F2 : réglages · F11 : affichage · F5 : sauvegarder · F9 : reprendre · Échap : souris"),
+            title: format!("{name} | clic : jouer · G : actions · F2 : affichage · F3 : préférences · F11 : fenêtre · F5 : sauvegarder · F9 : reprendre · Échap : souris"),
             resolution: (1280, 800).into(),
             present_mode,
             mode: forge_engine::native_display::initial_window_mode(display_mode),
@@ -701,6 +736,7 @@ fn module_app(
         plugins
     };
     app.add_plugins(plugins);
+    super::camera_diagnostic::install(&mut app);
     if synchronous_cooperative_render {
         info!("Cooperative qualification uses synchronous rendering");
     }
@@ -770,12 +806,14 @@ fn install_player_input(app: &mut App) {
             Update,
             pointer_capture
                 .after(NativeGameplayUiSet::Input)
+                .after(super::player_preferences::SettingsInput)
                 .after(super::graphics::GraphicsUiInput),
         )
         .add_systems(
             Update,
             toggle_module_window
                 .after(NativeGameplayUiSet::Input)
+                .after(super::player_preferences::SettingsInput)
                 .after(super::graphics::GraphicsUiInput),
         )
         .add_systems(
@@ -802,6 +840,7 @@ fn toggle_module_window(
     keys: Res<ButtonInput<KeyCode>>,
     ui: Option<Res<NativeGameplayUi>>,
     graphics: Option<Res<super::graphics::GraphicsUi>>,
+    preferences: Option<Res<super::player_preferences::Settings>>,
     mut initial: Option<ResMut<forge_engine::native_display::InitialDisplayStatus>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
@@ -819,7 +858,8 @@ fn toggle_module_window(
         ui.as_ref().is_some_and(|ui| ui.is_open()),
         graphics
             .as_ref()
-            .is_some_and(|graphics| graphics.open || graphics.consumed_pointer),
+            .is_some_and(|graphics| graphics.open || graphics.consumed_pointer)
+            || preferences.as_ref().is_some_and(|settings| settings.open),
         conflicting_key,
     ) {
         return;
@@ -830,15 +870,21 @@ fn toggle_module_window(
     forge_engine::native_display::toggle_window_mode(&mut window);
 }
 
+#[derive(SystemParam)]
+pub(super) struct InputMenus<'w> {
+    ui: Option<Res<'w, NativeGameplayUi>>,
+    graphics: Option<Res<'w, super::graphics::GraphicsUi>>,
+    preferences: Option<Res<'w, super::player_preferences::Settings>>,
+    cooperative: Option<Res<'w, super::cooperative::client::Client>>,
+}
+
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Bevy borrows system parameters"
 )]
 pub(super) fn cancel_blocked_player_input(
     keys: Res<ButtonInput<KeyCode>>,
-    ui: Option<Res<NativeGameplayUi>>,
-    graphics: Option<Res<super::graphics::GraphicsUi>>,
-    cooperative: Option<Res<super::cooperative::client::Client>>,
+    menus: InputMenus,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focus: ResMut<PlayerInputFocus>,
     mut pending: ResMut<PendingPlayerControlCommand>,
@@ -848,13 +894,21 @@ pub(super) fn cancel_blocked_player_input(
     if !windows.single().is_ok_and(|window| window.focused)
         || keys.just_pressed(KeyCode::Escape)
         || keys.just_pressed(KeyCode::F2)
-        || graphics
+        || keys.just_pressed(KeyCode::F3)
+        || menus
+            .preferences
+            .as_ref()
+            .is_some_and(|settings| settings.open)
+        || menus
+            .graphics
             .as_ref()
             .is_some_and(|graphics| graphics.open || graphics.consumed_pointer)
-        || ui
+        || menus
+            .ui
             .as_ref()
             .is_some_and(|ui| ui.is_open() || keys.just_pressed(KeyCode::KeyG))
-        || cooperative
+        || menus
+            .cooperative
             .as_ref()
             .is_some_and(|client| client.blocks_player_movement(&keys))
     {
@@ -904,6 +958,7 @@ fn pointer_capture(
     keys: Res<ButtonInput<KeyCode>>,
     ui: Option<Res<NativeGameplayUi>>,
     graphics: Option<Res<super::graphics::GraphicsUi>>,
+    preferences: Option<Res<super::player_preferences::Settings>>,
     cooperative: Option<Res<super::cooperative::client::Client>>,
     mut focus: ResMut<PlayerInputFocus>,
     mut control_requested: Local<bool>,
@@ -912,7 +967,8 @@ fn pointer_capture(
     mut trace: PlayerInputTrace,
 ) {
     let focus_before_capture = focus.0;
-    let ui_open = ui.as_ref().is_some_and(|ui| ui.is_open())
+    let ui_open = preferences.as_ref().is_some_and(|settings| settings.open)
+        || ui.as_ref().is_some_and(|ui| ui.is_open())
         || graphics
             .as_ref()
             .is_some_and(|graphics| graphics.open || graphics.consumed_pointer);
@@ -940,6 +996,7 @@ fn pointer_capture(
             .as_ref()
             .is_some_and(|client| !client.is_admitted())
         || keys.just_pressed(KeyCode::F2);
+    let blocked = blocked || keys.just_pressed(KeyCode::F3);
     let clicked = mouse.just_pressed(MouseButton::Left);
     if blocked {
         cursor.grab_mode = CursorGrabMode::None;

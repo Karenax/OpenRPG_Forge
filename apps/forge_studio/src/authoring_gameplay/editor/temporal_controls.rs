@@ -8,8 +8,12 @@ use leptos::prelude::*;
 mod abilities;
 mod calendar;
 mod condition;
+mod door_gestures;
 mod effects;
 mod encounters;
+mod navigation;
+mod party_combat;
+mod progression;
 
 fn document(state: RwSignal<Option<AuthoringState>>) -> Option<GameplayDocument> {
     state
@@ -56,6 +60,12 @@ pub(super) fn TemporalControls(
                 .is_none_or(|state| state.zone_head.is_none() || state.playtest_hash.is_some())
     };
     view! {
+        <details><summary>"Contact des portes"</summary><fieldset disabled=disabled>
+            <door_gestures::DoorGestureControls state=state send=send/>
+        </fieldset></details>
+        <details><summary>"Déplacement des personnages"</summary><fieldset disabled=disabled>
+            <navigation::NavigationControls state=state send=send/>
+        </fieldset></details>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Calendar))>
             <details><summary>"Horloge et calendrier"</summary><fieldset disabled=disabled>
                 <calendar::CalendarControls state=state send=send/>
@@ -70,6 +80,12 @@ pub(super) fn TemporalControls(
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Encounters))>
             <details><summary>"Rencontres planifiées"</summary><fieldset disabled=disabled>
                 <encounters::EncounterControls state=state send=send/>
+            </fieldset></details>
+            <details><summary>"Progression et expérience"</summary><fieldset disabled=disabled>
+                <progression::ProgressionControls state=state send=send/>
+            </fieldset></details>
+            <details><summary>"Combat d’équipe"</summary><fieldset disabled=disabled>
+                <party_combat::PartyCombatControls state=state send=send/>
             </fieldset></details>
         </Show>
     }

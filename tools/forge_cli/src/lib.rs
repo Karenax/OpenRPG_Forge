@@ -14,6 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod assistant;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationReport {
     pub schema_version: u32,
@@ -270,6 +272,8 @@ pub fn write_default_proof(path: impl AsRef<Path>) -> Result<ValidationReport, C
 
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error("assistant command: {0}")]
+    Assistant(String),
     #[error("cannot read `{}`: {source}", path.display())]
     Read {
         path: PathBuf,

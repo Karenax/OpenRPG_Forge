@@ -11,6 +11,8 @@ use forge_project::{
 use leptos::prelude::*;
 use wasm_bindgen::JsValue;
 
+mod local_quest;
+mod profiles;
 mod recovery;
 mod targets;
 
@@ -187,9 +189,11 @@ pub(crate) fn AssistantControls(
     on_applied: Callback<AuthoringState>,
 ) -> impl IntoView {
     let controls = Controls::new(state, host_busy, on_applied);
+    let testing_connection = RwSignal::new(false);
+    let connection_status = RwSignal::new(String::new());
     let fields = bind_fields(controls, selected_placement);
     let assets = RwSignal::new(None::<crate::assistant_asset_protocol::AssetSelection>);
-    let (brief, _, _, _, _, bounds, _) = fields;
+    let (brief, _, _, _, _, bounds, _, quest_status) = fields;
     let parameters_match = matches_prepared(fields, controls, selected_placement, assets);
     Effect::new(move |_| {
         let _ = assets.get();
@@ -204,30 +208,30 @@ pub(crate) fn AssistantControls(
         <details class="gameplay-module-export assistant-controls" data-forge-assistant="true">
             <summary>"Assistant IA · proposer puis relire"</summary>
             <details class="assistant-setup"><summary>"Configurer ou vérifier le fournisseur IA"</summary>
-                <ol>
-                    <li>"Lancez votre serveur de modèle local, ou relevez l’adresse et le nom de modèle de votre fournisseur."</li>
-                    <li>"Dans forge-studio.local.json, à côté de l’exécutable Studio, ajoutez la section assistant ci-dessous. Conservez les autres sections du fichier. Adaptez l’adresse, le modèle, les plafonds et les tarifs déclarés."</li>
-                    <li>"Pour une clé d’accès, indiquez seulement le nom d’une variable d’environnement dans api_key_environment. La clé reste dans l’environnement natif ; ne la copiez pas dans vos projets."</li>
-                    <li>"Sauvegardez vos cartes, puis relancez le Studio pour charger ces réglages. Vérifiez ici la destination et les plafonds avant d’autoriser un envoi."</li>
-                </ol>
-                <p>"Exemple pour un serveur local sans clé : remplacez modele-local par le nom exact proposé par ce serveur. Les tarifs nuls correspondent uniquement à cet usage local."</p>
-                <pre class="assistant-configuration-example">{r#""assistant": {
-  "base_url": "http://127.0.0.1:1234/v1",
-  "model": "modele-local",
-  "api_kind": "chat_completions",
-  "enable_reasoning": false,
-  "api_key_environment": null,
-  "limits": {
-    "maximum_attempts": 1,
-    "maximum_input_tokens": 16000,
-    "maximum_output_tokens": 2048,
-    "maximum_micro_usd": 0,
-    "prices": {"input_per_million": 0, "output_per_million": 0}
-  }
-}"#}</pre>
+                <profiles::Profiles/>
                 <button type="button" disabled=move ||controls.unavailable() ||controls.generating.get()
                     on:click=move |_|controls.send(AssistantRequest::Configuration)>"Vérifier les réglages chargés · aucun envoi au modèle"</button>
                 <p>"L’édition manuelle reste disponible sans fournisseur IA. Cette vérification lit la configuration ; elle ne teste pas une génération et n’envoie aucune donnée de carte."</p>
+                <Show when=move ||controls.view.get().is_some()>
+                    <p>{move || controls.view.get().map_or_else(String::new, |view|
+                        format!("Découverte du modèle {} · {}", view.provider.model, view.provider.models_destination))}</p>
+                    <p>"Le test contacte cette adresse sans données de carte. Le fournisseur peut facturer cet appel."</p>
+                    <button type="button" disabled=move || controls.unavailable() || testing_connection.get() || controls.working.get() || controls.generating.get()
+                        on:click=move |_| {
+                            if testing_connection.get_untracked() { return; }
+                            testing_connection.set(true);
+                            connection_status.set("Test de connexion en cours…".into());
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let message = match invoke(&AssistantRequest::TestConnection).await {
+                                    Ok(view) => view.message,
+                                    Err(error) => error,
+                                };
+                                let _ = connection_status.try_set(message);
+                                let _ = testing_connection.try_set(false);
+                            });
+                        }>"Tester la connexion"</button>
+                    <output aria-live="polite">{move || connection_status.get()}</output>
+                </Show>
             </details>
             <p>"Choisir les données autorisées, décrire la retouche, puis vérifier l’envoi et les modifications proposées. La proposition n’est appliquée qu’après votre confirmation."</p>
             <p>{move || controls.view.get().map_or_else(||"Fournisseur à configurer dans les réglages locaux du Studio.".into(), |view|format!("{} · {} · raisonnement {} · {} tentative(s) maximum",view.provider.destination,view.provider.model,if view.provider.reasoning {"activé"} else {"selon le fournisseur"},view.provider.limits.maximum_attempts))}</p>
@@ -236,8 +240,19 @@ pub(crate) fn AssistantControls(
                 let limits = view.provider.limits;
                 format!("Plafond du job : {}.{:06} USD aux tarifs déclarés · {} tokens d’entrée et {} de sortie par appel. Aucun retry automatique ; toute reprise exige une nouvelle confirmation.", limits.maximum_micro_usd / 1_000_000, limits.maximum_micro_usd % 1_000_000, limits.maximum_input_tokens, limits.maximum_output_tokens)
             })}</p>
+            <p>{move || controls.view.get().map(|view| {
+                let limits = view.provider.limits;
+                if limits.prices.input_per_million == 0 && limits.prices.output_per_million == 0 {
+                    return "Tarifs nuls déclarés. Pour un service payant, le coût reste inconnu tant que les tarifs ne sont pas renseignés.".to_owned();
+                }
+                match limits.maximum_call_micro_usd() {
+                    Ok(cost) => format!("Réservation maximale par appel aux tarifs déclarés : {}.{:06} USD.", cost / 1_000_000, cost % 1_000_000),
+                    Err(_) => "Coût maximal indisponible. Vérifiez les limites et les tarifs du fournisseur.".to_owned(),
+                }
+            })}</p>
             <label>"Décrire la retouche"<textarea rows="4" maxlength="8192" prop:value=move||brief.get() on:input=move|event|brief.set(event_target_value(&event))/></label>
             <AllowedTargets state fields selected_placement/>
+            <local_quest::LocalQuestRepair state host_busy selected=quest_status bounds on_applied/>
             <details><summary>"Région autorisée en mètres"</summary><div class="assistant-region">
                 {[(0,"X minimum"),(1,"X maximum"),(2,"Y minimum"),(3,"Y maximum"),(4,"Z minimum"),(5,"Z maximum")].into_iter().map(move|(index,label)|view!{
                     <label>{label}<input type="number" step="any" prop:value=move||bounds.get()[index].clone() on:input=move|event|bounds.update(|values|values[index]=event_target_value(&event))/></label>
@@ -286,7 +301,7 @@ fn resume_last_job(
     fields: DraftFields,
     assets: RwSignal<Option<crate::assistant_asset_protocol::AssetSelection>>,
 ) {
-    let (brief, zone, placement, object, line, bounds, create) = fields;
+    let (brief, zone, placement, object, line, bounds, create, quest_status) = fields;
     if let Some(mut saved) = load_draft() {
         if let Some(id) = controls.recovery_target.get_untracked() {
             saved.resume_job = Some(id);
@@ -315,6 +330,14 @@ fn resume_last_job(
                 .map(|id| format!("{}|{}", id.dialogue_id, id.node_id))
                 .unwrap_or_default(),
         );
+        quest_status.set(
+            saved
+                .selection
+                .quest_statuses
+                .first()
+                .and_then(|target| serde_json::to_string(target).ok())
+                .unwrap_or_default(),
+        );
         bounds.set([
             saved.region.minimum.x.to_string(),
             saved.region.maximum.x.to_string(),
@@ -337,7 +360,7 @@ fn AllowedTargets(
     fields: DraftFields,
     selected_placement: RwSignal<Option<EntityId>>,
 ) -> impl IntoView {
-    let (_, zone, placement, object, line, _, create) = fields;
+    let (_, zone, placement, object, line, _, create, quest_status) = fields;
     view! { <>            <label><input type="checkbox" prop:checked=move||zone.get() on:change=move|event|zone.set(event_target_checked(&event))/>"Autoriser le nom et l’altitude générale de la carte"</label>
                 <label><input type="checkbox" disabled=move||state.get().and_then(|state|state.zone_head).is_none_or(|head|head.corrections.gameplay.is_none()) prop:checked=move||create.get() on:change=move|event|create.set(event_target_checked(&event))/>"Autoriser l’ajout de personnages, lieux, objets, dialogues et quêtes dans cette région"</label>
                 <p>"Initialiser le contenu RPG et configurer les capacités du module dans le Creator avant de créer une aventure. Les définitions existantes et les règles sont conservées."</p>
@@ -345,6 +368,15 @@ fn AllowedTargets(
                 <targets::TargetSelect label="Objet RPG autorisé" selected=object targets=Signal::derive(move || {
                     state.get().and_then(|state|state.zone_head).and_then(|head|head.corrections.gameplay)
                         .map(|document|document.objects.into_iter().map(|object|targets::Target { label:format!("{} · {}",object.name,object.id),id:object.id.to_string() }).collect()).unwrap_or_default()
+                })/>
+                <targets::TargetSelect label="Condition de quête bloquée autorisée" selected=quest_status targets=Signal::derive(move || {
+                    state.get().and_then(|state|state.zone_head).and_then(|head| {
+                        let extent = head.base.terrain.extent_m;
+                        let region = Region { minimum: Vec3::new(-extent.size_x_m * 0.5,-4096.0,-extent.size_z_m * 0.5), maximum: Vec3::new(extent.size_x_m * 0.5,4096.0,extent.size_z_m * 0.5) };
+                        head.corrections.gameplay.map(|document| forge_project::assistant::quest_repair::candidates(&document, region))
+                    }).map(|values| values.into_iter().enumerate().filter_map(|(index, item)| serde_json::to_string(&item.target).ok().map(|id| targets::Target {
+                        id, label: format!("{} · {} · condition {} : {}", item.quest_name, item.solution_name, index + 1, item.before.label()),
+                    })).collect()).unwrap_or_default()
                 })/>
                 <targets::TargetSelect label="Réplique autorisée" selected=line targets=Signal::derive(move || {
                     state.get().and_then(|state|state.zone_head).and_then(|head|head.corrections.gameplay).map(|document| {
@@ -391,7 +423,7 @@ fn selected_draft(
     selected: RwSignal<Option<EntityId>>,
     assets: RwSignal<Option<crate::assistant_asset_protocol::AssetSelection>>,
 ) -> Result<AssistantDraft, String> {
-    let (brief, zone, placement, object, line, bounds, create) = fields;
+    let (brief, zone, placement, object, line, bounds, create, quest_status) = fields;
     let mut draft = make_draft(
         state,
         brief.get_untracked(),
@@ -403,6 +435,7 @@ fn selected_draft(
         },
         &object.get_untracked(),
         &line.get_untracked(),
+        &quest_status.get_untracked(),
         &bounds.get_untracked(),
     )?;
     draft.assets = assets.get_untracked();
@@ -444,6 +477,7 @@ type DraftFields = (
     RwSignal<String>,
     RwSignal<[String; 6]>,
     RwSignal<bool>,
+    RwSignal<String>,
 );
 
 fn mcp_scope(
@@ -452,7 +486,7 @@ fn mcp_scope(
     selected: RwSignal<Option<EntityId>>,
     assets: RwSignal<Option<crate::assistant_asset_protocol::AssetSelection>>,
 ) -> Signal<Result<crate::mcp_protocol::ScopeRequest, String>> {
-    let (_, zone, placement, object, line, bounds, create) = fields;
+    let (_, zone, placement, object, line, bounds, create, quest_status) = fields;
     Signal::derive(move || {
         let mut draft = make_draft(
             state.get(),
@@ -465,6 +499,7 @@ fn mcp_scope(
             },
             &object.get(),
             &line.get(),
+            &quest_status.get(),
             &bounds.get(),
         )?;
         draft.selection.create_content = create.get();
@@ -486,6 +521,7 @@ fn bind_fields(controls: Controls, selected_placement: RwSignal<Option<EntityId>
     let placement = RwSignal::new(false);
     let object = RwSignal::new(String::new());
     let line = RwSignal::new(String::new());
+    let quest_status = RwSignal::new(String::new());
     let bounds = RwSignal::new([
         String::new(),
         String::new(),
@@ -511,6 +547,7 @@ fn bind_fields(controls: Controls, selected_placement: RwSignal<Option<EntityId>
             ]);
             object.set(String::new());
             line.set(String::new());
+            quest_status.set(String::new());
             create.set(false);
             // Changing a zone invalidates job data, not the native provider
             // disclosure that may already have arrived during initial mount.
@@ -536,13 +573,23 @@ fn bind_fields(controls: Controls, selected_placement: RwSignal<Option<EntityId>
             placement.get(),
             object.get(),
             line.get(),
+            quest_status.get(),
             bounds.get(),
             selected_placement.get(),
         );
         controls.sharing.set(false);
         controls.applying.set(false);
     });
-    (brief, zone, placement, object, line, bounds, create)
+    (
+        brief,
+        zone,
+        placement,
+        object,
+        line,
+        bounds,
+        create,
+        quest_status,
+    )
 }
 
 fn matches_prepared(
@@ -551,7 +598,7 @@ fn matches_prepared(
     selected_placement: RwSignal<Option<EntityId>>,
     assets: RwSignal<Option<crate::assistant_asset_protocol::AssetSelection>>,
 ) -> Signal<bool> {
-    let (brief, zone, placement, object, line, bounds, create) = fields;
+    let (brief, zone, placement, object, line, bounds, create, quest_status) = fields;
     Signal::derive(move || {
         let current = make_draft(
             controls.state.get(),
@@ -564,6 +611,7 @@ fn matches_prepared(
             },
             &object.get(),
             &line.get(),
+            &quest_status.get(),
             &bounds.get(),
         )
         .map(|mut draft| {
@@ -589,6 +637,7 @@ fn make_draft(
     placement: Option<EntityId>,
     object: &str,
     line: &str,
+    quest_status: &str,
     bounds: &[String; 6],
 ) -> Result<AssistantDraft, String> {
     if brief.trim().is_empty() {
@@ -618,6 +667,11 @@ fn make_draft(
             node_id: node.parse().map_err(|_| "Réplique invalide.")?,
         }]
     };
+    let quest_statuses = if quest_status.is_empty() {
+        Vec::new()
+    } else {
+        vec![serde_json::from_str(quest_status).map_err(|_| "Condition de quête invalide.")?]
+    };
     Ok(AssistantDraft {
         expected_head: head.content_hash()?,
         brief,
@@ -625,6 +679,7 @@ fn make_draft(
             placements: placement.into_iter().collect(),
             objects,
             dialogue_lines,
+            quest_statuses,
             zone_properties,
             create_content: false,
         },
@@ -659,6 +714,8 @@ pub(crate) fn change_label(path: &str) -> String {
         "Position du modèle sélectionné"
     } else if path.starts_with("/corrections/gameplay/objects/") {
         "Position de l'objet RPG sélectionné"
+    } else if path.starts_with("/corrections/gameplay/narrative/") && path.ends_with("/status") {
+        "État requis pour la solution de quête"
     } else if path.starts_with("/corrections/gameplay/dialogues/") {
         "Texte de la réplique sélectionnée"
     } else {

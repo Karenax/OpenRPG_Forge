@@ -1,10 +1,13 @@
 //! Prepared lot D checks reconstruct timed effects and encounter resources.
+use crate::experience::share_experience;
+use crate::party_combat::{CastInterruptReason, PartyCombatEvent, PendingCast};
 use crate::temporal::{
     AbilityDefinition, AbilityEffect, ActiveEffect, CalendarEventDefinition, EffectEndReason,
-    EncounterActivation, EncounterRearm, MAX_ACTIVE_EFFECTS, MAX_ENCOUNTER_ACTIVATIONS,
-    MAX_SIMULATION_EVENTS_PER_STEP, MAX_SIMULATION_STEP_NS, SimulationDefinition, SimulationState,
+    EncounterActivation, EncounterRearm, ExperienceAward, MAX_ACTIVE_EFFECTS,
+    MAX_ENCOUNTER_ACTIVATIONS, MAX_SIMULATION_EVENTS_PER_STEP, MAX_SIMULATION_STEP_NS,
+    SimulationDefinition, SimulationState,
 };
-use crate::{GameAction, GameSession, GameplayError, GameplayEvent};
+use crate::{ActorRole, GameAction, GameSession, GameplayError, GameplayEvent};
 use forge_core::EntityId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +24,8 @@ fn temporal_event(event: &GameplayEvent) -> bool {
             | GameplayEvent::TimedEffectEnded { .. }
             | GameplayEvent::CalendarTriggered { .. }
             | GameplayEvent::EncounterActivated { .. }
+            | GameplayEvent::ExperienceAwarded { .. }
+            | GameplayEvent::PartyCombat { .. }
     )
 }
 
@@ -70,6 +75,8 @@ impl GameSession {
                 .simulation
                 .as_ref()
                 .is_some_and(|simulation| simulation.encounter(activation.encounter).is_some()),
+            GameplayEvent::ExperienceAwarded { ref award } => self.experience_award_valid(award),
+            GameplayEvent::PartyCombat { ref event } => self.party_combat_event_valid(event),
             _ => false,
         }
     }
@@ -100,7 +107,9 @@ impl GameSession {
             {
                 return Err(invalid("temporal state without authored definitions"));
             }
-            return Ok(());
+            // Handover between zones without simulation still keeps a valid XP ledger.
+            self.validate_progression_transfers()?;
+            return self.validate_experience_balances();
         };
         let current = self
             .state
@@ -116,6 +125,8 @@ impl GameSession {
         }
         self.validate_action_times(current.elapsed_ns)?;
         self.validate_encounter_records(definitions, current)?;
+        self.validate_experience_ledger(definitions, current)?;
+        self.validate_party_combat(definitions, current)?;
         self.validate_temporal_actor_resources(definitions, current)?;
         let expected = self.rebuild_effects_at(current.elapsed_ns, self.state.tick)?;
         if expected != current.effects {
@@ -246,6 +257,576 @@ impl GameSession {
         Ok(())
     }
 
+    pub(crate) fn experience_award_valid(&self, award: &ExperienceAward) -> bool {
+        let Some(definitions) = &self.document.simulation else {
+            return false;
+        };
+        let Some(encounter) = definitions.encounter(award.encounter) else {
+            return false;
+        };
+        let reward = definitions
+            .encounter_experience
+            .get(&award.encounter)
+            .copied()
+            .unwrap_or(0);
+        if reward == 0
+            || award.reward != reward
+            || award.recipients.len() != award.shares.len()
+            || encounter.participants.is_empty()
+        {
+            return false;
+        }
+        let mut unique = BTreeSet::new();
+        if award.recipients.iter().any(|recipient| {
+            !unique.insert(*recipient)
+                || self
+                    .document
+                    .actor(*recipient)
+                    .is_none_or(|actor| actor.role != ActorRole::Player)
+        }) {
+            return false;
+        }
+        if award.recipients.is_empty() {
+            return award.shares.is_empty();
+        }
+        award.shares.iter().all(|share| *share > 0)
+            && award.shares == share_experience(award.reward, award.recipients.len())
+    }
+
+    fn validate_experience_ledger(
+        &self,
+        definitions: &SimulationDefinition,
+        current: &SimulationState,
+    ) -> Result<(), GameplayError> {
+        self.validate_experience_awards(definitions, current)?;
+        self.validate_progression_transfers()?;
+        self.validate_experience_balances()
+    }
+
+    fn validate_experience_awards(
+        &self,
+        definitions: &SimulationDefinition,
+        current: &SimulationState,
+    ) -> Result<(), GameplayError> {
+        let activations: BTreeSet<_> = current
+            .activations
+            .iter()
+            .map(|activation| (activation.encounter, activation.cycle))
+            .collect();
+        let mut seen = BTreeSet::new();
+        for award in &current.awards {
+            if !self.experience_award_valid(award)
+                || !activations.contains(&(award.encounter, award.cycle))
+                || !seen.insert((award.encounter, award.cycle))
+            {
+                return Err(invalid(
+                    "experience award is invalid, duplicated, or has no activation",
+                ));
+            }
+        }
+        if self
+            .state
+            .receipts
+            .iter()
+            .flat_map(|receipt| &receipt.events)
+            .chain(
+                self.state
+                    .last_frame
+                    .iter()
+                    .flat_map(|receipt| &receipt.events),
+            )
+            .any(|event| {
+                matches!(
+                    event,
+                    GameplayEvent::ExperienceAwarded { award }
+                        if !current.awards.contains(award)
+                )
+            })
+        {
+            return Err(invalid("experience output has no retained award"));
+        }
+        for activation in &current.activations {
+            let Some(encounter) = definitions.encounter(activation.encounter) else {
+                continue;
+            };
+            let reward = definitions
+                .encounter_experience
+                .get(&activation.encounter)
+                .copied()
+                .unwrap_or(0);
+            if reward != 0
+                && !seen.contains(&(activation.encounter, activation.cycle))
+                && encounter.participants.iter().all(|participant| {
+                    self.state
+                        .actors
+                        .get(participant)
+                        .is_some_and(|actor| actor.vitality == 0)
+                })
+            {
+                return Err(invalid("defeated encounter has no experience award"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_progression_transfers(&self) -> Result<(), GameplayError> {
+        let mut previous = 0;
+        for transfer in &self.state.progression_transfers {
+            let departing_valid = transfer.origin != self.document.area_id
+                || self
+                    .document
+                    .actor(transfer.departing_actor)
+                    .is_some_and(|actor| actor.role == ActorRole::Player);
+            let arriving_valid = transfer.destination != self.document.area_id
+                || self
+                    .document
+                    .actor(transfer.arriving_actor)
+                    .is_some_and(|actor| actor.role == ActorRole::Player);
+            if transfer.sequence == 0
+                || transfer.sequence <= previous
+                || transfer.origin == transfer.destination
+                || (transfer.origin != self.document.area_id
+                    && transfer.destination != self.document.area_id)
+                || transfer.experience == 0
+                || !departing_valid
+                || !arriving_valid
+            {
+                return Err(invalid("campaign progression transfer is invalid"));
+            }
+            previous = transfer.sequence;
+        }
+        Ok(())
+    }
+
+    fn validate_experience_balances(&self) -> Result<(), GameplayError> {
+        let awards: &[ExperienceAward] = self
+            .state
+            .simulation
+            .as_ref()
+            .map_or(&[], |simulation| simulation.awards.as_slice());
+        for definition in &self.document.actors {
+            let state = self
+                .state
+                .actors
+                .get(&definition.id)
+                .ok_or_else(|| invalid("experience actor is absent"))?;
+            if definition.role != ActorRole::Player {
+                if state.experience != 0 {
+                    return Err(invalid("experience belongs to a non-player actor"));
+                }
+                continue;
+            }
+            let mut expected = 0_u64;
+            for award in awards {
+                expected = expected.saturating_add(u64::from(award.share_for(definition.id)));
+            }
+            for transfer in &self.state.progression_transfers {
+                if transfer.destination == self.document.area_id
+                    && transfer.arriving_actor == definition.id
+                {
+                    expected = expected.saturating_add(u64::from(transfer.experience));
+                }
+                if transfer.origin == self.document.area_id
+                    && transfer.departing_actor == definition.id
+                {
+                    expected = expected
+                        .checked_sub(u64::from(transfer.experience))
+                        .ok_or_else(|| invalid("experience transfers exceed local credits"))?;
+                }
+            }
+            if u64::from(state.experience) != expected {
+                return Err(invalid("experience differs from its retained credits"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Structural checks for one party combat event before a receipt or save uses it.
+    pub(crate) fn party_combat_event_valid(&self, event: &PartyCombatEvent) -> bool {
+        let Some(rules) = self.document.party_combat_rules() else {
+            return false;
+        };
+        match event {
+            PartyCombatEvent::ThreatRaised {
+                enemy,
+                attacker,
+                amount,
+                total,
+            } => {
+                *amount > 0
+                    && *total >= *amount
+                    && rules
+                        .threat
+                        .as_ref()
+                        .is_some_and(|threat| *total <= threat.max_per_attacker)
+                    && self
+                        .document
+                        .actor(*enemy)
+                        .is_some_and(|actor| actor.role == ActorRole::Enemy)
+                    && self
+                        .document
+                        .actor(*attacker)
+                        .is_some_and(|actor| actor.role == ActorRole::Player)
+            }
+            PartyCombatEvent::Counterattacked {
+                enemy,
+                attacker,
+                amount,
+                eligible_targets,
+            } => {
+                *amount > 0
+                    && *amount <= self.document.profile.attack_damage
+                    && rules.counterattack.is_some()
+                    && eligible_targets.len() <= crate::MAX_COOPERATIVE_PLAYERS
+                    && eligible_targets.contains(attacker)
+                    && eligible_targets
+                        .iter()
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == eligible_targets.len()
+                    && eligible_targets.iter().all(|actor| {
+                        self.document
+                            .actor(*actor)
+                            .is_some_and(|definition| definition.role == ActorRole::Player)
+                    })
+                    && self
+                        .document
+                        .actor(*enemy)
+                        .is_some_and(|actor| actor.role == ActorRole::Enemy)
+                    && self
+                        .document
+                        .actor(*attacker)
+                        .is_some_and(|actor| actor.role == ActorRole::Player)
+            }
+            PartyCombatEvent::CastStarted { cast }
+            | PartyCombatEvent::CastCompleted { cast }
+            | PartyCombatEvent::CastInterrupted { cast, .. } => {
+                self.pending_cast_valid(cast, rules)
+            }
+            PartyCombatEvent::ActorDefeated { actor } => self
+                .document
+                .actor(*actor)
+                .is_some_and(|actor| actor.role == ActorRole::Player),
+            PartyCombatEvent::ActorReturned {
+                actor,
+                anchor,
+                vitality,
+            } => {
+                let Some(rule) = &rules.death_return else {
+                    return false;
+                };
+                self.document.actor(*actor).is_some_and(|definition| {
+                    definition.role == ActorRole::Player
+                        && rule.anchor == *anchor
+                        && *vitality == rule.vitality.clamp(1, definition.max_vitality.max(1))
+                })
+            }
+        }
+    }
+
+    fn pending_cast_valid(&self, cast: &PendingCast, rules: &crate::PartyCombatDefinition) -> bool {
+        let duration = u64::from(rules.cast_time_ms(cast.ability)).checked_mul(1_000_000);
+        self.document
+            .actor(cast.actor)
+            .is_some_and(|actor| actor.role == ActorRole::Player)
+            && self.document.actor(cast.target).is_some()
+            && self
+                .document
+                .simulation
+                .as_ref()
+                .is_some_and(|simulation| simulation.ability(cast.ability).is_some())
+            && duration.is_some_and(|duration| {
+                cast.ends_at_ns.checked_sub(cast.started_at_ns) == Some(duration)
+            })
+            && cast.id == EntityId::deterministic(format!("party-combat/cast/{}", cast.cause))
+    }
+
+    /// Rebuilds threat, hit cadence and pending casts from the retained receipts,
+    /// so a save cannot claim a counter, exposure or interruption it never had.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The complete ordered receipt replay shares a single threat, hit, defeat and cast state."
+    )]
+    fn validate_party_combat(
+        &self,
+        definitions: &SimulationDefinition,
+        current: &SimulationState,
+    ) -> Result<(), GameplayError> {
+        if self
+            .state
+            .contacts
+            .values()
+            .flat_map(|contact| &contact.events)
+            .chain(self.state.last_frame.iter().flat_map(|frame| &frame.events))
+            .any(|event| matches!(event, GameplayEvent::PartyCombat { .. }))
+        {
+            return Err(invalid("party combat event outside an action receipt"));
+        }
+        match (
+            definitions.party_combat.as_ref(),
+            current.party_combat.as_ref(),
+        ) {
+            (None, None) => {
+                if self
+                    .state
+                    .receipts
+                    .iter()
+                    .any(|receipt| has_party_combat(&receipt.events))
+                {
+                    return Err(invalid("party combat journal without authored rules"));
+                }
+                return Ok(());
+            }
+            (Some(rules), Some(combat)) => combat.validate(&self.document, &self.state, rules)?,
+            _ => return Err(invalid("party combat rules and state disagree")),
+        }
+        let rules = definitions
+            .party_combat
+            .as_ref()
+            .ok_or_else(|| invalid("party combat rules disappeared"))?;
+        let combat = current
+            .party_combat
+            .as_ref()
+            .ok_or_else(|| invalid("party combat state disappeared"))?;
+        let mut pending: BTreeMap<EntityId, PendingCast> = BTreeMap::new();
+        let mut threat: BTreeMap<(EntityId, EntityId), u64> = BTreeMap::new();
+        let mut hits: BTreeMap<(EntityId, EntityId), u64> = BTreeMap::new();
+        for receipt in &self.state.receipts {
+            let action = &receipt.request.action;
+            let confirmed = confirmed_damage(self, receipt);
+            let defeated: BTreeSet<EntityId> = receipt
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    GameplayEvent::PartyCombat {
+                        event: PartyCombatEvent::ActorDefeated { actor },
+                    } => Some(*actor),
+                    _ => None,
+                })
+                .collect();
+            let lethal_evidence = |actor: EntityId| {
+                if matches!(action, GameAction::RecoverDefeated) && receipt.request.actor == actor {
+                    return true;
+                }
+                receipt.events.iter().any(|event| match event {
+                    GameplayEvent::Damage {
+                        target,
+                        contact: true,
+                        amount,
+                    } => *target == actor && *amount > 0,
+                    GameplayEvent::PartyCombat {
+                        event: PartyCombatEvent::Counterattacked { attacker, .. },
+                    } => *attacker == actor,
+                    _ => false,
+                })
+            };
+            let mut seen_threat = false;
+            let mut seen_counter = false;
+            let threat_expected = confirmed.map(|(enemy, attacker, damage)| {
+                let key = (enemy, attacker);
+                let previous = threat.get(&key).copied().unwrap_or_default();
+                let cap = rules
+                    .threat
+                    .as_ref()
+                    .map_or(0, |threat| threat.max_per_attacker);
+                let raised = u64::from(damage).min(cap.saturating_sub(previous));
+                (key, previous, raised)
+            });
+            for event in &receipt.events {
+                let GameplayEvent::PartyCombat { event } = event else {
+                    continue;
+                };
+                if !self.party_combat_event_valid(event) {
+                    return Err(invalid("party combat event is structurally invalid"));
+                }
+                match event {
+                    PartyCombatEvent::ThreatRaised {
+                        enemy,
+                        attacker,
+                        amount,
+                        total,
+                    } => {
+                        let Some((key, previous, raised)) = threat_expected else {
+                            return Err(invalid("threat without confirmed damage"));
+                        };
+                        if seen_threat
+                            || (*enemy, *attacker) != key
+                            || *amount != raised
+                            || *total != previous.saturating_add(raised)
+                        {
+                            return Err(invalid("threat amount does not match its hit"));
+                        }
+                        seen_threat = true;
+                    }
+                    PartyCombatEvent::Counterattacked {
+                        enemy,
+                        attacker,
+                        eligible_targets,
+                        ..
+                    } => {
+                        let Some((target, source, _)) = confirmed else {
+                            return Err(invalid("counter without confirmed damage"));
+                        };
+                        let key = (target, source);
+                        let cadence = rules
+                            .counterattack
+                            .as_ref()
+                            .map(|counter| u64::from(counter.every_hits))
+                            .ok_or_else(|| invalid("counter without its rule"))?;
+                        let expected = hits.get(&key).copied().unwrap_or_default() + 1;
+                        let score = |candidate| {
+                            let previous = threat
+                                .get(&(target, candidate))
+                                .copied()
+                                .unwrap_or_default();
+                            let raised = threat_expected
+                                .filter(|(key, _, _)| *key == (target, candidate))
+                                .map_or(0, |(_, _, raised)| raised);
+                            previous.saturating_add(raised)
+                        };
+                        let selected = if rules.threat.is_some() {
+                            eligible_targets.iter().copied().reduce(|best, candidate| {
+                                if score(candidate) > score(best) {
+                                    candidate
+                                } else {
+                                    best
+                                }
+                            })
+                        } else if eligible_targets.as_slice() == [source] {
+                            Some(source)
+                        } else {
+                            None
+                        };
+                        if seen_counter
+                            || *enemy != target
+                            || !expected.is_multiple_of(cadence)
+                            || selected != Some(*attacker)
+                        {
+                            return Err(invalid("counter does not follow the hit rhythm"));
+                        }
+                        seen_counter = true;
+                    }
+                    PartyCombatEvent::CastStarted { cast } => {
+                        let GameAction::UseAbility { ability, target } = action else {
+                            return Err(invalid("cast start outside a use ability action"));
+                        };
+                        if cast.actor != receipt.request.actor
+                            || cast.ability != *ability
+                            || cast.target != *target
+                            || cast.cause != receipt.request.command_id
+                            || receipt.simulation_time_ns != Some(cast.started_at_ns)
+                            || receipt.events.iter().any(|event| {
+                                matches!(
+                                    event,
+                                    GameplayEvent::AbilityUsed { .. }
+                                        | GameplayEvent::Healed { .. }
+                                        | GameplayEvent::TimedEffectApplied { .. }
+                                )
+                            })
+                            || pending.insert(cast.actor, *cast).is_some()
+                        {
+                            return Err(invalid("cast start does not match its receipt"));
+                        }
+                    }
+                    PartyCombatEvent::CastCompleted { cast } => {
+                        let GameAction::UseAbility { ability, target } = action else {
+                            return Err(invalid("cast completion outside a use ability action"));
+                        };
+                        let used = receipt.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                GameplayEvent::AbilityUsed { ability: used, .. }
+                                    if *used == *ability
+                            )
+                        });
+                        if cast.actor != receipt.request.actor
+                            || cast.ability != *ability
+                            || cast.target != *target
+                            || receipt.request.command_id
+                                != crate::GameSession::completion_command_id(cast)
+                            || receipt
+                                .simulation_time_ns
+                                .is_none_or(|time| time < cast.ends_at_ns)
+                            || !used
+                            || pending.remove(&cast.actor) != Some(*cast)
+                        {
+                            return Err(invalid("cast completion does not match its receipt"));
+                        }
+                    }
+                    PartyCombatEvent::CastInterrupted { cast, reason } => {
+                        if pending.remove(&cast.actor) != Some(*cast) {
+                            return Err(invalid("cast interruption has no pending cast"));
+                        }
+                        let allowed = match reason {
+                            CastInterruptReason::ActorInterrupted => matches!(
+                                action,
+                                GameAction::CancelEffect { instance } if *instance == cast.id
+                            ),
+                            CastInterruptReason::ActorDefeated => defeated.contains(&cast.actor),
+                            CastInterruptReason::CompletionRefused => {
+                                matches!(action, GameAction::UseAbility { .. })
+                                    && receipt.request.command_id
+                                        == crate::GameSession::completion_command_id(cast)
+                                    && receipt
+                                        .simulation_time_ns
+                                        .is_some_and(|time| time >= cast.ends_at_ns)
+                                    && !receipt.events.iter().any(|event| {
+                                        matches!(event, GameplayEvent::AbilityUsed { .. })
+                                    })
+                            }
+                        };
+                        if !allowed
+                            || (*reason != CastInterruptReason::ActorDefeated
+                                && receipt.request.actor != cast.actor)
+                        {
+                            return Err(invalid("cast interruption does not match its receipt"));
+                        }
+                    }
+                    PartyCombatEvent::ActorDefeated { actor } => {
+                        if !matches!(
+                            action,
+                            GameAction::Attack { .. } | GameAction::RecoverDefeated
+                        ) || !lethal_evidence(*actor)
+                        {
+                            return Err(invalid("defeat outside a confirming attack"));
+                        }
+                    }
+                    PartyCombatEvent::ActorReturned { actor, .. } => {
+                        if !defeated.contains(actor) || !lethal_evidence(*actor) {
+                            return Err(invalid("return without a recorded defeat"));
+                        }
+                    }
+                }
+            }
+            if let Some((key, previous, raised)) = threat_expected {
+                if seen_threat != (raised > 0) {
+                    return Err(invalid("confirmed hit lacks or repeats its threat"));
+                }
+                if rules.threat.is_some() && (raised > 0 || previous > 0) {
+                    threat.insert(key, previous.saturating_add(raised));
+                }
+                let expected = hits.get(&key).copied().unwrap_or_default() + 1;
+                if rules.counterattack.is_some() {
+                    hits.insert(key, expected);
+                }
+            } else if seen_threat || seen_counter {
+                return Err(invalid("combat consequence without a confirmed hit"));
+            }
+        }
+        if pending != combat.pending_casts
+            || flattened(&threat) != combat.threat
+            || flattened(&hits) != combat.confirmed_hits
+        {
+            return Err(invalid("party combat state differs from retained actions"));
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Replay actor costs, counterattacks and encounter activations in their original order."
+    )]
     fn validate_temporal_actor_resources(
         &self,
         definitions: &SimulationDefinition,
@@ -298,13 +879,24 @@ impl GameSession {
                     self.document.profile.attack_stamina_cost
                 }
                 GameAction::UseAbility { ability, target } => {
-                    if present.get(&target) != Some(&true) {
-                        return Err(invalid("ability on an absent actor"));
+                    let completed = receipt.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            GameplayEvent::AbilityUsed { ability: used, .. } if *used == ability
+                        )
+                    });
+                    if completed {
+                        if present.get(&target) != Some(&true) {
+                            return Err(invalid("ability on an absent actor"));
+                        }
+                        definitions
+                            .ability(ability)
+                            .ok_or_else(|| invalid("ability source is absent"))?
+                            .stamina_cost
+                    } else {
+                        // A cast start or a refused completion never debits its cost.
+                        0
                     }
-                    definitions
-                        .ability(ability)
-                        .ok_or_else(|| invalid("ability source is absent"))?
-                        .stamina_cost
                 }
                 GameAction::ChooseDialogue { speaker, .. } => {
                     if present.get(&speaker) != Some(&true) {
@@ -320,6 +912,22 @@ impl GameSession {
             *available = available
                 .checked_sub(cost)
                 .ok_or_else(|| invalid("retained costs exceed available stamina"))?;
+            for event in &receipt.events {
+                if let GameplayEvent::PartyCombat {
+                    event: PartyCombatEvent::Counterattacked { enemy, .. },
+                } = event
+                {
+                    if present.get(enemy) != Some(&true) {
+                        return Err(invalid("counterattack by an absent actor"));
+                    }
+                    let available = stamina
+                        .get_mut(enemy)
+                        .ok_or_else(|| invalid("counterattack actor is absent"))?;
+                    *available = available
+                        .checked_sub(self.document.profile.attack_stamina_cost)
+                        .ok_or_else(|| invalid("counterattacks exceed available stamina"))?;
+                }
+            }
         }
         for activation in activations {
             reset_resources(
@@ -350,6 +958,10 @@ impl GameSession {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The ordered effect replay preserves the exact ordering of application, cancellation and expiration."
+    )]
     fn rebuild_effects_at(
         &self,
         cutoff_ns: u64,
@@ -385,13 +997,32 @@ impl GameSession {
             let mut expected = Vec::new();
             match receipt.request.action {
                 GameAction::UseAbility { ability, target } => {
+                    let completed = receipt.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            GameplayEvent::AbilityUsed { ability: used, .. } if *used == ability
+                        )
+                    });
+                    if !completed {
+                        if receipt.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                GameplayEvent::AbilityUsed { .. }
+                                    | GameplayEvent::Healed { .. }
+                                    | GameplayEvent::TimedEffectApplied { .. }
+                            )
+                        }) {
+                            return Err(invalid("ability output outside a completed cast"));
+                        }
+                        continue;
+                    }
                     let definition = definitions
                         .ability(ability)
                         .ok_or_else(|| invalid("retained ability source is absent"))?;
-                    if !definitions
-                        .actor_abilities
-                        .get(&receipt.request.actor)
-                        .is_some_and(|abilities| abilities.contains(&ability))
+                    if !self
+                        .document
+                        .ability_ids_for(receipt.request.actor)
+                        .contains(&ability)
                     {
                         return Err(invalid("retained ability was not assigned"));
                     }
@@ -412,10 +1043,26 @@ impl GameSession {
                     }
                     validate_ability_events(receipt, definition, target, !expected.is_empty())?;
                 }
-                GameAction::CancelEffect { instance } => expected.extend(
-                    Self::apply_cancel_effect(&mut projected, receipt.request.actor, instance)
-                        .map_err(|error| invalid(error.to_string()))?,
-                ),
+                GameAction::CancelEffect { instance } => {
+                    let cast_cancel = receipt.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            GameplayEvent::PartyCombat {
+                                event: PartyCombatEvent::CastInterrupted { cast, .. }
+                            } if cast.id == instance
+                        )
+                    });
+                    if !cast_cancel {
+                        expected.extend(
+                            Self::apply_cancel_effect(
+                                &mut projected,
+                                receipt.request.actor,
+                                instance,
+                            )
+                            .map_err(|error| invalid(error.to_string()))?,
+                        );
+                    }
+                }
                 _ => {
                     if receipt.events.iter().any(|event| {
                         matches!(
@@ -608,6 +1255,53 @@ fn occurrence_time(
         None if cycle == 0 => Ok(first),
         None => Err(invalid("one-shot event has another cycle")),
     }
+}
+
+fn has_party_combat(events: &[GameplayEvent]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, GameplayEvent::PartyCombat { .. }))
+}
+
+/// Effective damage of a confirming attack from a player to an enemy.
+fn confirmed_damage(
+    session: &GameSession,
+    receipt: &crate::GameReceipt,
+) -> Option<(EntityId, EntityId, u32)> {
+    let GameAction::Attack { target } = &receipt.request.action else {
+        return None;
+    };
+    let amount = receipt.events.iter().find_map(|event| match event {
+        GameplayEvent::Damage {
+            target: hit,
+            contact: true,
+            amount,
+        } if hit == target => Some(*amount),
+        _ => None,
+    })?;
+    if amount == 0
+        || session
+            .document
+            .actor(receipt.request.actor)
+            .is_none_or(|actor| actor.role != ActorRole::Player)
+        || session
+            .document
+            .actor(*target)
+            .is_none_or(|actor| actor.role != ActorRole::Enemy)
+    {
+        return None;
+    }
+    Some((*target, receipt.request.actor, amount))
+}
+
+fn flattened(
+    values: &BTreeMap<(EntityId, EntityId), u64>,
+) -> BTreeMap<EntityId, BTreeMap<EntityId, u64>> {
+    let mut nested: BTreeMap<EntityId, BTreeMap<EntityId, u64>> = BTreeMap::new();
+    for ((enemy, attacker), total) in values {
+        nested.entry(*enemy).or_default().insert(*attacker, *total);
+    }
+    nested
 }
 
 fn validate_ability_events(

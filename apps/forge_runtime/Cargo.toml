@@ -35,6 +35,7 @@ native = ["forge_engine/native", "forge_engine/qualification"]
 module-game = [
     "forge_engine/native",
     "dep:forge_delivery",
+    "dep:windows",
     "dep:quinn",
     "dep:rcgen",
     "dep:serde",
@@ -63,6 +64,10 @@ quinn = { version = "=0.11.12", default-features = false, features = ["runtime-t
 rcgen = { version = "=0.14.8", default-features = false, features = ["ring"], optional = true }
 serde = { workspace = true, optional = true }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "rt", "sync", "time"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Already locked by wgpu/AccessKit. Media playback stays local to the installed Windows client.
+windows = { version = "=0.62.2", optional = true, features = ["Foundation", "Storage_Streams", "Media_Core", "Media_Playback"] }
 
 [dev-dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["wgsl"] }

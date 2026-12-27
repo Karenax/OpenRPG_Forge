@@ -25,6 +25,7 @@ mod collect;
 mod frame_times;
 mod metadata;
 mod renderer;
+mod timeline;
 
 const MAX_FRAME_TIMINGS: usize = 20_000;
 
@@ -54,6 +55,7 @@ struct FrameTiming {
 
 #[derive(Clone, Default)]
 struct Shared {
+    timeline: timeline::Timeline,
     renderer: RendererObservation,
     final_snapshot: Option<ProjectionObservation>,
     capture_snapshot: Option<ProjectionObservation>,
@@ -71,6 +73,7 @@ struct Bridge(Arc<Mutex<Shared>>);
 
 #[derive(Resource, Clone)]
 struct Context {
+    admission: forge_delivery::module_runtime::ModuleAdmission,
     expected: Arc<ExpectedProjection>,
     manual: Arc<Vec<ManualPlacement>>,
     bridge: Bridge,
@@ -116,7 +119,7 @@ pub fn prepare(
     let stall_ids = manual.source_stall_ids();
     let stall_collider_count = source_stall.then(|| forge_engine::fish_stand_colliders().len());
     let manual = manual.accepted();
-    let (terrain, _) = loaded.zone.head().effective()?;
+    let (terrain, _) = forge_world::river_projection::effective_terrain(loaded.zone.head())?;
     let streamed_terrain = terrain
         .sampled_source
         .as_ref()
@@ -215,6 +218,7 @@ pub fn prepare(
         .map_err(|e| e.to_string())?;
     Ok(Some(RuntimeEvidence {
         context: Context {
+            admission: loaded.admission,
             expected: Arc::new(expected),
             manual: Arc::new(manual),
             bridge: Bridge::default(),
@@ -230,6 +234,12 @@ pub fn prepare(
 
 impl RuntimeEvidence {
     pub fn install(&self, app: &mut App) {
+        if self.context.measure_frames
+            && app.get_sub_app(RenderApp).is_some()
+            && !app.is_plugin_added::<forge_engine::render_timing::RenderTimingPlugin>()
+        {
+            app.add_plugins(forge_engine::render_timing::RenderTimingPlugin);
+        }
         app.init_resource::<forge_engine::native_gameplay::NativeScenarioProjection>()
             .insert_resource(self.context.clone())
             .add_systems(
@@ -281,7 +291,7 @@ impl RuntimeEvidence {
             });
         let ready = !fatal && final_result.is_ok() && capture_result.is_ok();
         let runtime_exit_success = exit.is_success() && !fatal && (!self.automation || ready);
-        let timings = frame_times::write(
+        let mut timings = frame_times::write(
             &self.path,
             self.context.measure_frames,
             &shared.frame_timings,
@@ -289,6 +299,9 @@ impl RuntimeEvidence {
             self.context.expected.source_hash,
             &shared.metadata,
         )?;
+        if self.context.measure_frames {
+            timings["timeline"] = shared.timeline.summary(self.context.admission);
+        }
         let projection_error = final_result.err();
         let (final_error, projection_validation_error) = match &shared.asset_failure {
             Some(reason) => (Some(reason.clone()), projection_error),

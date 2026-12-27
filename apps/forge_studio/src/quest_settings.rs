@@ -59,7 +59,7 @@ fn quantity(value: u32, maximum: u32, label: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use forge_core::{AreaId, EntityId, ModuleId};
-    use forge_gameplay::{Condition, QuestConsumption, QuestFlow, QuestSolution};
+    use forge_gameplay::{Condition, QuestConsumption, QuestFlow, QuestScope, QuestSolution};
 
     fn id(name: &str) -> EntityId {
         EntityId::deterministic(format!("quest-settings/{name}"))
@@ -89,6 +89,7 @@ mod tests {
         source
             .with_quest_flow(QuestFlow {
                 quest: id("quest"),
+                scope: QuestScope::Group,
                 prerequisites: vec![],
                 solutions: vec![
                     QuestSolution {

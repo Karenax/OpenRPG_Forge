@@ -148,7 +148,15 @@ fn gpu(bytes: &[u8], image_path: &Path, placement_owner: bool) -> Result<Value, 
     let _direct_host = if placement_owner {
         {
             let mut commands = app.world_mut().commands();
-            source_graph_placement::submit(&mut commands, root, Arc::from(bytes), None, None, 31);
+            source_graph_placement::submit(
+                &mut commands,
+                root,
+                Arc::from(bytes),
+                None,
+                None,
+                None,
+                31,
+            );
         }
         app.world_mut().flush();
         source_graph_placement::refresh(app.world_mut());

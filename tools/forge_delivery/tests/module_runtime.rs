@@ -198,13 +198,23 @@ fn two_modules_load_the_selected_zone_after_the_authoring_directory_is_unavailab
         let moved = fixture.root.join("unavailable-authoring");
         assert!(fixture.source.starts_with(&fixture.root) && moved.starts_with(&fixture.root));
         fs::rename(&fixture.source, moved).unwrap();
-        for expected in &fixture.manifest.zones {
+        for (index, expected) in fixture.manifest.zones.iter().enumerate() {
             let loaded = module_runtime::load(
                 &package,
                 expected.area_id,
                 Some(&fixture.root.join("Cache Ã‰lan")),
             )
             .unwrap();
+            let timing = loaded.admission;
+            assert_eq!(
+                timing.origin,
+                if index == 0 {
+                    module_runtime::ModuleLoadOrigin::ExtractedArchive
+                } else {
+                    module_runtime::ModuleLoadOrigin::CachedArchive
+                }
+            );
+            assert!(timing.package + timing.zone + timing.source_blobs <= timing.started.elapsed());
             assert_eq!(loaded.manifest, fixture.manifest);
             assert_eq!(loaded.zone.head().base.terrain.area_id, expected.area_id);
             assert_eq!(bytes_sha256(&loaded.archive), expected.archive_sha256);
@@ -223,6 +233,10 @@ fn admitted_directory_uses_the_same_loader_without_a_source_workspace() {
     let fixture = Fixture::new("directory-runtime");
     let area = fixture.manifest.zones[1].area_id;
     let loaded = module_runtime::load(&fixture.source, area, None).unwrap();
+    assert_eq!(
+        loaded.admission.origin,
+        module_runtime::ModuleLoadOrigin::InstalledDirectory
+    );
     assert_eq!(loaded.zone.head().base.terrain.area_id, area);
     assert_eq!(loaded.manifest.module_id, fixture.manifest.module_id);
 }

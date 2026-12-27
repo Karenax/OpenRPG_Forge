@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DraftScope {
+    pub project: String,
     pub area: String,
     pub object: String,
     pub base_hash: String,
@@ -14,7 +15,7 @@ pub struct DraftScope {
 impl DraftScope {
     #[must_use]
     pub fn key(&self) -> String {
-        format!("{}/{}", self.area, self.object)
+        format!("{}/{}/{}", self.project, self.area, self.object)
     }
 
     #[must_use]
@@ -24,7 +25,8 @@ impl DraftScope {
                 && s.len() <= 128
                 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         };
-        identifier(&self.area)
+        identifier(&self.project)
+            && identifier(&self.area)
             && identifier(&self.object)
             && self.base_hash.len() == 64
             && self.base_hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -102,6 +104,7 @@ mod tests {
     fn draft(object: &str) -> TransformDraft {
         TransformDraft {
             scope: DraftScope {
+                project: "project-a".into(),
                 area: "area-a".into(),
                 object: object.into(),
                 base_hash: "a".repeat(64),
@@ -126,6 +129,20 @@ mod tests {
                 draft: other
             }
         );
+    }
+    #[test]
+    fn same_object_in_another_project_has_its_own_draft() {
+        let mut store = DraftStore::default();
+        let first = draft("object-a");
+        let mut second = first.clone();
+        second.scope.project = "project-b".into();
+        second.fields.position[0] = "7".into();
+        store.save(0, first.clone()).unwrap();
+        store.save(0, second.clone()).unwrap();
+        let entries = store.entries();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| entry.draft == first));
+        assert!(entries.iter().any(|entry| entry.draft == second));
     }
     #[test]
     fn quota_refuses_new_entry_without_evicting_old_ones() {

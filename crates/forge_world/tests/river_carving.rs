@@ -158,6 +158,32 @@ fn head_projection_does_not_accumulate_or_mutate_and_removal_restores_source() {
 }
 
 #[test]
+fn runtime_effective_terrain_projects_rivers_and_preserves_legacy_without_rivers() {
+    let mut head = river_head();
+    let original = head.to_bytes().unwrap();
+    let (terrain, vegetation) = forge_world::river_projection::effective_terrain(&head).unwrap();
+    assert_eq!(
+        terrain,
+        forge_world::river_projection::project(&head)
+            .unwrap()
+            .terrain
+    );
+    assert_eq!(vegetation, head.effective().unwrap().1);
+    assert_ne!(terrain, head.effective().unwrap().0);
+    assert_eq!(head.to_bytes().unwrap(), original);
+    head.corrections.rivers = Some(vec![]);
+    assert_eq!(
+        forge_world::river_projection::effective_terrain(&head).unwrap(),
+        head.effective().unwrap()
+    );
+    head = river_head();
+    head.corrections.height_deltas = Some(vec![TerrainHeightDelta::new(128, 128, 1.0)]);
+    let before = head.to_bytes().unwrap();
+    assert!(forge_world::river_projection::effective_terrain(&head).is_err());
+    assert_eq!(head.to_bytes().unwrap(), before);
+}
+
+#[test]
 fn authored_river_is_not_blocked_by_the_legacy_eight_metre_limit() {
     let mut head = river_head();
     let river = &mut head.corrections.rivers.as_mut().unwrap()[0];

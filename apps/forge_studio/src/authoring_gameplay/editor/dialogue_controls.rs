@@ -100,6 +100,28 @@ impl Fields {
                     })?,
                 }
             }
+            "exclusive_item" => {
+                let present = id(&reference)?;
+                let absent = id(&self.subject.get_untracked())?;
+                if present == absent
+                    || document.item(present).is_none()
+                    || document.item(absent).is_none()
+                {
+                    return Err("Choisissez deux objets différents de cette carte.".into());
+                }
+                Condition::All {
+                    conditions: vec![
+                        Condition::HasItem {
+                            item: present,
+                            quantity: 1,
+                        },
+                        Condition::LacksItem { item: absent },
+                    ],
+                }
+            }
+            "lacks_item" => Condition::LacksItem {
+                item: id(&reference)?,
+            },
             "actor_defeated" => Condition::ActorDefeated {
                 actor: id(&reference)?,
             },
@@ -304,10 +326,12 @@ pub(super) fn DialogueControls(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
+    let navigation = super::super::navigation::GameplayNavigation::context();
+    let documents = use_context::<crate::authoring_documents::DocumentNavigation>();
     let fields = Fields {
-        dialogue: RwSignal::new(String::new()),
-        node: RwSignal::new(String::new()),
-        choice: RwSignal::new(String::new()),
+        dialogue: navigation.dialogue,
+        node: navigation.node,
+        choice: navigation.choice,
         reply: RwSignal::new("Nouvelle réplique".into()),
         text: RwSignal::new("Nouveau choix".into()),
         next: RwSignal::new(String::new()),
@@ -347,6 +371,7 @@ pub(super) fn DialogueControls(
             .find(|entry| entry.id == choice)
     };
     let node_notice = super::draft::bind(
+        "editor.dialogue_controls.1",
         move || {
             let key = format!("{}|{}", fields.dialogue.get(), fields.node.get());
             (
@@ -375,6 +400,7 @@ pub(super) fn DialogueControls(
         },
     );
     let choice_notice = super::draft::bind(
+        "editor.dialogue_controls.2",
         move || {
             let key = format!(
                 "{}|{}|{}",
@@ -446,45 +472,126 @@ pub(super) fn DialogueControls(
     let node_send = node_notice.submitter(send);
     let graph_send = choice_notice.submitter(node_send);
 
+    let drafts = expect_context::<crate::authoring_controls::DraftRegistry>();
+    let profile_visible =
+        move || document().is_some_and(|source| source.surface_visible(CreatorSurface::Dialogues));
     let disabled = move || {
-        busy.get()
+        !profile_visible()
+            || busy.get()
             || state
                 .get()
                 .is_none_or(|state| state.zone_head.is_none() || state.playtest_hash.is_some())
     };
     view! {
-        <Show when=move ||document().is_some_and(|document|document.surface_visible(CreatorSurface::Dialogues))>
-            <details class="creator-dialogue-graph"><summary>"Graphe des dialogues"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=node_notice/><super::draft::DraftNotice notice=choice_notice/>
-                <label>"Dialogue"<select prop:value=move ||fields.dialogue.get() on:change=move |event|{fields.dialogue.set(event_target_value(&event));fields.node.set(String::new());fields.choice.set(String::new());}>
-                    <option value="">"Choisir un dialogue"</option>{move ||document().map(|document|document.dialogues.into_iter().map(|dialogue| {
-                        let name=document.actors.iter().find(|actor|actor.dialogue==Some(dialogue.id)).map_or_else(||dialogue.id.to_string(),|actor|actor.name.clone());
+        <Show when=move || profile_visible() || drafts.is_dirty_for(&["editor.dialogue_controls."])>
+            <Show when=move || !profile_visible()><p role="status">"Brouillon conservé en lecture seule. Réactivez cet outil dans le profil pour le modifier."</p></Show>
+            <details class="creator-dialogue-graph" open=move ||documents.is_some_and(|documents|documents.active.get()==crate::authoring_documents::DocumentKind::Dialogue)><summary>"Dialogue"</summary>
+            <h2 id="gameplay-dialogue-heading" tabindex="-1">{move ||document().zip(id(&fields.dialogue.get()).ok()).map_or_else(||"Choisir un dialogue".into(),|(document,id)|super::super::navigation::dialogue_name(&document,id))}</h2>
+            <fieldset disabled=disabled><super::draft::DraftNotice notice=node_notice/><super::draft::DraftNotice notice=choice_notice/>
+                <div class="dialogue-workspace">
+                <section class="dialogue-plan" aria-labelledby="gameplay-dialogue-plan-heading">
+                <h3 id="gameplay-dialogue-plan-heading">"Répliques et choix"</h3>
+                <div class="dialogue-plan-tools">
+                <label>"Dialogue"<select prop:value=move ||fields.dialogue.get() on:change=move |event|{
+                    let value=event_target_value(&event);
+                    if let (Ok(id),Some(document))=(id(&value),document()){navigation.open_dialogue(&document,id);}else{fields.dialogue.set(value);fields.node.set(String::new());fields.choice.set(String::new());}
+                }>
+                    <option value="">"Choisir un dialogue"</option>{move ||document().map(|document|document.dialogues.iter().map(|dialogue| {
+                        let name=super::super::navigation::dialogue_name(&document,dialogue.id);
                         view!{<option value=dialogue.id.to_string()>{name}</option>}
                     }).collect_view())}
                 </select></label>
-                <ol>{move ||graph().map(|dialogue| {
+                <button type="button" disabled=move ||!navigation.can_back_node() on:click=move |_|navigation.back_node()>"Revenir à la réplique précédente"</button>
+                </div>
+                {move || {
+                    let source=document()?;
+                    let dialogue=graph()?;
+                    let diagnostics=forge_gameplay::analyze_dialogue_in(&source,&dialogue);
+                    if diagnostics.is_empty() {return None;}
+                    Some(view!{<section aria-label="Vérification du dialogue">
+                        <h3>"Vérification du dialogue"</h3>
+                        <ul>{diagnostics.into_iter().map(|diagnostic| {
+                            use forge_gameplay::DialogueDiagnosticKind as Kind;
+                            let message=match diagnostic.kind {
+                                Kind::MissingStart=>"Réplique de début absente",
+                                Kind::MissingDestination=>"Destination du choix absente",
+                                Kind::MissingReference=>"Référence de condition ou d’effet absente",
+                                Kind::UnreachableNode=>"Réplique inaccessible depuis le début",
+                                Kind::ClosedCycle=>"Cycle sans sortie",
+                                Kind::ConditionalExit=>"Sortie du cycle dépendante d’une condition",
+                            };
+                            let node=dialogue.nodes.iter().find(|node|node.id==diagnostic.node);
+                            let context=node.map(|node|node.text.chars().take(64).collect::<String>());
+                            let label=context.map_or_else(||message.to_owned(),|text|format!("{message} · {text}"));
+                            let can_navigate=node.is_some();
+                            let current=source.clone();
+                            view!{<li><button type="button" disabled=!can_navigate on:click=move |_| {
+                                navigation.follow_node(diagnostic.node,&current);
+                                if let Some(choice)=diagnostic.choice {fields.choice.set(choice.to_string());}
+                            }>{label}</button></li>}
+                        }).collect_view()}</ul>
+                    </section>})
+                }}
+                <ol class="dialogue-outline" aria-label="Répliques et choix">{move ||graph().map(|dialogue| {
                     let names=dialogue.nodes.iter().map(|node|(node.id,node.text.clone())).collect::<std::collections::BTreeMap<_,_>>();
                     let start=dialogue.start;
                     dialogue.nodes.into_iter().map(|node| {
                     let node_id=node.id;
                     let links=node.choices.iter().map(|choice| {
                         let destination=choice.next.map_or_else(||"Fin du dialogue".into(),|id|names.get(&id).cloned().unwrap_or_else(||"Référence absente".into()));
-                        (format!("{} → {destination}",choice.text),choice.next)
+                        (choice.clone(),destination)
                     }).collect::<Vec<_>>();
                     let title=if node_id==start {format!("{} · Début",node.text)} else {node.text};
-                    view!{<li><button on:click=move |_|{fields.node.set(node_id.to_string());fields.choice.set(String::new());}>{title}</button><ul>{links.into_iter().map(|(text,next)|view!{<li><button disabled=next.is_none() on:click=move |_| {
-                        if let Some(next)=next {fields.node.set(next.to_string());fields.choice.set(String::new());}
-                    }>{text}</button></li>}).collect_view()}</ul></li>}
+                    view!{<li class:selected=move ||fields.node.get()==node_id.to_string()><button type="button" aria-controls="gameplay-dialogue-properties" aria-pressed=move ||(fields.node.get()==node_id.to_string()).to_string() on:click=move |_|{if let Some(source)=document(){navigation.follow_node(node_id,&source);}}><span class="dialogue-outline-text">{title}</span></button><ul>{links.into_iter().map(|(choice,destination)| {
+                        let choice_id=choice.id;
+                        let next=choice.next;
+                        let quests=super::super::navigation::choice_quests(&choice);
+                        let doors=crate::authoring_gameplay_links::choice_doors(&choice);
+                        let variables=crate::authoring_gameplay_links::choice_variables(&choice);
+                        let next_missing=next.is_some_and(|id|!names.contains_key(&id));
+                        view!{<li><button type="button" aria-controls="gameplay-dialogue-properties" aria-pressed=move ||(fields.node.get()==node_id.to_string() && fields.choice.get()==choice_id.to_string()).to_string() on:click=move |_| {fields.node.set(node_id.to_string());fields.choice.set(choice_id.to_string());super::super::navigation::focus("gameplay-dialogue-choice");}><span class="dialogue-outline-text">{choice.text}</span></button>
+                            <button type="button" disabled=next.is_none() || next_missing on:click=move |_| {fields.node.set(node_id.to_string());fields.choice.set(choice_id.to_string());if let (Some(next),Some(source))=(next,document()){navigation.follow_node(next,&source);}}>{format!("Aller à : {destination}")}</button>
+                            {quests.into_iter().map(|quest| {
+                                let name=document().and_then(|document|document.quest(quest).map(|quest|quest.name.clone()));
+                                let missing=name.is_none();
+                                view!{<button type="button" disabled=missing on:click=move |_| {fields.node.set(node_id.to_string());fields.choice.set(choice_id.to_string());if let Some(source)=document(){navigation.open_quest(&source,quest,true);}}>{name.map_or_else(||"Quête liée absente · corriger ce choix".into(),|name|format!("Ouvrir la quête : {name}"))}</button>}
+                            }).collect_view()}
+                            {doors.into_iter().filter_map(|door| {
+                                let source=document()?;
+                                let label=format!("Ouvrir la porte : {}",crate::authoring_gameplay_links::door_label(&source,door)?);
+                                let available=source.surface_visible(CreatorSurface::Objects);
+                                Some(view!{<button type="button" disabled=!available on:click=move |_| {
+                                    fields.node.set(node_id.to_string()); fields.choice.set(choice_id.to_string());
+                                    if let Some(source)=document(){navigation.open_door_from_reply(&source,door);}
+                                }>{label}</button>})
+                            }).collect_view()}
+                            {variables.into_iter().map(|(variable,condition,effect)| {
+                                let source=document();
+                                let name=source.as_ref().and_then(|source|source.narrative.as_ref()?.variable(variable).map(|v|v.name.clone()));
+                                let available=name.is_some() && source.as_ref().is_some_and(|s|s.surface_visible(CreatorSurface::Dialogues));
+                                let usage=match (condition,effect) {(true,true)=>"condition et effet",(true,false)=>"condition",_=>"effet"};
+                                let label=name.map_or_else(||"Variable absente · corriger ce choix".into(),|name|format!("Ouvrir la variable : {name} · {usage}"));
+                                view!{<button type="button" disabled=!available on:click=move |_| {
+                                    fields.node.set(node_id.to_string()); fields.choice.set(choice_id.to_string());
+                                    if let Some(source)=document(){navigation.open_variable_from_reply(&source,variable);}
+                                }>{label}</button>}
+                            }).collect_view()}
+                        </li>}
+                    }).collect_view()}</ul></li>}
                 }).collect_view()})}</ol>
-                <label>"Réplique"<textarea prop:value=move ||fields.reply.get() on:input=move |event|fields.reply.set(event_target_value(&event))/></label>
+                </section>
+                <section id="gameplay-dialogue-properties" class="dialogue-properties" aria-labelledby="gameplay-dialogue-properties-heading">
+                <h3 id="gameplay-dialogue-properties-heading">"Réplique et choix"</h3>
+                <label>"Réplique"<textarea id="gameplay-dialogue-reply" prop:value=move ||fields.reply.get() on:input=move |event|fields.reply.set(event_target_value(&event))/></label>
                 <button on:click=move |_|node_send.run(fields.preview(state.get_untracked(),true))>"Examiner un nouveau nœud"</button>
                 <button on:click=move |_|node_send.run(fields.command(state.get_untracked(),GraphCommand::RetouchNode))>"Examiner la réplique seule"</button>
                 <button on:click=move |_|send.run(fields.command(state.get_untracked(),GraphCommand::SetStart))>"Examiner ce nœud comme début"</button>
                 <button on:click=move |_|send.run(fields.command(state.get_untracked(),GraphCommand::RemoveNode))>"Examiner la suppression du nœud"</button>
-                <label>"Choix à remplacer"<select prop:value=move ||fields.choice.get() on:change=move |event|fields.choice.set(event_target_value(&event))>
+                <label>"Choix à remplacer"<select id="gameplay-dialogue-choice" prop:value=move ||fields.choice.get() on:change=move |event|fields.choice.set(event_target_value(&event))>
                     <option value="">"Créer un nouveau choix"</option>{move ||graph().and_then(|dialogue|id(&fields.node.get()).ok().and_then(|id|dialogue.nodes.into_iter().find(|node|node.id==id))).map(|node|node.choices.into_iter().map(|choice|view!{<option value=choice.id.to_string()>{choice.text}</option>}).collect_view())}
                 </select></label>
                 <button on:click=move |_|send.run(fields.command(state.get_untracked(),GraphCommand::RemoveChoice))>"Examiner la suppression du choix"</button>
-                <p>"La retouche conserve l’identité du choix. Garder la condition et les effets existants permet de retoucher son texte et ses liens sans les réécrire. Examiner les modifications proposées avant application."</p>
+                <p>"La retouche conserve l’identité du choix. Gardez la condition et les effets pour modifier uniquement le texte ou les liens."</p>
                 {move ||document().zip(selected_choice()).map(|(document,choice)| {
                     let condition=super::variable_value_field::condition_label(&document,&choice.condition);
                     let effects=choice.effects.iter().map(|effect|super::variable_value_field::effect_label(&document,effect)).collect::<Vec<_>>();
@@ -495,11 +602,12 @@ pub(super) fn DialogueControls(
                 <label>"Condition"<select prop:value=move ||fields.condition.get() on:change=move |event| {
                     let mode=event_target_value(&event);
                     fields.reference.set(String::new());
+                    fields.subject.set(String::new());
                     if mode=="relation" {fields.value.set("0".into());}
                     else if mode=="has_item" {fields.value.set("1".into());}
                     fields.condition.set(mode);
                 }>
-                    <option value="keep">"Garder la condition existante"</option><option value="always">"Toujours"</option><option value="variable">"Variable"</option><option value="relation">"Opinion locale d’un personnage"</option><option value="quest_available">"Quête disponible"</option><option value="quest_active">"Quête active"</option><option value="quest_return">"Quête en cours et objet requis en inventaire"</option><option value="quest_completed">"Quête terminée"</option><option value="quest_failed">"Quête échouée"</option><option value="has_item">"Objet d’inventaire possédé"</option><option value="actor_defeated">"Personnage vaincu"</option><option value="object_destroyed">"Objet détruit"</option>
+                    <option value="keep">"Garder la condition existante"</option><option value="always">"Toujours"</option><option value="variable">"Variable"</option><option value="relation">"Opinion locale d’un personnage"</option><option value="quest_available">"Quête disponible"</option><option value="quest_active">"Quête active"</option><option value="quest_return">"Quête en cours et objet requis en inventaire"</option><option value="quest_completed">"Quête terminée"</option><option value="quest_failed">"Quête échouée"</option><option value="has_item">"Objet d’inventaire possédé"</option><option value="lacks_item">"Objet absent de l’inventaire"</option><option value="exclusive_item">"Une preuve sans l’autre"</option><option value="actor_defeated">"Personnage vaincu"</option><option value="object_destroyed">"Objet détruit"</option>
                 </select></label>
                 <Show when=move ||!matches!(fields.condition.get().as_str(),"always"|"keep")>
                 <label>{move ||if fields.condition.get()=="relation" {"Personnage observateur"} else {"Référence de la condition"}}<select prop:value=move ||fields.reference.get() on:change=move |event|fields.reference.set(event_target_value(&event))>
@@ -520,6 +628,9 @@ pub(super) fn DialogueControls(
                     <super::variable_value_field::ComparisonField value=fields.comparison label="Comparaison de l’opinion"/>
                     <label>"Seuil d’opinion (points)"<input type="number" min=forge_gameplay::MIN_RELATION.to_string() max=forge_gameplay::MAX_RELATION.to_string() step="1" prop:value=move ||fields.value.get() on:input=move |event|fields.value.set(event_target_value(&event))/></label>
                 </Show>
+                <Show when=move ||fields.condition.get()=="exclusive_item">
+                    <label>"Preuve qui doit être absente"<select prop:value=move ||fields.subject.get() on:change=move |event|fields.subject.set(event_target_value(&event))><option value="">"Choisir une autre preuve"</option>{move ||document().map(|document|document.items.into_iter().map(|item|view!{<option value=item.id.to_string()>{item.name}</option>}).collect_view())}</select></label>
+                </Show>
                 <Show when=move ||fields.condition.get()=="has_item">
                     <label>"Quantité requise"<input type="number" min="1" step="1" prop:value=move ||fields.value.get() on:input=move |event|fields.value.set(event_target_value(&event))/></label>
                 </Show>
@@ -537,6 +648,8 @@ pub(super) fn DialogueControls(
                     <label>"Solution"<select prop:value=move ||fields.solution.get() on:change=move |event|fields.solution.set(event_target_value(&event))><option value="">"Choisir une solution"</option>{move ||document().and_then(|document|id(&fields.effect_reference.get()).ok().and_then(|id|document.quest_flow(id).cloned())).map(|flow|flow.solutions.into_iter().map(|solution|view!{<option value=solution.id.to_string()>{solution.name}</option>}).collect_view())}</select></label>
                 </Show>
                 <button on:click=move |_|graph_send.run(fields.preview(state.get_untracked(),false))>"Examiner le nœud et le choix"</button>
+                </section>
+                </div>
             </fieldset></details>
         </Show>
     }
@@ -566,7 +679,7 @@ fn condition_options(document: &GameplayDocument, kind: &str) -> Vec<(EntityId, 
                     .map(|variable| (variable.id, variable.name.clone()))
                     .collect()
             }),
-        "has_item" => document
+        "has_item" | "lacks_item" | "exclusive_item" => document
             .items
             .iter()
             .map(|item| (item.id, item.name.clone()))

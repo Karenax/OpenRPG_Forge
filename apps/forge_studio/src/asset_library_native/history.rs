@@ -210,16 +210,38 @@ mod tests {
             serde_json::from_slice(&fs::read(template.join("profiles.v1.json")).unwrap()).unwrap();
         let catalog = root.join(format!("normalized/demo/{tag}"));
         fs::create_dir_all(catalog.join("models")).unwrap();
-        let mut json = format!("{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"{tag}\"}}}}");
+        // A real, embedded triangle. The two revisions have different geometry.
+        let width: f32 = if tag == "old" { 1.0 } else { 2.0 };
+        let positions: Vec<u8> = [0.0_f32, 0.0, 0.0, width, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let document = serde_json::json!({
+            "asset": {"version":"2.0", "generator":tag},
+            "scene": 0, "scenes": [{"nodes":[0]}], "nodes": [{"mesh":0}],
+            "meshes": [{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers": [{"byteLength":positions.len()}],
+            "bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":positions.len()}],
+            "accessors": [{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                "min":[0,0,0],"max":[width,1,0]}]
+        });
+        let mut json = serde_json::to_string(&document).unwrap();
         while !json.len().is_multiple_of(4) {
             json.push(' ');
         }
         let mut bytes = b"glTF".to_vec();
         bytes.extend(2_u32.to_le_bytes());
-        bytes.extend(u32::try_from(20 + json.len()).unwrap().to_le_bytes());
+        bytes.extend(
+            u32::try_from(28 + json.len() + positions.len())
+                .unwrap()
+                .to_le_bytes(),
+        );
         bytes.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
         bytes.extend(b"JSON");
         bytes.extend(json.as_bytes());
+        bytes.extend(u32::try_from(positions.len()).unwrap().to_le_bytes());
+        bytes.extend(b"BIN\0");
+        bytes.extend(positions);
         let hash = sha256(&bytes);
         fs::write(catalog.join("models/a.glb"), &bytes).unwrap();
         details["assets"][0]["model_sha256"] = hash.clone().into();
@@ -260,6 +282,158 @@ mod tests {
             asset_id: vault_asset_id("demo.arbre-eclaire"),
             sha256: forge_core::ContentHash::from_bytes(Sha256::digest(bytes).into()),
         }
+    }
+
+    struct FixtureCleanup(PathBuf);
+    impl Drop for FixtureCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scene_with_tree(
+        id: forge_core::AssetId,
+        old_pin: forge_core::ContentHash,
+    ) -> (
+        forge_project::zone_authoring::placements::ManualPlacement,
+        Vec<u8>,
+    ) {
+        use forge_core::{CommandId, EntityId, Transform};
+        use forge_project::{
+            authoring::new_terrain,
+            zone_authoring::{
+                placements::{ManualPlacement, PlacementEdit},
+                session::ZoneEditSession,
+            },
+        };
+        let mut scene = ZoneEditSession::from_initial_terrain(
+            new_terrain("bib24-synthetic", "zone", "Revision proof").unwrap(),
+        )
+        .unwrap();
+        let placement = ManualPlacement {
+            id: EntityId::deterministic("bib24-tree"),
+            name: "Synthetic tree".into(),
+            asset_id: id,
+            asset_hash: old_pin,
+            transform: Transform::IDENTITY,
+            physics: None,
+            particles: None,
+            local_lights: None,
+            locked: false,
+        };
+        let insert = scene
+            .head()
+            .prepare_placement(
+                CommandId::deterministic("bib24-insert"),
+                PlacementEdit::Insert {
+                    placement: placement.clone(),
+                },
+            )
+            .unwrap();
+        scene.execute(&insert).unwrap();
+        let saved_a = scene.delta_archive_bytes().unwrap();
+        (placement, saved_a)
+    }
+
+    #[test]
+    fn bib24_scene_revision_survives_update_and_explicit_replacement() {
+        use forge_core::{CommandId, bytes_sha256};
+        use forge_project::zone_authoring::{placements::PlacementEdit, session::ZoneEditSession};
+
+        let (root, _) = super::super::tests::fixture();
+        let _cleanup = FixtureCleanup(root.clone());
+        let write_registry = |entry: &Value| {
+            fs::write(
+                root.join("metadata/asset-import-registry.v1.json"),
+                serde_json::to_vec(&serde_json::json!({"schema_version":1,"packs":{"demo":entry}}))
+                    .unwrap(),
+            )
+            .unwrap();
+        };
+        let (old_entry, old) = version(&root, "old");
+        write_registry(&old_entry);
+        let id = vault_asset_id("demo.arbre-eclaire");
+        let old_pin = bytes_sha256(&old);
+        let (placement, saved_a) = scene_with_tree(id, old_pin);
+        let neighbor = saved_a.clone();
+
+        let (mut current_entry, current) = version(&root, "current");
+        let new_pin = bytes_sha256(&current);
+        assert_ne!(old_pin, new_pin);
+        current_entry["history"] = serde_json::json!([old_entry]);
+        write_registry(&current_entry);
+        let mut library = Library::new(&root).unwrap();
+        let reopened = ZoneEditSession::from_archive_bytes(&saved_a).unwrap();
+        let export = |library: &mut Library, scene: &ZoneEditSession| {
+            let mut pins = Vec::new();
+            scene
+                .visit_current_model_placements(|p| {
+                    pins.push((p.asset_id, p.asset_hash));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(pins.len(), 1);
+            let exported = library
+                .export_private_models(&pins, "2026-12-23", 1024 * 1024)
+                .unwrap();
+            let asset = &exported.catalog.assets[0];
+            (pins[0], exported.files[&asset.payload.path].clone())
+        };
+        let (pin_a, bytes_a) = export(&mut library, &reopened);
+        assert_eq!(pin_a, (id, old_pin));
+        assert_eq!(bytes_a, old);
+
+        // The current card is selectable, with the same owner identity and a new hash.
+        let LibraryResponse::Page { page } = library
+            .execute(LibraryRequest::Search {
+                query: LibraryQuery::default(),
+            })
+            .unwrap()
+        else {
+            panic!("expected current card")
+        };
+        let LibraryResponse::Model { model } = library
+            .execute(LibraryRequest::Model {
+                id: page.assets[0].id.clone(),
+                revision: page.revision,
+            })
+            .unwrap()
+        else {
+            panic!("expected selected model")
+        };
+        assert_eq!((model.asset_id, model.sha256), (id, new_pin));
+        assert_eq!(model.bytes, current);
+        let mut scene_b = ZoneEditSession::from_archive_bytes(&saved_a).unwrap();
+        let replace = scene_b
+            .head()
+            .prepare_placement(
+                CommandId::deterministic("bib24-replace"),
+                PlacementEdit::ReplaceAsset {
+                    ids: vec![placement.id],
+                    expected_asset_id: id,
+                    expected_asset_hash: old_pin,
+                    asset_id: id,
+                    asset_hash: new_pin,
+                },
+            )
+            .unwrap();
+        scene_b.execute(&replace).unwrap();
+        let reopened_b =
+            ZoneEditSession::from_archive_bytes(&scene_b.delta_archive_bytes().unwrap()).unwrap();
+        let (pin_b, bytes_b) = export(&mut library, &reopened_b);
+        assert_eq!(pin_b, (id, new_pin));
+        assert_eq!(bytes_b, current);
+        // The last 36 bytes are the embedded triangle's three float32 positions.
+        let width = |glb: &[u8]| {
+            f32::from_le_bytes(glb[glb.len() - 24..glb.len() - 20].try_into().unwrap())
+        };
+        assert_eq!(width(&bytes_a).to_bits(), 1.0_f32.to_bits());
+        assert_eq!(width(&bytes_b).to_bits(), 2.0_f32.to_bits());
+        let replay = ZoneEditSession::from_archive_bytes(&neighbor).unwrap();
+        assert_eq!(export(&mut library, &replay), (pin_a, bytes_a));
+        fs::remove_file(root.join("normalized/demo/old/models/a.glb")).unwrap();
+        assert!(library.execute(request(&old)).is_err());
+        assert!(library.execute(request(&current)).is_ok());
     }
 
     #[test]

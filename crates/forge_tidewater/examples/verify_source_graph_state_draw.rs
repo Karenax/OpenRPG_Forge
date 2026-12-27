@@ -163,6 +163,9 @@ fn texture_image(root: &Path, texture: &Texture, anisotropic: bool) -> Result<Im
         SourceGraphImportedStorageFormat::Rgba8Unorm => {
             SourceGraphImportedTextureFormat::Rgba8Unorm
         }
+        SourceGraphImportedStorageFormat::Rgba8UnormSrgb => {
+            SourceGraphImportedTextureFormat::Rgba8UnormSrgb
+        }
         SourceGraphImportedStorageFormat::Rgb10a2Unorm => {
             SourceGraphImportedTextureFormat::Rgb10a2Unorm
         }

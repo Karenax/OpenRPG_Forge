@@ -15,6 +15,7 @@ pub(crate) fn ModuleExportControls(
     let license = RwSignal::new(String::new());
     let publish = RwSignal::new(false);
     let exporting = RwSignal::new(false);
+    let active = RwSignal::new(None);
     let launched = RwSignal::new(false);
     let status = RwSignal::new(String::new());
     let last = RwSignal::new(None::<ModuleExportResult>);
@@ -36,6 +37,7 @@ pub(crate) fn ModuleExportControls(
             <label>"Conditions du module et de vos retouches"<textarea rows="4" prop:value=move||license.get() on:input=move|e|license.set(event_target_value(&e))/></label>
             <p>"Les droits du contenu importé restent applicables et ses preuves sont conservées dans l’export."</p>
             <label><input type="checkbox" prop:checked=move||publish.get() on:change=move|e|publish.set(event_target_checked(&e))/>"Préparer pour redistribution : vérifier les droits du module et de chaque asset"</label>
+            <p>"Module réutilisable (.orpmod) : exports/module-…/module.orpmod dans l’espace auteur."</p>
             <button type="button" disabled=disabled on:click=move |_| {
                 let request = (|| {
                     let current = state.get_untracked().ok_or("Ouvrir une carte RPG")?;
@@ -48,19 +50,22 @@ pub(crate) fn ModuleExportControls(
                 let request = match request {Ok(r)=>r,Err(e)=>{status.set(e);return;}};
                 exporting.set(true);
                 launched.set(false);
-                last.set(None);
+                let id = crate::export_cancel_ui::begin(active);
                 status.set("Vérification de la carte, des médias et des droits…".into());
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = export(&request).await;
+                    let result = export(&request,id).await;
+                    let _ = active.try_set(None);
                     let _ = exporting.try_set(false);
                     if let Ok(ref receipt) = result { let _ = last.try_set(Some(receipt.clone())); }
-                    let message = result.map_or_else(|e|format!("Export refusé : {e}"),|r|
+                    let message = result.map_or_else(|e|crate::game_export_protocol::cancellation_message(&e)
+                        .map_or_else(|| format!("Export refusé : {e}"), str::to_owned),|r|
                         format!("Module créé : {} carte(s) · {} · SHA-256 {}. {}",r.areas,r.package_path,r.package_sha256,
                             if r.redistributable {"Droits de redistribution déclarés et contrôlés."}
                             else {"Usage local ; redistribution non validée."}));
                     let _ = status.try_set(message);
                 });
             }>"Créer le fichier .orpmod"</button>
+            <crate::export_cancel_ui::CancelExport active=active status=status/>
             <button type="button" disabled=move ||disabled() || last.get().is_none_or(|r|
                 state.get().and_then(|s|s.zone_head).and_then(|h|h.content_hash().ok())!=Some(r.source_hash)
                 || state.get().and_then(|s|s.module_creator_context).map(|context|context.module_hash)!=r.module_hash)
@@ -105,8 +110,8 @@ async fn launch(receipt: &ModuleExportResult) -> Result<(), String> {
     crate::authoring_native_game::invoke_game("launch_exported_module", arguments.as_ref()).await
 }
 
-async fn export(request: &ModuleExportRequest) -> Result<ModuleExportResult, String> {
-    let arguments = js_sys::Object::new();
+async fn export(request: &ModuleExportRequest, id: u32) -> Result<ModuleExportResult, String> {
+    let arguments = crate::export_cancel_ui::arguments(id)?;
     js_sys::Reflect::set(
         &arguments,
         &JsValue::from_str("request"),

@@ -138,3 +138,69 @@ fn listing_saved_zones_preserves_dirty_session_and_reports_bad_archives() {
     drop(host);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn catalog_and_open_agree_after_invalid_archives_and_exact_restoration() {
+    use forge_project::authoring::UnavailableZoneReason;
+    let root = std::env::temp_dir().join(format!("forge-routing-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut host = AuthoringHost::new(&root).unwrap();
+    for aggregate in [false, true] {
+        let key = if aggregate { "aggregate" } else { "legacy" };
+        let document = Box::new(new_terrain("routing", key, key).unwrap());
+        let area_id = document.area_id;
+        host.execute(if aggregate {
+            AuthoringRequest::CreateZone { document }
+        } else {
+            AuthoringRequest::Create { document }
+        })
+        .unwrap();
+        host.execute(AuthoringRequest::Save).unwrap();
+        host.execute(AuthoringRequest::Close).unwrap();
+        let path = root.join(area_id.to_string()).join("authoring.json");
+        let bytes = std::fs::read(&path).unwrap();
+        let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        unknown["schema"] = serde_json::json!("forge.unknown");
+        let bad_schema = serde_json::to_vec(&unknown).unwrap();
+        for bad in [bad_schema.as_slice(), &bytes[..bytes.len() / 2]] {
+            std::fs::write(&path, bad).unwrap();
+            let catalog = host
+                .execute(AuthoringRequest::ListZones)
+                .unwrap()
+                .catalog
+                .unwrap();
+            assert!(
+                catalog
+                    .unavailable
+                    .iter()
+                    .any(|entry| entry.area_id == area_id
+                        && entry.reason == UnavailableZoneReason::InvalidArchive)
+            );
+            assert!(host.execute(AuthoringRequest::Open { area_id }).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+            std::fs::write(&path, &bytes).unwrap();
+            let catalog = host
+                .execute(AuthoringRequest::ListZones)
+                .unwrap()
+                .catalog
+                .unwrap();
+            let entry = catalog
+                .zones
+                .iter()
+                .find(|zone| zone.area_id == area_id)
+                .unwrap();
+            let state = host.execute(AuthoringRequest::Open { area_id }).unwrap();
+            assert_eq!(state.zone_head.is_some(), aggregate);
+            let hash = if let Some(head) = state.zone_head {
+                head.content_hash().unwrap()
+            } else {
+                state.document.unwrap().content_hash().unwrap()
+            };
+            assert_eq!(entry.saved_hash, hash);
+            host.execute(AuthoringRequest::Close).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}

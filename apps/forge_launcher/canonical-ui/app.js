@@ -2,7 +2,7 @@
 ((createCodex) => {
   'use strict';
   if (typeof module === 'object' && module.exports) {
-    module.exports = (content, core) => createCodex(content, core, 'public').publicPages();
+    module.exports = (content, core, restoreOVH = false) => createCodex(content, core, 'public').publicPages(restoreOVH);
   } else {
     const profile = document.documentElement.dataset.forgeLauncher;
     const manifest = window.FORGE_CODEX;
@@ -76,7 +76,7 @@
   const expansionIds = new Set(content.bestiaryExpansion?.entry_ids || []);
   const {plannedCount, plateCount} = summary;
   const illustrationSummary = content.illustrationsWithheld
-    ? 'édition sans illustrations'
+    ? 'planches originales non diffusées'
     : plannedCount ? `${plateCount} planches et ${plannedCount} fiches à illustrer` : `${plateCount} planches — toutes les créatures sont illustrées`;
   const edition = `<p class="edition-note">Édition de conception · Guide v0.1 / Bestiaire v${escape(content.bestiaryVersion)}. Ces règles et créatures sont des propositions documentaires, pas une preuve de disponibilité dans le jeu.</p>`;
   function portrait(creature,hero=false) {
@@ -235,19 +235,28 @@
     const secrets=source.field_knowledge.filter(item=>item.status==='secret');
     return `${known}<details class="spoilers"><summary>Révéler les secrets et le dossier complet</summary><p>Attention : ces informations peuvent dévoiler les surprises d’une rencontre. Elles ne correspondent pas à des découvertes enregistrées dans une partie. Ce repli de lecture n’est pas un contrôle d’accès aux fichiers locaux.</p>${knowledge(secrets)}${[...source.rules.attacks,...source.rules.abilities].filter(item=>item.visibility==='secrete').map(item=>ability(item,source,href)).join('')}${core.secretSupplements(source).map(item=>section(item.label,item.value)).join('')}${source.major_dossier?section('Dossier majeur',source.major_dossier):''}${source.plates.slice(1).map(plate=>`<figure><a href="assets/bestiary/${escape(plate.image)}" target="_blank" rel="noopener" aria-label="Ouvrir la planche complète : ${escape(plate.alt)}"><img loading="lazy" width="1024" height="1536" src="assets/bestiary/${escape(plate.image)}" alt="${escape(plate.alt)}"></a><figcaption>${escape(plate.caption)} · Cliquez pour voir la planche complète.</figcaption></figure>`).join('')}</details>`;
   }
+  function heroPortrait(creature) {
+    const original = portrait(creature,true);
+    if (publicSite || creature.creature_id !== 'creature.raie-des-dunes') return original;
+    return `<div class="ray-portrait"><dune-ray></dune-ray>${creature.plates.length ? `<details><summary>Voir la planche originale</summary>${original}</details>` : original}</div>`;
+  }
   function creatureIntro(creature) {
     const notes=[];
     if(creature.creature_id==='creature.brumaille')notes.push('Le terme « Balance » est harmonisé en « Équilibre ». La mobilité est conservée telle quelle : sa durée n’est pas précisée. Le terme source « Vigueur » reste à clarifier ; aucune dépense n’est recalculée.');
     if(creature.creature_id==='creature.sangsue-d-orage')notes.push('La récupération évoque une « solution saline non conductrice » : formulation incohérente à clarifier dans la conception, pas une consigne pratique validée.');
     if(/entries[\\/]((09|10|11|12)-)/.test(creature.source))notes.push('Cette fiche contient des traces de conception historiques (runtime, scripts ou blueprints). Elles ne constituent ni un pouvoir supplémentaire ni une preuve de disponibilité dans le jeu.');
-    return `<div class="creature-hero">${portrait(creature,true)}<div><p class="eyebrow">${creature.major?'Dossier majeur':expansionIds.has(creature.creature_id)?'Horizons sauvages · Nouvelle fiche':'Carnet de terrain'}</p><h1>${escape(creature.name)}</h1><p class="lede">${escape(creature.subtitle)}</p><div class="tag-row"><span class="tag">${escape(family(creature))}</span><span class="tag">Menace ${escape(label(creature.classification.threat)).toLowerCase()}</span></div><p class="lede">${escape(creature.classification.rarity)}</p></div></div>${creature.plates[0]?`<p class="lede">${escape(creature.plates[0].caption)}</p>`:''}${editorialNotes(notes)}`;
+    return `<div class="creature-hero">${heroPortrait(creature)}<div><p class="eyebrow">${creature.major?'Dossier majeur':expansionIds.has(creature.creature_id)?'Horizons sauvages · Nouvelle fiche':'Carnet de terrain'}</p><h1>${escape(creature.name)}</h1><p class="lede">${escape(creature.subtitle)}</p><div class="tag-row"><span class="tag">${escape(family(creature))}</span><span class="tag">Menace ${escape(label(creature.classification.threat)).toLowerCase()}</span></div><p class="lede">${escape(creature.classification.rarity)}</p></div></div>${creature.plates[0]?`<p class="lede">${escape(creature.plates[0].caption)}</p>`:''}${editorialNotes(notes)}`;
   }
   const creatureTabs = [['portrait','Portrait & habitat'],['rencontre','Rencontre'],['combat','Combat & capacités'],['savoir','Savoirs & secrets']];
   function creatureArticle(creature) {
     return `${breadcrumbs('bestiaire',family(creature))}${returnLink()}${relatedView('bestiaire',creature.creature_id,false)}${creatureIntro(creature)}${readerTools()}<nav class="reader-tabs" aria-label="Sections de la créature">${creatureTabs.map(([id,name])=>`<a href="${url('bestiaire',creature.creature_id,{...Object.fromEntries(route.params),tab:id})}" ${id===bestiaryTab?'aria-current="page"':''}>${name}</a>`).join('')}</nav><article id="creature-body" class="article-body">${creatureBody(creature,bestiaryTab,url)}</article><details class="source-details"><summary>Provenance historique — peut contenir des révélations</summary><p>${escape(creature.origin_notes)}</p><p>${escape(creature.source)}</p></details>${edition}`;
   }
-  function publicPages() {
-    if (!content.illustrationsWithheld) throw new Error('Review public Codex illustrations before rendering');
+  function publicPages(restoreOVH = false) {
+    if (!content.illustrationsWithheld) {
+      const restored = restoreOVH === true && creaturesIndex.length === 51 &&
+        creaturesIndex.every(c => c.plates.length && c.plates.every(p => /^[a-z0-9-]+\.webp$/.test(p.image)));
+      if (!restored) throw new Error('Review public Codex illustrations before rendering');
+    }
     const guide = guideIndex.filter(canPublishGuide).map(page => ({
       type: 'guide',
       id: page.id,
@@ -289,7 +298,7 @@
   function utility() {
     let body;
     if (route.page==='a-propos' && publicSite) body=`
-      <h1>Sources du codex</h1>
+      <h1>Sources du jeu</h1>
       <p>Le guide et le bestiaire présentent les propositions de conception d’OpenRPG Forge.</p>
       <ul class="utility-list">
         <li><strong>Guide du joueur</strong><br>${summary.guideCount} rubriques, ${summary.skillCount} compétences et ${summary.talentCount} talents.</li>
@@ -455,3 +464,142 @@
   }
   return {mount, publicPages};
 });
+
+// Local, procedural portrait. Each section of the disc follows the previous
+// one with a delay, with greater displacement at the tips.
+if (typeof window !== 'undefined') customElements.define('dune-ray',class extends HTMLElement {
+  connectedCallback() {
+    const canvas=document.createElement('canvas'), c=canvas.getContext('2d');
+    if (!c) return;
+    canvas.setAttribute('role','img');
+    canvas.setAttribute('aria-label','Raie des dunes aux nageoires lumineuses, ambre et turquoise');
+    const button=document.createElement('button');
+    button.type='button';
+    this.replaceChildren(canvas,button);
+    const motion=matchMedia('(prefers-reduced-motion: reduce)');
+    let paused=motion.matches, visible=false, frame, last, time=0;
+    const tick=now=>{
+      if(now-last>=32){
+        time+=Math.min(60,now-last)/1000;
+        last=now;
+        drawRay(c,time);
+      }
+      frame=requestAnimationFrame(tick);
+    };
+    const sync=()=>{
+      cancelAnimationFrame(frame);
+      button.textContent=paused?'Animer':'Pause';
+      if(visible && !paused && !document.hidden){
+        last=performance.now();
+        frame=requestAnimationFrame(tick);
+      }
+    };
+    button.onclick=()=>{paused=!paused;sync();};
+    const preference=()=>{paused=motion.matches;sync();};
+    const view=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;sync();});
+    const size=new ResizeObserver(()=>{
+      canvas.width=Math.min(1440,Math.round(canvas.clientWidth*devicePixelRatio));
+      canvas.height=Math.round(canvas.width*.8);
+      if(canvas.width) drawRay(c,time);
+    });
+    view.observe(this);
+    size.observe(canvas);
+    motion.addEventListener('change',preference);
+    document.addEventListener('visibilitychange',sync);
+    this.dispose=()=>{
+      visible=false;
+      cancelAnimationFrame(frame);
+      view.disconnect();
+      size.disconnect();
+      motion.removeEventListener('change',preference);
+      document.removeEventListener('visibilitychange',sync);
+    };
+  }
+  disconnectedCallback(){this.dispose?.();}
+});
+
+function drawRay(c,t){
+  const {sin,cos,abs,PI}=Math, scale=c.canvas.width/600;
+  c.setTransform(scale,0,0,scale,0,0);
+  c.globalCompositeOperation='source-over';
+  const sea=c.createRadialGradient(225,0,5,280,140,410);
+  sea.addColorStop(0,'#155063');
+  sea.addColorStop(.52,'#072338');
+  sea.addColorStop(1,'#030915');
+  c.fillStyle=sea;
+  c.fillRect(0,0,600,480);
+  c.globalCompositeOperation='lighter';
+  function glow(x,y,r,color){
+    const g=c.createRadialGradient(x,y,0,x,y,r);
+    g.addColorStop(0,color);
+    g.addColorStop(1,'transparent');
+    c.fillStyle=g;
+    c.fillRect(x-r,y-r,2*r,2*r);
+  }
+  for(let i=0;i<8;i++){
+    c.save();
+    c.transform(1,0,-.46+.1*sin(t*.4+i),1,100+i*43,0);
+    const beam=c.createLinearGradient(0,0,0,350);
+    beam.addColorStop(0,'#52dfff0b');
+    beam.addColorStop(1,'transparent');
+    c.fillStyle=beam;
+    c.fillRect(0,0,8+i*i,350);
+    c.restore();
+  }
+  for(let i=1;i<200;i++){
+    const x=(i*373.3)%600+9*sin(i+t*.42), y=480-(i*79.7+t*(3+i%9))%480;
+    c.fillStyle='rgba(177,239,255,'+(.34+.27*sin(i*7+t))+')';
+    c.fillRect(x,y,i%3*.65+.4,1.3);
+    if(i%13===0) glow(x,y,5,'#91ffff60');
+  }
+  c.save();
+  c.translate(295+9*sin(t*.7),219+12*sin(t*1.35));
+  c.rotate(-.25+.07*sin(t*.8));
+  const phase=t*1.85;
+  function disc(u,v){
+    const wing=abs(u), span=14+230*sin(PI*v)**1.65;
+    const lift=sin(phase-3.5*v-1.6*wing);
+    return [span*u*(1-.12*wing*lift*lift),
+      -110+217*v+wing*wing*sin(PI*v)*(66*lift+21*cos(4*v))-24*(1-wing)**3*sin(PI*v)-5*cos(u*PI)*(1-v)];
+  }
+  function thread(point,color,width,count=54){
+    c.beginPath();
+    for(let i=0;i<=count;i++) c.lineTo(...point(i/count));
+    c.lineWidth=width;
+    c.strokeStyle=color;
+    c.stroke();
+  }
+  glow(0,-12,146,'#ff912a42');
+  for(let i=-8;i<=8;i++){
+    thread(v=>[i*(1-v*.85)+v*(102*sin(phase*.6-5*v)+61),
+      100+v*113+12*v*sin(phase-7*v)],'#ffb25958',.85);
+  }
+  for(let i=-54;i<=54;i++){
+    const u=i/54, color=abs(u)>.76?'#45eaff':'#ffae46';
+    thread(v=>disc(u,v),color+'09',7);
+    thread(v=>disc(u,v),color+(i%6?'42':'ad'),i%6 ? .65 : 1.15);
+    const [x,y]=disc(u,(t*.19+(i+55)*.618)%1);
+    glow(x,y,6,'#ffd67a66');
+    c.fillStyle='#ffedbd';
+    c.fillRect(x,y,1.45,1.45);
+  }
+  for(let i=0;i<=56;i++) thread(u=>disc(2*u-1,i/56),i%7?'#ffc57928':'#ffe6b666',.7);
+  for(const side of [-1,1]){
+    const edge=v=>disc(side,v);
+    for(const [w,color] of [[16,'#27ddff12'],[6,'#4defff32'],[1.6,'#a9ffffdf']])
+      thread(edge,color,w,100);
+    for(let i=0;i<135;i++){
+      const [x,y]=edge((i*.618+t*.13)%1);
+      c.fillStyle='#afffffaa';
+      c.fillRect(x+5*sin(i*17+t),y+5*cos(i*23+t),1.6,1.6);
+    }
+    const [x,y]=disc(.23*side,.22);
+    glow(x,y,16,'#ffac29');
+    glow(x,y,6,'#fffacf');
+    c.fillStyle='#fff9df';
+    c.beginPath();
+    c.ellipse(x,y,3,5,side*.4,0,PI*2);
+    c.fill();
+  }
+  c.restore();
+}

@@ -10,6 +10,12 @@ mod atelier_protocol;
 mod atelier_selection;
 #[path = "../src/atelier_transform.rs"]
 mod atelier_transform;
+#[path = "../src/draft_recovery_protocol.rs"]
+#[expect(
+    dead_code,
+    reason = "The relay test includes the shared recovery request protocol."
+)]
+mod draft_recovery_protocol;
 
 use atelier_protocol::{Relay, SceneItem, Snapshot};
 use atelier_selection::{SCENE_ITEM_LIMIT, preserve_selected_object_item, resolve_object_key};
@@ -36,6 +42,7 @@ fn publish_selected(items: Vec<SceneItem>, id: EntityId) -> Snapshot {
         items,
         inspector: Some(atelier_drafts::ObjectInspector {
             scope: atelier_drafts::DraftScope {
+                project: forge_core::ProjectId::deterministic("project").to_string(),
                 area: object("area").to_string(),
                 object: id.to_string(),
                 base_hash: "a".repeat(64),

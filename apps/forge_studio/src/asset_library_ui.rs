@@ -52,7 +52,9 @@ pub(crate) async fn read(request: &LibraryRequest) -> Result<LibraryResponse, St
 }
 
 #[component]
-pub(super) fn LibraryLauncher() -> impl IntoView {
+pub(super) fn LibraryLauncher(
+    #[prop(default = "Bibliothèque d’assets")] label: &'static str,
+) -> impl IntoView {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     let trigger = NodeRef::<leptos::html::Button>::new();
     let open = RwSignal::new(false);
@@ -67,7 +69,7 @@ pub(super) fn LibraryLauncher() -> impl IntoView {
             if let Some(dialog) = dialog.get() && dialog.show_modal().is_ok() {
                 open.set(true);
             }
-        }>"Bibliothèque d’assets"</button>
+        }>{label}</button>
         <dialog node_ref=dialog class="asset-library-dialog" aria-label="Recherche d’assets"
             on:close=move |_| {
                 open.set(false);
@@ -265,7 +267,17 @@ fn LibraryPageView(close: Callback<()>, #[prop(optional)] modal: bool) -> impl I
                 </aside>
                 <section class="asset-library-results" id="studio-library-results" tabindex="-1" aria-label="Résultats de recherche" aria-busy=move ||busy.get().to_string()>
                     <div class="asset-results-heading"><h2>{move || page.get().map_or_else(||"Collection".into(), |p|format!("{} résultats",p.matched_assets))}</h2>
-                        <span>{move ||page.get().map(|p|format!("sur {} assets indexés",p.total_assets)).unwrap_or_default()}</span></div>
+                        <span>{move ||page.get().map(|p|format!("sur {} fiches au catalogue",p.total_assets)).unwrap_or_default()}</span></div>
+                    <details><summary>"Portée des chiffres"</summary>
+                        <p>{move ||page.get().and_then(|p|p.catalogue_statistics).map(|s|format!("{} fiches de modèles convertis · {} fiches de sources conservées · {} autres fiches",s.converted_cards,s.source_cards,s.other_cards)).unwrap_or_default()}</p>
+                        <p>{move ||page.get().and_then(|p|p.catalogue_statistics).and_then(|s|s.observed_at_unix_seconds).and_then(|t|u32::try_from(t).ok()).map(|t|format!("Relevé : {}",String::from(js_sys::Date::new(&JsValue::from_f64(f64::from(t)*1000.0)).to_iso_string()))).unwrap_or_else(||"Date du relevé indisponible.".into())}</p>
+                        <p>"Tâches, objets complets, placements jouables et droits de diffusion ne sont pas calculés ici."</p>
+                    </details>
+                    <p>{move || page.get().and_then(|p| p.catalogue_coverage).map(|coverage| match coverage {
+                        crate::asset_library_protocol::SearchCoverage::Hybrid => "Index sémantique prêt pour tout le catalogue.",
+                        crate::asset_library_protocol::SearchCoverage::Indexing => "Index sémantique du catalogue en préparation.",
+                        crate::asset_library_protocol::SearchCoverage::LexicalOnly => "Index sémantique complet indisponible ; recherche par mots-clés possible.",
+                    }).unwrap_or("")}</p>
                     <Show when=move ||busy.get()><p role="status">"Recherche dans votre bibliothèque…"</p></Show>
                     <Show when=move ||!error.get().is_empty()><p class="asset-error" role="alert">{move ||error.get()}</p></Show>
                     <Show when=move ||!busy.get() && page.get().is_some_and(|p|p.matched_assets==0 && !matches!(p.search_coverage, Some(crate::asset_library_protocol::SearchCoverage::Indexing | crate::asset_library_protocol::SearchCoverage::LexicalOnly)))>
@@ -281,24 +293,13 @@ fn LibraryPageView(close: Callback<()>, #[prop(optional)] modal: bool) -> impl I
                         key=|(a,revision,epoch)|(a.id.clone(),revision.clone(),*epoch) children=move |(asset,revision,_)| {
                             let id=asset.id.clone(); let active=id.clone(); let image_id=id.clone();
                             let source_support=asset.availability=="source_support";
-                            let dimensions_label=if source_support {
-                                if asset.dimensions.iter().all(|value| *value > 0.0) {
-                                    format!("Dimensions source : {}", dimensions(asset.dimensions))
-                                } else {"Dimensions non mesurées".into()}
-                            } else {dimensions(asset.dimensions)};
-                            let triangles_label=if source_support {
-                                if asset.triangles > 0 {format!("{} triangles source",asset.triangles)}
-                                else {"Triangles non mesurés".into()}
-                            } else {format!("{} triangles",asset.triangles)};
                             let material_review=asset.subtype=="unity-material-color-space-unresolved";
-                            let category_label=if material_review {"Modèle 3D".to_owned()} else {filter_label(&asset.subtype)};
+                            let family_label=filter_label(&asset.family);
                             let status_label=if source_support && material_review {"Source conservée · non plaçable · matériau à vérifier"}else if source_support {"Source conservée — non plaçable"}else if material_review {"Modèle converti · matériau à vérifier"}else if asset.metadata_ready {"Fiche complète"}else{"Fiche à compléter"};
                             view! { <button class="asset-result-card" disabled=move ||busy.get()
                                 aria-pressed=move ||(selected.get()==active).to_string() on:click=move |_|selected.set(id.clone())>
                                 <Thumbnail id=image_id revision=revision available=asset.has_thumbnail/>
-                                <div class="asset-card-copy"><strong title=asset.name.clone()>{asset.name.clone()}</strong><small>{category_label}</small>
-                                    <small class="asset-variant" title="Identité de cette variante">{asset.id}</small>
-                                    <span>{dimensions_label}</span><span>{triangles_label}</span>
+                                <div class="asset-card-copy"><strong title=asset.name.clone()>{asset.name.clone()}</strong><small>{family_label}</small>
                                     <span class="asset-card-status">{status_label}</span></div>
                             </button> }
                         }/>
@@ -489,20 +490,18 @@ fn AssetDetails(value: LibraryDetail, revision: String) -> impl IntoView {
     let d = &value.details;
     let p = &value.profile;
     let source_support = value.card.availability == "source_support";
-    let dimensions_text = if source_support {
-        if value.card.dimensions.iter().all(|value| *value > 0.0) {
-            format!(
-                "{} (mesure source, sans dérivé Forge)",
-                dimensions(value.card.dimensions)
-            )
-        } else {
-            "Non mesurées dans la source".into()
-        }
+    let dimensions_text = if !value.card.size.known {
+        "Non mesurées".into()
+    } else if source_support {
+        format!(
+            "{} (mesure source, sans dérivé Forge)",
+            dimensions(value.card.size.metres)
+        )
     } else {
-        dimensions(value.card.dimensions)
+        dimensions(value.card.size.metres)
     };
     let measures = vec![
-        ("Dimensions (X × Y × Z)", dimensions_text),
+        ("Dimensions extérieures (X × Y × Z)", dimensions_text),
         (
             "Triangles",
             if source_support {
@@ -591,6 +590,7 @@ fn AssetDetails(value: LibraryDetail, revision: String) -> impl IntoView {
         <p class="asset-eyebrow">{value.card.subtype.clone()}</p><h2>{value.card.name}</h2><p>{value.card.description}</p>
         <div class="asset-tags">{value.card.tags.into_iter().map(|tag|view!{<span>{tag}</span>}).collect_view()}</div>
         <h3>"Dimensions et placement"</h3><dl>{measures.into_iter().map(|(label,text)|view!{<dt>{label}</dt><dd>{text}</dd>}).collect_view()}</dl>
+        <p>"Les dimensions extérieures ne prouvent pas qu’un passage est libre."</p>
         <h3>"Vérifications enregistrées"</h3><ul>{statuses.into_iter().map(|(label,passed)|view!{<li>{format!("{} : {}",label,if passed{"validé"}else{"non qualifié"})}</li>}).collect_view()}</ul>
         <p class="asset-library-note">{qualification_note}</p>
         <h3>"Provenance et fichiers"</h3><dl><dt>"Pack"</dt><dd>{value.card.pack}</dd><dt>"Licence"</dt><dd>{value.license}</dd>

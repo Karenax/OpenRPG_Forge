@@ -1,5 +1,6 @@
 //! Validate persistent references and observation journals before activating a save.
 use crate::{GameAction, GameRequest, GameSession, GameplayError, GameplayEvent, ObjectKind};
+use forge_core::EntityId;
 use std::collections::BTreeSet;
 
 fn invalid(message: &str) -> GameplayError {
@@ -17,19 +18,31 @@ impl GameSession {
             GameAction::SkipCinematic | GameAction::InterruptCinematic => {
                 request.actor == self.document.player && self.document.cinematics.is_some()
             }
+            GameAction::InterruptDoorGesture => self
+                .document
+                .simulation
+                .as_ref()
+                .is_some_and(|simulation| !simulation.door_gestures.is_empty()),
             GameAction::UseAbility { ability, target } => {
-                self.document.simulation.as_ref().is_some_and(|simulation| {
-                    simulation.ability(ability).is_some_and(|definition| {
-                        definition.target != crate::AbilityTarget::SelfOnly
-                            || target == request.actor
-                    }) && simulation
-                        .actor_abilities
-                        .get(&request.actor)
-                        .is_some_and(|abilities| abilities.contains(&ability))
-                        && self.document.actor(target).is_some()
-                })
+                self.saved_ability_is_valid(request.actor, ability, target)
             }
+            GameAction::SetEquipment { slot, item } => item.is_none_or(|id| {
+                self.document
+                    .item(id)
+                    .and_then(crate::ItemDefinition::equipment)
+                    .is_some_and(|gear| gear.slot == slot)
+            }),
             GameAction::CancelEffect { .. } => self.document.simulation.is_some(),
+            GameAction::RecoverDefeated => {
+                self.document.party_combat_rules().is_some()
+                    && self
+                        .document
+                        .actor(request.actor)
+                        .is_some_and(|actor| actor.role == crate::ActorRole::Player)
+            }
+            GameAction::ProposeTrade { .. }
+            | GameAction::AcceptTrade { .. }
+            | GameAction::CancelTrade { .. } => self.validate_trade_action(request),
             GameAction::TransferItem {
                 object,
                 item,
@@ -90,8 +103,30 @@ impl GameSession {
         }
     }
 
-    pub(crate) fn validate_event(&self, event: &GameplayEvent) -> Result<(), GameplayError> {
-        let valid = match *event {
+    fn saved_ability_is_valid(&self, actor: EntityId, ability: EntityId, target: EntityId) -> bool {
+        self.document.simulation.as_ref().is_some_and(|simulation| {
+            simulation.ability(ability).is_some_and(|definition| {
+                definition.target != crate::AbilityTarget::SelfOnly || target == actor
+            }) && self.document.ability_ids_for(actor).contains(&ability)
+                && self.document.actor(target).is_some()
+        })
+    }
+
+    fn equipment_or_faction_event_valid(&self, event: &GameplayEvent) -> bool {
+        match *event {
+            GameplayEvent::EquipmentChanged {
+                slot,
+                item,
+                previous,
+            } => {
+                item != previous
+                    && [item, previous].into_iter().flatten().all(|id| {
+                        self.document
+                            .item(id)
+                            .and_then(crate::ItemDefinition::equipment)
+                            .is_some_and(|gear| gear.slot == slot)
+                    })
+            }
             GameplayEvent::FactionReaction { ref change } => {
                 self.document.factions.is_some()
                     && self.document.actor(change.observer).is_some()
@@ -99,6 +134,15 @@ impl GameSession {
                     && (crate::MIN_RELATION..=crate::MAX_RELATION).contains(&change.previous)
                     && (crate::MIN_RELATION..=crate::MAX_RELATION).contains(&change.current)
                     && change.previous != change.current
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn validate_event(&self, event: &GameplayEvent) -> Result<(), GameplayError> {
+        let valid = match *event {
+            GameplayEvent::EquipmentChanged { .. } | GameplayEvent::FactionReaction { .. } => {
+                self.equipment_or_faction_event_valid(event)
             }
             GameplayEvent::VariableChanged {
                 variable,
@@ -134,6 +178,10 @@ impl GameSession {
                 .object(object)
                 .is_some_and(|o| o.kind == ObjectKind::Pickup { item, quantity }),
             GameplayEvent::QuestChanged { quest, .. } => self.document.quest(quest).is_some(),
+            GameplayEvent::TradeProposed { .. }
+            | GameplayEvent::TradeAccepted { .. }
+            | GameplayEvent::TradeCancelled { .. } => self.validate_trade_event(event),
+            GameplayEvent::PartyCombat { ref event } => self.party_combat_event_valid(event),
             GameplayEvent::Damage { target, amount, .. } => self
                 .document
                 .actor(target)

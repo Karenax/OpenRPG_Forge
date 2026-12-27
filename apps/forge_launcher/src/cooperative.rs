@@ -5,7 +5,7 @@ use crate::play::{self, GameProcess};
 use forge_core::document_store::{DocumentStore, StoreError};
 use forge_delivery::{
     cooperative_status::{
-        CampaignRecovery, TELEMETRY_ENV,
+        CampaignRecovery, CampaignRestore, TELEMETRY_ENV,
         authority::{
             AUTHORITY_TOKEN_ENV, AuthorityRecord, AuthorityState, FOUR_PLAYERS,
             HOST_UNTIL_STOP_ENV, SESSION_INVITATIONS_ENV, STOP_FILE, TWO_PLAYERS, campaign_series,
@@ -16,6 +16,7 @@ use forge_delivery::{
             MAX_LIFETIME_SECONDS,
         },
         polling::StatusReader,
+        recovery,
     },
     installed_modules::{ModuleSelection, start_local_cooperative_for_profile},
     manifest,
@@ -99,7 +100,7 @@ fn internet_settings(
         .trim()
         .parse::<Ipv4Addr>()
         .ok()
-        .filter(public_ipv4)
+        .filter(|ip| public_ipv4(*ip))
         .ok_or("Indiquez l’adresse IPv4 publique du routeur.")?;
     if internet.port == 0 {
         return Err("Choisissez un port UDP entre 1 et 65535.".into());
@@ -110,11 +111,12 @@ fn internet_settings(
     ))
 }
 
-fn public_ipv4(ip: &Ipv4Addr) -> bool {
+fn public_ipv4(ip: Ipv4Addr) -> bool {
     let [first, second, ..] = ip.octets();
+    let reserved = (first == 100 && (64..=127).contains(&second))
+        || (first == 198 && matches!(second, 18 | 19));
     (1..224).contains(&first)
-        && !(first == 100 && (64..=127).contains(&second))
-        && !(first == 198 && matches!(second, 18 | 19))
+        && !reserved
         && !ip.is_private()
         && !ip.is_loopback()
         && !ip.is_link_local()
@@ -137,7 +139,7 @@ fn read_internet_endpoint(
     let address: SocketAddr = value
         .parse()
         .map_err(|_| "L’adresse d’invitation de cette partie est illisible.")?;
-    if !matches!(address.ip(), IpAddr::V4(ip) if public_ipv4(&ip))
+    if !matches!(address.ip(), IpAddr::V4(ip) if public_ipv4(ip))
         || !matches!(record.game.ip(), IpAddr::V4(ip) if ip.is_private())
         || address.port() != record.game.port()
         || record.certificate.is_none()
@@ -261,16 +263,22 @@ impl Cooperative {
         self.observe()?;
         let server = self.authority.as_mut().map(|host| {
             let pid = host.pid;
+            let sample = host
+                .attached_observation
+                .as_mut()
+                .and_then(AttachedObservation::latest)
+                .or_else(|| {
+                    host.observation
+                        .as_mut()
+                        .and_then(|observation| observation.latest(pid))
+                });
             CooperativeServerStatus {
-                simulation: host
-                    .attached_observation
-                    .as_mut()
-                    .and_then(AttachedObservation::latest)
-                    .or_else(|| {
-                        host.observation
-                            .as_mut()
-                            .and_then(|observation| observation.latest(pid))
-                    }),
+                simulation_sampled_at_ms: sample.as_ref().map(|sample| sample.sampled_at_ms),
+                timing_diagnostics: (std::env::var_os("FORGE_COOPERATIVE_TIMING_DIAGNOSTICS")
+                    .as_deref()
+                    == Some(std::ffi::OsStr::new("1")))
+                .then_some(true),
+                simulation: sample.map(|sample| sample.simulation),
                 resources: host.resources.read(pid, &host.campaign),
             }
         });
@@ -320,6 +328,10 @@ impl Cooperative {
         clippy::too_many_arguments,
         reason = "Host settings are shared with legacy launch commands"
     )]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Host startup stays one transactional sequence from validation to authority attachment"
+    )]
     pub(super) fn start_host(
         &mut self,
         id: ProjectId,
@@ -328,6 +340,7 @@ impl Cooperative {
         internet: Option<&CooperativeInternet>,
         player_count: usize,
         recovery: Option<CampaignRecovery>,
+        restore: CampaignRestore,
         code: Option<&str>,
         new_campaign: bool,
     ) -> Result<LauncherResponse, String> {
@@ -336,8 +349,18 @@ impl Cooperative {
                 "Choisissez de deux à huit places et une seule action sur la campagne.".into(),
             );
         }
+        // The runtime receives the chosen copy first and verifies both exact hashes.
+        let recovery = recovery.map(|pins| pins.selecting(restore));
         self.reattach(id, profile)?;
         if self.authority.is_some() {
+            if new_campaign {
+                return Err(
+                    "Fermez la partie hébergée avant de commencer une nouvelle campagne.".into(),
+                );
+            }
+            if recovery.is_some() {
+                return Err("Fermez la partie hébergée avant de reprendre une sauvegarde.".into());
+            }
             return self.observe_status(player_count);
         }
         let (bind, advertised) = match (lan_address, internet) {
@@ -495,6 +518,10 @@ impl Cooperative {
         };
         self.notice = if new_campaign {
             format!("Nouvelle campagne ouverte. La précédente est conservée. {opened}")
+        } else if recovery.is_some() && restore == CampaignRestore::Interrupted {
+            format!(
+                "Copie interrompue restaurée. Elle peut contenir des modifications non confirmées ; vérifiez la partie. {opened}"
+            )
         } else if recovery.is_some() {
             format!("Sauvegarde reprise. {opened}")
         } else {
@@ -594,7 +621,7 @@ impl Cooperative {
         if let Some(host) = &mut self.authority
             && !host.stopping
         {
-            signal_stop(&host.stop).map_err(|error| error.to_string())?;
+            signal_stop(&host.stop)?;
             host.stopping = true;
             self.notice = "Fermeture de la partie et enregistrement de la campagne…".into();
         }
@@ -731,6 +758,7 @@ fn inspect_campaign_recovery(campaign: &Path) -> Result<Option<CampaignRecovery>
         .map(|(committed, interrupted)| CampaignRecovery {
             committed: committed.hash,
             interrupted: interrupted.hash,
+            restore: CampaignRestore::Committed,
         }))
 }
 
@@ -793,7 +821,7 @@ fn parse_invitation(invitation: &str) -> Result<ClientConfig, String> {
         .ok_or_else(invalid)?;
     let certificate = if network {
         if !matches!(address.ip(), IpAddr::V4(ip) if
-            if internet { public_ipv4(&ip) } else { ip.is_private() })
+            if internet { public_ipv4(ip) } else { ip.is_private() })
         {
             return Err(invalid());
         }
@@ -907,7 +935,7 @@ fn random_keys(player_count: usize) -> Result<Vec<String>, String> {
     let mut random = vec![0_u8; 16 * player_count];
     getrandom::fill(&mut random).map_err(|error| error.to_string())?;
     let mut keys = vec![String::new(); player_count];
-    for (key, bytes) in keys.iter_mut().zip(random.chunks_exact(16)) {
+    for (key, bytes) in keys.iter_mut().zip(random.as_chunks::<16>().0) {
         for byte in bytes {
             write!(key, "{byte:02x}").map_err(|error| error.to_string())?;
         }
@@ -989,6 +1017,56 @@ pub(super) fn start_client(mut command: Command, config: &ClientConfig) -> Resul
     spawn_with_launch_config(command, &path)
 }
 
+const BIND_FAILED: &str = "FORGE_COOP_SERVER_BIND_FAILED ";
+
+/// Campaign refusals are a closed set of user-facing messages. The launcher
+/// echoes only these exact messages; any other child diagnostic stays hidden.
+fn campaign_refusal(log: &str) -> Option<&'static str> {
+    let line = log
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("Error: "))?
+        .trim();
+    let line = line
+        .strip_prefix('"')
+        .and_then(|line| line.strip_suffix('"'))
+        .unwrap_or(line);
+    recovery::MESSAGES
+        .into_iter()
+        .find(|message| *message == line)
+}
+
+/// The runtime's child status is a closed set. OS error text, including the
+/// text of a failed bind, is never parsed or forwarded to the player.
+fn bind_failure_message(log: &str, expected: SocketAddr) -> Option<&'static str> {
+    let status = log
+        .lines()
+        .find_map(|line| line.strip_prefix(BIND_FAILED))?
+        .trim();
+    let fixed_port = expected.port() != 0;
+    Some(match status {
+        "address-in-use" if fixed_port => {
+            "Ce port est déjà utilisé sur ce PC. Choisissez un autre port, puis réessayez."
+        }
+        "address-in-use" => {
+            "Le système n’a pas pu réserver de port pour la partie. Fermez les autres programmes réseau, puis réessayez."
+        }
+        "address-unavailable" => {
+            "Cette adresse réseau n’est pas disponible sur ce PC. Vérifiez l’adresse IPv4 locale de ce PC, puis réessayez."
+        }
+        "network-unavailable" => {
+            "Le réseau n’est pas disponible sur ce PC. Vérifiez la connexion, puis réessayez."
+        }
+        "permission-denied" if fixed_port => {
+            "Le système refuse l’ouverture de ce port. Choisissez un autre port, puis réessayez."
+        }
+        "permission-denied" => {
+            "Le système refuse l’ouverture du réseau. Vérifiez les règles de sécurité, puis réessayez."
+        }
+        _ => return None,
+    })
+}
+
 fn read_endpoint(
     child: &mut Child,
     log: &Path,
@@ -1024,11 +1102,17 @@ fn read_endpoint(
                 internet: None,
             });
         }
+        if let Some(message) = bind_failure_message(&text, expected) {
+            return Err(message.into());
+        }
         if child
             .try_wait()
             .map_err(|error| error.to_string())?
             .is_some()
         {
+            if let Some(message) = campaign_refusal(&text) {
+                return Err(message.into());
+            }
             let message = text
                 .lines()
                 .rev()
@@ -1070,6 +1154,59 @@ mod tests {
         assert!(spawn_with_launch_config(command, &path).is_err());
         assert!(!path.exists());
         fs::remove_dir(session).unwrap();
+    }
+
+    #[test]
+    fn campaign_recovery_refusals_are_echoed_but_other_diagnostics_are_not() {
+        for message in recovery::MESSAGES {
+            assert_eq!(
+                campaign_refusal(&format!("Error: \"{message}\"\n")),
+                Some(message)
+            );
+            assert_eq!(
+                campaign_refusal(&format!("Error: {message}\n")),
+                Some(message)
+            );
+        }
+        assert_eq!(
+            campaign_refusal("Error: Os { code: 5, kind: PermissionDenied }\n"),
+            None
+        );
+        assert_eq!(
+            campaign_refusal("Error: \"Campagne incompatible avec le module modifié.\"\n"),
+            None
+        );
+        assert_eq!(campaign_refusal("rien à signaler\n"), None);
+    }
+
+    #[test]
+    fn bind_failure_marker_is_allowlisted_and_never_echoed() {
+        let ephemeral: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let fixed: SocketAddr = "192.168.1.20:46080".parse().unwrap();
+        for status in [
+            "address-in-use",
+            "address-unavailable",
+            "network-unavailable",
+            "permission-denied",
+        ] {
+            let message = bind_failure_message(&format!("{BIND_FAILED}{status}\n"), fixed).unwrap();
+            assert!(!message.contains(status));
+            assert!(!message.contains("Error:"));
+        }
+        assert!(
+            bind_failure_message(&format!("{BIND_FAILED}address-in-use\n"), ephemeral)
+                .unwrap()
+                .contains("réserver de port")
+        );
+        assert!(
+            bind_failure_message(&format!("{BIND_FAILED}address-in-use\n"), fixed)
+                .unwrap()
+                .contains("autre port")
+        );
+        assert!(bind_failure_message(&format!("{BIND_FAILED}inconnu\n"), fixed).is_none());
+        assert!(
+            bind_failure_message("Error: Os { code: 10048, kind: AddrInUse }\n", fixed).is_none()
+        );
     }
 
     #[test]
@@ -1228,5 +1365,121 @@ mod tests {
         assert!(read_internet_endpoint(&stop, &record).is_err());
         fs::remove_file(file).unwrap();
         fs::remove_dir(path).unwrap();
+    }
+
+    fn running_host_fixture() -> (
+        PathBuf,
+        forge_delivery::cooperative_status::authority::AuthorityLease,
+        Cooperative,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "forge-coop-admin-{}",
+            forge_delivery::attempt().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let record = AuthorityRecord::running(
+            [7; 16],
+            u32::MAX - 5,
+            format!("module-{}-1234567890123456789", u32::MAX - 5),
+            "127.0.0.1:40100".parse().unwrap(),
+            "127.0.0.1:40101".parse().unwrap(),
+            None,
+            TWO_PLAYERS,
+        )
+        .unwrap();
+        let lease = forge_delivery::cooperative_status::authority::AuthorityLease::register(
+            &root,
+            record.clone(),
+        )
+        .unwrap();
+        let cooperative = Cooperative {
+            authority: Some(Authority {
+                child: None,
+                pid: record.pid,
+                selection: ModuleSelection {
+                    module_id: forge_core::ModuleId::deterministic("admin"),
+                    area_id: forge_core::AreaId::deterministic("admin"),
+                },
+                endpoint: HostEndpoint {
+                    address: record.game,
+                    certificate: None,
+                    internet: None,
+                },
+                keys: vec![KEY.to_owned(), "b".repeat(32)],
+                stop: root.join(STOP_FILE),
+                stopping: false,
+                campaign: root.join("campaign"),
+                scope: root.clone(),
+                observation: None,
+                record: Some(record),
+                attached_observation: None,
+                resources: ResourceProbe::default(),
+                code_digest: None,
+            }),
+            ..Cooperative::default()
+        };
+        (root, lease, cooperative)
+    }
+
+    #[test]
+    fn a_running_host_refuses_to_replace_the_campaign_or_restore_one() {
+        let (root, lease, mut cooperative) = running_host_fixture();
+        let project = ProjectId::deterministic("admin");
+        let start = |cooperative: &mut Cooperative,
+                     new_campaign: bool,
+                     recovery: Option<CampaignRecovery>,
+                     restore: CampaignRestore| {
+            cooperative.start_host(
+                project,
+                None,
+                None,
+                None,
+                TWO_PLAYERS,
+                recovery,
+                restore,
+                None,
+                new_campaign,
+            )
+        };
+        assert_eq!(
+            start(&mut cooperative, true, None, CampaignRestore::Committed)
+                .err()
+                .as_deref(),
+            Some("Fermez la partie hébergée avant de commencer une nouvelle campagne.")
+        );
+        let recovery = CampaignRecovery {
+            committed: forge_core::ContentHash::parse(&"c".repeat(64)).unwrap(),
+            interrupted: forge_core::ContentHash::parse(&"d".repeat(64)).unwrap(),
+            restore: CampaignRestore::Committed,
+        };
+        assert_eq!(
+            start(
+                &mut cooperative,
+                false,
+                Some(recovery),
+                CampaignRestore::Committed
+            )
+            .err()
+            .as_deref(),
+            Some("Fermez la partie hébergée avant de reprendre une sauvegarde.")
+        );
+        assert_eq!(
+            start(
+                &mut cooperative,
+                false,
+                Some(recovery),
+                CampaignRestore::Interrupted
+            )
+            .err()
+            .as_deref(),
+            Some("Fermez la partie hébergée avant de reprendre une sauvegarde.")
+        );
+        assert!(cooperative.authority.is_some());
+        assert!(matches!(
+            start(&mut cooperative, false, None, CampaignRestore::Committed),
+            Ok(LauncherResponse::CooperativeStatus { hosted: true, .. })
+        ));
+        drop(lease);
+        fs::remove_dir_all(root).unwrap();
     }
 }

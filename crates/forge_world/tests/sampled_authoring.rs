@@ -10,6 +10,93 @@ use forge_world::sampled_terrain::SampledTerrainPlan;
 use forge_world::terrain_brush::{BrushOperation, TerrainBrush};
 use forge_world::terrain_brush_stroke::TerrainBrushStroke;
 
+#[test]
+fn calibrated_sketch_relief_preserves_metric_edits_and_replays() {
+    use forge_project::terrain_edit::{TerrainAction, TerrainEditSession};
+    use forge_world::{CalibratedReliefSample, TerrainGenerationPlan, WorldSketchCalibration};
+    let mut document = new_terrain("calibrated", "area", "Terrain").unwrap();
+    document.height_deltas = vec![forge_project::TerrainHeightDelta::new(1, 1, 3.0)];
+    let calibration = WorldSketchCalibration {
+        top_down_source_id: "plan".into(),
+        metres_per_pixel: 2.0,
+        origin_pixel: [100.0, 100.0],
+        north_degrees_clockwise: 0.0,
+        confidence: 1.0,
+    };
+    let origin = calibration.pixel_to_world([100.0, 100.0]).unwrap();
+    let east = calibration.pixel_to_world([110.0, 100.0]).unwrap();
+    let north = calibration.pixel_to_world([100.0, 90.0]).unwrap();
+    assert_eq!(
+        [origin.x_m, origin.z_m].map(f32::to_bits),
+        [0.0_f32, 0.0].map(f32::to_bits)
+    );
+    assert_eq!(
+        [east.x_m, east.z_m].map(f32::to_bits),
+        [20.0_f32, 0.0].map(f32::to_bits)
+    );
+    assert_eq!(
+        [north.x_m, north.z_m].map(f32::to_bits),
+        [0.0_f32, -20.0].map(f32::to_bits)
+    );
+    assert_eq!(
+        calibration.world_to_pixel(north).unwrap().map(f32::to_bits),
+        [100.0_f32, 90.0].map(f32::to_bits)
+    );
+    let samples = [
+        CalibratedReliefSample {
+            pixel: [100.0, 100.0],
+            elevation_m: 12.0,
+        },
+        CalibratedReliefSample {
+            pixel: [110.0, 100.0],
+            elevation_m: 18.0,
+        },
+        CalibratedReliefSample {
+            pixel: [100.0, 90.0],
+            elevation_m: 24.0,
+        },
+    ];
+    let edit = calibration.prepare_relief(&document, &samples).unwrap();
+    assert_eq!(
+        edit,
+        calibration.prepare_relief(&document, &samples).unwrap()
+    );
+    let mut session = TerrainEditSession::new(document.clone()).unwrap();
+    execute(&mut session, "calibrated-apply", TerrainAction::Edit(edit));
+    let result = session.document().clone();
+    assert!(
+        result
+            .height_deltas
+            .contains(&forge_project::TerrainHeightDelta::new(1, 1, 3.0))
+    );
+    let plan = TerrainGenerationPlan::from_document(&result).unwrap();
+    for (point, altitude) in [(origin, 12.0), (east, 18.0), (north, 24.0)] {
+        assert!((plan.surface_height_at(point.x_m, point.z_m).unwrap() - altitude).abs() < 0.0001);
+    }
+    execute(&mut session, "calibrated-undo", TerrainAction::Undo);
+    assert_eq!(session.document().height_deltas, document.height_deltas);
+    execute(&mut session, "calibrated-redo", TerrainAction::Redo);
+    assert_eq!(session.document().height_deltas, result.height_deltas);
+    let json = serde_json::to_string(session.document()).unwrap();
+    let reopened: TerrainDocument = serde_json::from_str(&json).unwrap();
+    assert_eq!(reopened, *session.document());
+
+    let mut rotated = calibration.clone();
+    rotated.north_degrees_clockwise = 90.0;
+    let n = rotated.pixel_to_world([110.0, 100.0]).unwrap();
+    assert!(n.x_m.abs() < 0.0001 && (n.z_m + 20.0).abs() < 0.0001);
+    let pixel = rotated.world_to_pixel(n).unwrap();
+    assert!((pixel[0] - 110.0).abs() < 0.0001 && (pixel[1] - 100.0).abs() < 0.0001);
+    rotated.metres_per_pixel = 0.0;
+    assert!(rotated.prepare_relief(&document, &samples).is_err());
+    assert!(
+        calibration
+            .prepare_relief(&document, &[samples[0], samples[0]])
+            .is_err()
+    );
+    assert_eq!(document.height_deltas.len(), 1);
+}
+
 fn flat_brush_source(width: u32, spacing: f32) -> (TerrainDocument, Vec<u8>) {
     let (mut document, _) = fixture();
     let extent = f32::from(u16::try_from(width).unwrap()) * spacing;

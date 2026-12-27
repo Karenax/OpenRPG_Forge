@@ -2,20 +2,42 @@
 use forge_core::Vec3;
 use forge_project::zone_authoring::buildings::AuthoredBuilding;
 
+pub(super) fn decimal(value: f32) -> String {
+    value.to_string().replace('.', ",")
+}
+
+pub(super) fn position(point: Vec3) -> String {
+    format!(
+        "X {} m · Y {} m · Z {} m",
+        decimal(point.x),
+        decimal(point.y),
+        decimal(point.z)
+    )
+}
+
 /// Accepted provenance, independent of the editable form's pending values.
 pub(super) fn door_origin(recipe: f32, correction: Option<f32>, locked: bool) -> String {
     let source = correction.map_or_else(
-        || format!("Recette : {recipe} m · retouche : aucune · valeur effective : {recipe} m"),
+        || {
+            format!(
+                "Position d’origine de la porte sur l’axe X local du bâtiment · {} m",
+                decimal(recipe)
+            )
+        },
         |value| {
             format!(
-                "Recette : {recipe} m · retouche absolue : {value} m · valeur effective : {value} m"
+                "Porte sur l’axe X local du bâtiment · origine {} m · retouche appliquée {} m",
+                decimal(recipe),
+                decimal(value)
             )
         },
     );
-    format!(
-        "Porte acceptée — {source}. Repère local du bâtiment, axe X. Verrou du bâtiment entier : {} ; pas de verrou indépendant de la porte. Les champs ci-dessous sont un brouillon jusqu’à Appliquer.",
-        if locked { "actif" } else { "inactif" }
-    )
+    let lock = if locked {
+        "Le bâtiment et sa porte sont verrouillés ensemble."
+    } else {
+        "La porte se verrouille avec le bâtiment."
+    };
+    format!("{source}. {lock} Les modifications restent en brouillon jusqu’à Appliquer.")
 }
 
 pub(super) fn frame(building: &AuthoredBuilding, doorway: bool) -> (Vec3, Vec3) {
@@ -58,14 +80,21 @@ mod tests {
     #[test]
     fn door_origin_distinguishes_an_explicit_zero_from_inheritance() {
         let inherited = door_origin(1.5, None, false);
-        assert!(inherited.contains("retouche : aucune"));
-        assert!(inherited.contains("valeur effective : 1.5 m"));
+        assert!(inherited.contains("origine de la porte"));
+        assert!(inherited.contains("1,5 m"));
+        assert!(!inherited.contains("retouche appliquée"));
         let corrected = door_origin(1.5, Some(0.0), true);
-        assert!(corrected.contains("Recette : 1.5 m"));
-        assert!(corrected.contains("retouche absolue : 0 m"));
-        assert!(corrected.contains("valeur effective : 0 m"));
-        assert!(corrected.contains("bâtiment entier : actif"));
-        assert!(corrected.contains("pas de verrou indépendant"));
+        assert!(corrected.contains("origine 1,5 m"));
+        assert!(corrected.contains("retouche appliquée 0 m"));
+        assert!(corrected.contains("verrouillés ensemble"));
+    }
+
+    #[test]
+    fn coordinates_keep_precision_and_separate_axes() {
+        assert_eq!(
+            position(Vec3::new(-1.25, 0.0, 10.75)),
+            "X -1,25 m · Y 0 m · Z 10,75 m"
+        );
     }
 
     #[test]

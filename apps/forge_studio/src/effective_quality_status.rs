@@ -1,6 +1,4 @@
-use forge_project::effective_quality::{
-    EffectiveQualityPlan, QualityCapability, QualitySubstitution,
-};
+use forge_project::effective_quality::EffectiveQualityPlan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReflectionPreviewMode {
@@ -100,7 +98,7 @@ pub fn projection_summary(
             "{tier:?} demandé · profil incomplet, capacités à qualifier : {}. Aucun passage automatique à un profil validé.",
             plan.blockers
                 .iter()
-                .map(|value| capability_label(*value))
+                .map(|value| value.label_fr())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -115,69 +113,34 @@ pub fn projection_summary(
     )
 }
 
-fn capability_label(value: QualityCapability) -> &'static str {
-    match value {
-        QualityCapability::Terrain => "terrain",
-        QualityCapability::Vegetation => "végétation",
-        QualityCapability::Shadows => "ombres",
-        QualityCapability::Sky => "ciel",
-        QualityCapability::Rain => "pluie",
-        QualityCapability::PostProcess => "post-traitement",
-        QualityCapability::EnvironmentReflection => "reflets d'environnement",
-        QualityCapability::ReflectionIntensity => "intensité des reflets",
-        QualityCapability::ScreenReflection => "reflets écran",
-        QualityCapability::ReflectionDistance => "distance des reflets écran",
-        QualityCapability::SurfaceTint => "teinte de l'eau",
-        QualityCapability::ScreenRefraction => "réfraction écran",
-        QualityCapability::VolumetricFog => "brouillard volumétrique",
-        QualityCapability::DistanceFog => "brouillard de distance",
-    }
-}
-
 pub fn summary(plan: &EffectiveQualityPlan) -> String {
     let substitutions = plan
         .substitutions
         .iter()
-        .map(|value| match value {
-            QualitySubstitution::ScreenRefractionToSurfaceTint => {
-                "teinte à la place de la réfraction écran"
-            }
-            QualitySubstitution::VolumetricToAuthoredDistanceFog => {
-                "brouillard de distance à la place de la volumétrie"
-            }
-            QualitySubstitution::ReflectionDistanceNotGuaranteed => {
-                "distance maximale des reflets écran non garantie"
-            }
-            QualitySubstitution::ReflectionIntensityNotApplied => {
-                "intensité authorée des reflets conservée mais non appliquée ; réponse physique actuelle"
-            }
-            QualitySubstitution::TerrainBanksFullResolution => {
-                "berges conservées à pleine résolution, écart au budget LOD accepté"
-            }
-        })
+        .map(|value| value.explanation_fr())
         .collect::<Vec<_>>()
-        .join(" ; ");
+        .join(" ");
     let blockers = plan
         .blockers
         .iter()
-        .map(|value| capability_label(*value))
+        .map(|value| value.label_fr())
         .collect::<Vec<_>>()
         .join(", ");
     let constraints = plan.terrain_constraints.as_ref().map_or_else(String::new, |terrain| {
         format!(" Terrain : {} / {} chunks conservés à pleine résolution aux trois LOD pour préserver les berges ; budget terrain non validé.", terrain.full_resolution_chunks.len(), terrain.canonical_chunks)
     });
     format!(
-        "Plan {:?}. Substitutions proposées : {}. Capacités à qualifier : {}.{constraints}",
+        "Plan {:?}. {} {}{constraints}",
         plan.requested_tier,
         if substitutions.is_empty() {
-            "aucune"
+            "Aucune adaptation proposée."
         } else {
             &substitutions
         },
         if blockers.is_empty() {
-            "aucune dans la déclaration, rendu encore non confirmé"
+            "Aucun blocage déclaré. Rendu encore non confirmé.".to_owned()
         } else {
-            &blockers
+            format!("Il reste à vérifier les capacités suivantes ({blockers}).")
         }
     )
 }
@@ -264,7 +227,8 @@ mod tests {
     use forge_project::{
         VisualQualityTier, VisualValleyQualityProfileDocument,
         effective_quality::{
-            QualityCapabilities, QualityResolutionPolicy, resolve_effective_quality,
+            QualityCapabilities, QualityResolutionPolicy, QualitySubstitution,
+            resolve_effective_quality,
         },
     };
 
@@ -290,7 +254,7 @@ mod tests {
         )
         .unwrap();
         let text = summary(&plan);
-        assert!(text.contains("Capacités à qualifier : terrain"));
+        assert!(text.contains("vérifier les capacités suivantes (terrain"));
         let original_plan = plan.clone();
         for projected in [false, true] {
             let status = projection_summary(VisualQualityTier::High, projected, Some(&plan));
@@ -313,12 +277,14 @@ mod tests {
             QualitySubstitution::VolumetricToAuthoredDistanceFog,
         ];
         let text = summary(&plan);
-        assert!(text.contains("non garantie"));
-        assert!(text.contains("écart au budget LOD accepté"));
-        assert!(text.contains("intensité authorée des reflets conservée mais non appliquée"));
-        assert!(text.contains("teinte à la place"));
-        assert!(text.contains("brouillard de distance à la place"));
-        assert!(text.contains("rendu encore non confirmé"));
+        assert!(text.contains("distance maximale des reflets à l’écran ne peut pas être garantie"));
+        assert!(text.contains("berges restent en pleine résolution"));
+        assert!(text.contains(
+            "intensité choisie pour les reflets est conservée mais ne peut pas être appliquée"
+        ));
+        assert!(text.contains("Eau teintée faute de réfraction à l’écran"));
+        assert!(text.contains("Brouillard de distance faute de brouillard volumétrique"));
+        assert!(text.contains("Rendu encore non confirmé"));
         plan.terrain_constraints = Some(
             forge_project::effective_quality::TerrainQualityConstraints {
                 terrain_hash: source.content_hash().unwrap(),

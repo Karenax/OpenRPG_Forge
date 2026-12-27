@@ -1,9 +1,33 @@
 //! Native entry point for any admitted Forge module.
 
+#[cfg_attr(
+    feature = "qualification",
+    expect(
+        clippy::too_many_lines,
+        reason = "The executable dispatches native and qualification entry points in their precedence order."
+    )
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--coop-zone-worker") {
         return forge_runtime::module_game::run_cooperative_zone_worker(args);
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify-solo-roundtrip")
+    {
+        println!("{}", forge_delivery::manifest::SOLO_ROUNDTRIP_RUNTIME_PROBE);
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify-solo-passages")
+    {
+        println!(
+            "{}",
+            forge_delivery::manifest::SOLO_PASSAGE_RUNTIME_CONTRACT
+        );
+        return Ok(());
     }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--verify-local-cooperative"))
@@ -42,6 +66,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             config,
             std::env::args_os().skip(1),
         );
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--solo-zone-worker")
+    {
+        return forge_runtime::module_game::run_solo_zone_worker(args);
     }
     #[cfg(feature = "qualification")]
     {

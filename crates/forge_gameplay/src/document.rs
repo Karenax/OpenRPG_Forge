@@ -25,6 +25,8 @@ pub struct GameplayDocument {
     pub scripting: Option<crate::ScriptingDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematics: Option<crate::CinematicsDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::ZoneAudio>,
     pub player: EntityId,
     pub actors: Vec<ActorDefinition>,
     pub items: Vec<ItemDefinition>,
@@ -47,6 +49,29 @@ pub struct RulesProfile {
     pub max_stamina: u32,
     pub max_action_receipts: usize,
     pub max_events_per_tick: usize,
+    /// Absent in older games. The legacy response remains byte-for-byte absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentRules>,
+}
+
+/// Overrides common to all areas sharing the same game profile.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentRules {
+    pub version: u32,
+    pub impact_damage_percent: u16,
+    /// Zero follows the historic interaction range, in particular after editing it.
+    pub flee_distance_m: f32,
+}
+
+impl Default for EnvironmentRules {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            impact_damage_percent: 100,
+            flee_distance_m: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +100,8 @@ pub struct ActorDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDefinition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<crate::ItemRules>,
     pub id: EntityId,
     pub name: String,
     pub max_stack: u32,
@@ -198,12 +225,56 @@ pub enum Condition {
         item: EntityId,
         quantity: u32,
     },
+    LacksItem {
+        item: EntityId,
+    },
     ActorDefeated {
         actor: EntityId,
     },
     ObjectDestroyed {
         object: EntityId,
     },
+}
+
+impl GameplayDocument {
+    /// Whether this document requires the module API that supports item absence.
+    /// Script `If` instructions currently compare typed variables, not `Condition`.
+    #[must_use]
+    pub fn uses_lacks_item_condition(&self) -> bool {
+        fn contains(condition: &Condition) -> bool {
+            match condition {
+                Condition::LacksItem { .. } => true,
+                Condition::All { conditions } | Condition::Any { conditions } => {
+                    conditions.iter().any(contains)
+                }
+                _ => false,
+            }
+        }
+        self.dialogues
+            .iter()
+            .flat_map(|dialogue| &dialogue.nodes)
+            .flat_map(|node| &node.choices)
+            .any(|choice| contains(&choice.condition))
+            || self.narrative.as_ref().is_some_and(|narrative| {
+                narrative.quests.iter().any(|flow| {
+                    flow.failure_condition.as_ref().is_some_and(contains)
+                        || flow
+                            .solutions
+                            .iter()
+                            .any(|solution| contains(&solution.condition))
+                })
+            })
+            || self.simulation.as_ref().is_some_and(|simulation| {
+                simulation
+                    .abilities
+                    .iter()
+                    .any(|ability| contains(&ability.condition))
+                    || simulation
+                        .encounters
+                        .iter()
+                        .any(|encounter| contains(&encounter.condition))
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,4 +339,30 @@ pub struct QuestDefinition {
     pub required_quantity: u32,
     pub reward_item: Option<EntityId>,
     pub reward_quantity: u32,
+}
+
+impl GameplayDocument {
+    /// Derived cooperative players inherit the authored player's acquired
+    /// abilities unless a player-specific assignment exists. The persisted
+    /// document and its functional hash do not need a second assignment.
+    #[must_use]
+    pub fn ability_ids_for(&self, actor: EntityId) -> &[EntityId] {
+        let Some(simulation) = &self.simulation else {
+            return &[];
+        };
+        if let Some(abilities) = simulation.actor_abilities.get(&actor) {
+            return abilities;
+        }
+        if actor != self.player
+            && self
+                .actor(actor)
+                .is_some_and(|definition| definition.role == ActorRole::Player)
+        {
+            return simulation
+                .actor_abilities
+                .get(&self.player)
+                .map_or(&[], Vec::as_slice);
+        }
+        &[]
+    }
 }

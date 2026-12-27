@@ -145,6 +145,7 @@ pub(super) fn EffectControls(
         exclusions: RwSignal::new(BTreeSet::new()),
     };
     let draft_notice_fields_selected = super::super::draft::bind(
+        "editor.temporal_controls.effects.1",
         move || {
             let selected = fields.selected.get();
             let source = super::super::draft::records(state, &selected);

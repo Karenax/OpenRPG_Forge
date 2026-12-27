@@ -12,7 +12,11 @@ pub struct ActorState {
     pub vitality: u32,
     pub stamina: u32,
     pub inventory: BTreeMap<EntityId, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub equipped: crate::EquippedItems,
     pub fleeing: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub experience: u32,
 }
 
 // These independent component states compose (e.g. a released object can burn).
@@ -38,6 +42,10 @@ pub struct ObjectState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GameAction {
+    SetEquipment {
+        slot: crate::EquipmentSlot,
+        item: Option<EntityId>,
+    },
     RunScript {
         script: EntityId,
     },
@@ -52,6 +60,18 @@ pub enum GameAction {
     },
     CancelEffect {
         instance: EntityId,
+    },
+    RecoverDefeated,
+    ProposeTrade {
+        recipient: EntityId,
+        offered: crate::TradeStack,
+        requested: Option<crate::TradeStack>,
+    },
+    AcceptTrade {
+        offer: CommandId,
+    },
+    CancelTrade {
+        offer: CommandId,
     },
     TransferItem {
         object: EntityId,
@@ -78,6 +98,7 @@ pub enum GameAction {
         object: EntityId,
         open: bool,
     },
+    InterruptDoorGesture,
     Push {
         object: EntityId,
         impulse: Vec3,
@@ -114,6 +135,11 @@ pub struct ActionObservation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GameplayEvent {
+    EquipmentChanged {
+        slot: crate::EquipmentSlot,
+        item: Option<EntityId>,
+        previous: Option<EntityId>,
+    },
     ScriptMessage {
         script: EntityId,
         text: String,
@@ -213,6 +239,21 @@ pub enum GameplayEvent {
     Fleeing {
         actor: EntityId,
     },
+    ExperienceAwarded {
+        award: crate::ExperienceAward,
+    },
+    TradeProposed {
+        offer: crate::TradeOffer,
+    },
+    TradeAccepted {
+        offer: crate::TradeOffer,
+    },
+    TradeCancelled {
+        offer: crate::TradeOffer,
+    },
+    PartyCombat {
+        event: crate::PartyCombatEvent,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,6 +266,8 @@ pub struct GameReceipt {
     pub tick: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faction_witnesses: Vec<crate::FactionWitnessReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub village_witnesses: Vec<crate::VillageWitness>,
     pub events: Vec<GameplayEvent>,
 }
 
@@ -233,6 +276,11 @@ pub struct GameReceipt {
 pub struct GameState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematic: Option<crate::CinematicPlayback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_finale: Option<crate::CinematicFinale>,
+    /// Interrupted scripted scenes by start command and physics tick.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub interrupted_finales: BTreeMap<CommandId, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulation: Option<crate::SimulationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +295,9 @@ pub struct GameState {
     pub receipts: Vec<GameReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) inventory_transfers: Vec<crate::campaign_inventory::TransferReceipt>,
+    /// Campaign experience handover. Empty keeps every previous save shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progression_transfers: Vec<crate::CampaignProgressionTransfer>,
     pub contacts: BTreeMap<CommandId, crate::ContactReceipt>,
     pub last_frame: Option<crate::PhysicsFrameReceipt>,
     #[serde(default)]
@@ -257,9 +308,11 @@ pub struct GameState {
 
 #[derive(Clone)]
 pub struct GameSession {
+    pub(crate) finale_error: Option<GameplayError>,
     pub(crate) document: GameplayDocument,
     pub(crate) source_hash: ContentHash,
     pub(crate) state: GameState,
+    pub(crate) zone_presence: crate::EncounterPresence,
 }
 
 pub const MIN_COOPERATIVE_PLAYERS: usize = 2;
@@ -312,12 +365,21 @@ impl GameSession {
     }
 
     fn from_validated(document: GameplayDocument, source_hash: ContentHash) -> Self {
+        let zone_presence = crate::EncounterPresence::authored(&document);
         let state = GameState {
             cinematic: None,
+            pending_finale: None,
+            interrupted_finales: BTreeMap::new(),
             simulation: document
                 .simulation
                 .as_ref()
-                .map(|_| crate::SimulationState::default()),
+                .map(|definition| crate::SimulationState {
+                    party_combat: definition
+                        .party_combat
+                        .as_ref()
+                        .map(|_| crate::PartyCombatState::default()),
+                    ..crate::SimulationState::default()
+                }),
             factions: document
                 .factions
                 .as_ref()
@@ -328,7 +390,6 @@ impl GameSession {
                 .map(crate::NarrativeDefinition::initial_state),
             sequence: 0,
             tick: 0,
-            inventory_transfers: Vec::new(),
             actors: document
                 .actors
                 .iter()
@@ -341,7 +402,9 @@ impl GameSession {
                             vitality: actor.max_vitality,
                             stamina: document.profile.max_stamina,
                             inventory: BTreeMap::new(),
+                            equipped: BTreeMap::new(),
                             fleeing: false,
+                            experience: 0,
                         },
                     )
                 })
@@ -383,6 +446,8 @@ impl GameSession {
                 .map(|quest| (quest.id, crate::QuestStatus::Available))
                 .collect(),
             receipts: Vec::new(),
+            inventory_transfers: Vec::new(),
+            progression_transfers: Vec::new(),
             contacts: BTreeMap::new(),
             last_frame: None,
             requires_physics_revalidation: false,
@@ -390,9 +455,11 @@ impl GameSession {
             dialogue_cursors: BTreeMap::new(),
         };
         Self {
+            finale_error: None,
             document,
             source_hash,
             state,
+            zone_presence,
         }
     }
     #[must_use]
@@ -460,4 +527,12 @@ fn initial_presence() -> bool {
 )]
 fn is_present(value: &bool) -> bool {
     *value
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicates receive a borrowed field"
+)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }

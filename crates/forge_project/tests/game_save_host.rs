@@ -18,6 +18,9 @@ mod temporal;
 #[path = "game_save_host/presentation.rs"]
 mod presentation;
 
+#[path = "game_save_host/space_boundaries.rs"]
+mod space_boundaries;
+
 #[derive(Clone, Copy)]
 struct FixtureIds {
     player: EntityId,
@@ -49,6 +52,7 @@ fn gameplay(area_id: AreaId) -> (GameplayDocument, FixtureIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -64,6 +68,7 @@ fn gameplay(area_id: AreaId) -> (GameplayDocument, FixtureIds) {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         player: ids.player,
         actors: vec![ActorDefinition {
@@ -79,6 +84,7 @@ fn gameplay(area_id: AreaId) -> (GameplayDocument, FixtureIds) {
             flees_danger: false,
         }],
         items: vec![ItemDefinition {
+            rules: None,
             id: ids.item,
             name: "Key".into(),
             max_stack: 2,
@@ -115,6 +121,10 @@ fn authoring_path(root: &Path, area_id: AreaId) -> PathBuf {
 
 fn setup(label: &str) -> (PathBuf, AuthoringHost, Fixture) {
     let root = root(label);
+    setup_at(root, label)
+}
+
+fn setup_at(root: PathBuf, label: &str) -> (PathBuf, AuthoringHost, Fixture) {
     let mut host = AuthoringHost::new(&root).unwrap();
     let terrain = new_terrain("game-save-host", "area", "Game save").unwrap();
     let area_id = terrain.area_id;
@@ -240,6 +250,7 @@ fn attach_factions(host: &mut AuthoringHost, fixture: &Fixture) -> (GameplayDocu
     let group = id("guards");
     let document = document
         .with_factions_definition(Some(FactionsDefinition {
+            pursuit: std::collections::BTreeMap::new(),
             version: 1,
             factions: vec![FactionDefinition {
                 id: group,
@@ -806,6 +817,136 @@ fn save_directory_must_remain_a_direct_child_of_the_authorized_root() {
             .as_slice(),
         fixture.source_bytes.as_slice()
     );
+    host.execute(Request::StopPlaytest { diagnostics: None })
+        .unwrap();
+    host.execute(Request::Close).unwrap();
+    drop(host);
+    cleanup(root);
+}
+
+#[test]
+fn missing_load_and_invalid_save_do_not_create_storage() {
+    let (root, mut host, fixture) = setup("missing-storage");
+    let before = fs::read(authoring_path(&root, fixture.area_id)).unwrap();
+    let loaded = host
+        .execute_game_save(GameSaveRequest::Load {
+            expected_source: fixture.source_hash,
+            allow_compatible_edits: false,
+        })
+        .unwrap();
+    assert!(loaded.saved.is_none());
+    assert!(!root.join(".game-saves").exists());
+    host.execute(Request::StartPlaytest {
+        expected_hash: fixture.source_hash,
+    })
+    .unwrap();
+    assert!(
+        host.execute_game_save(GameSaveRequest::Save {
+            expected_source: fixture.source_hash,
+            expected_stored: None,
+            save_json: "invalid JSON".into(),
+        })
+        .is_err()
+    );
+    assert!(!root.join(".game-saves").exists());
+    assert_eq!(
+        fs::read(authoring_path(&root, fixture.area_id)).unwrap(),
+        before
+    );
+    host.execute(Request::StopPlaytest { diagnostics: None })
+        .unwrap();
+    host.execute(Request::Close).unwrap();
+    drop(host);
+    cleanup(root);
+}
+
+#[test]
+fn load_and_save_refuse_a_reserved_file_without_changing_it() {
+    let (root, mut host, fixture) = setup("reserved-file");
+    let reserved = root.join(".game-saves");
+    fs::write(&reserved, b"reserved").unwrap();
+    assert!(
+        host.execute_game_save(GameSaveRequest::Load {
+            expected_source: fixture.source_hash,
+            allow_compatible_edits: false,
+        })
+        .is_err()
+    );
+    host.execute(Request::StartPlaytest {
+        expected_hash: fixture.source_hash,
+    })
+    .unwrap();
+    assert!(
+        host.execute_game_save(GameSaveRequest::Save {
+            expected_source: fixture.source_hash,
+            expected_stored: None,
+            save_json: game_save_json(&fixture),
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(reserved).unwrap(), b"reserved");
+    host.execute(Request::StopPlaytest { diagnostics: None })
+        .unwrap();
+    host.execute(Request::Close).unwrap();
+    drop(host);
+    cleanup(root);
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn load_and_save_refuse_a_reserved_link_without_touching_its_target() {
+    struct Link(PathBuf);
+    impl Drop for Link {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            let _ = fs::remove_file(&self.0);
+            #[cfg(windows)]
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    let (root, mut host, fixture) = setup("reserved-link");
+    let target = root.join("other-data");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("sentinel"), b"keep").unwrap();
+    let reserved = root.join(".game-saves");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &reserved).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&reserved)
+            .arg(&target)
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
+    let link = Link(reserved);
+    assert!(
+        host.execute_game_save(GameSaveRequest::Load {
+            expected_source: fixture.source_hash,
+            allow_compatible_edits: false,
+        })
+        .is_err()
+    );
+    host.execute(Request::StartPlaytest {
+        expected_hash: fixture.source_hash,
+    })
+    .unwrap();
+    assert!(
+        host.execute_game_save(GameSaveRequest::Save {
+            expected_source: fixture.source_hash,
+            expected_stored: None,
+            save_json: game_save_json(&fixture),
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(target.join("sentinel")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+    drop(link);
     host.execute(Request::StopPlaytest { diagnostics: None })
         .unwrap();
     host.execute(Request::Close).unwrap();

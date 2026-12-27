@@ -127,6 +127,10 @@ fn source_current() -> bool {
 pub(crate) fn active() -> bool {
     TOOL.with(|slot| slot.borrow().is_some())
 }
+
+pub(crate) fn owns_primary_click() -> bool {
+    active() || SUPPRESS_CLICK.with(Cell::get)
+}
 pub(crate) fn cancel() {
     if let Some(tool) = TOOL.with(|slot| slot.borrow_mut().take()) {
         RESTORE.with(|slot| slot.replace(Some((tool.id, tool.source))));

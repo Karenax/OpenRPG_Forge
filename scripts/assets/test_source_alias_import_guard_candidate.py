@@ -5,8 +5,8 @@ import tempfile
 from unittest.mock import patch
 import unittest
 
-sys.path.insert(0, str(Path(r'E:\CodexData\skills\openrpg-import-assets\scripts')))
-ROOT = Path(r'E:\OpenRPG_Forge\.build\asset-conversion')
+ROOT = Path.home() / '.codex/skills/openrpg-import-assets/scripts'
+sys.path.insert(0, str(ROOT))
 
 
 def load(name, filename):
@@ -16,8 +16,8 @@ def load(name, filename):
     return module
 
 
-source = load('source_support_alias_candidate', 'source-support-import-alias-candidate-20261112.py')
-models = load('asset_import_source_alias_candidate', 'asset-import-source-alias-candidate-20261112.py')
+source = load('source_support_alias_candidate', 'source_support_import.py')
+models = load('asset_import_source_alias_candidate', 'asset_import.py')
 
 
 def catalog():

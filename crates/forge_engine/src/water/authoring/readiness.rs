@@ -12,9 +12,7 @@ pub fn ready(world: &World, head: ContentHash, terrain: ContentHash, rivers: &[E
     if state.source_hash != Some(head)
         || state.terrain_hash != Some(terrain)
         || state.owned.len() != rivers.len()
-        || world
-            .get_resource::<crate::TerrainRuntimeState>()
-            .is_none_or(|r| r.cache().source_document_hash != terrain)
+        || !super::terrain_accepted(world, terrain)
     {
         return false;
     }

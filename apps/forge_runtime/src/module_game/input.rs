@@ -22,6 +22,9 @@ pub struct ModuleGameOptions {
     pub expected_zone: Option<ExpectedZonePins>,
     pub expected_package_manifest: Option<ContentHash>,
     pub start_intent: StartIntent,
+    /// Intent from the installed launcher, never proof of package admission.
+    pub solo_passage: bool,
+    pub solo_roundtrip: bool,
     pub default_quality: Option<VisualQualityTier>,
     /// Qualification-only scripted walk through the real player controller.
     #[cfg(feature = "qualification")]
@@ -67,6 +70,8 @@ impl ModuleGameOptions {
         let (mut expected_head, mut expected_archive) = (None, None);
         let mut expected_package_manifest = None;
         let mut start_intent = StartIntent::Legacy;
+        let mut solo_passage = false;
+        let mut solo_roundtrip = false;
         let mut default_quality = None;
         #[cfg(feature = "qualification")]
         let mut walk_report = None;
@@ -109,6 +114,16 @@ impl ModuleGameOptions {
                         Some(parse_hash(&value, "package manifest SHA-256")?);
                 }
                 "--start-intent" => start_intent = parse_start_intent(&value)?,
+                forge_delivery::manifest::SOLO_PASSAGE_OPTION => match value.to_str() {
+                    Some(forge_delivery::manifest::SOLO_PASSAGE_RUNTIME_CONTRACT) => {
+                        solo_passage = true;
+                    }
+                    Some(forge_delivery::manifest::SOLO_ROUNDTRIP_RUNTIME_CONTRACT) => {
+                        solo_passage = true;
+                        solo_roundtrip = true;
+                    }
+                    _ => return Err("Contrat de passage solo inconnu.".into()),
+                },
                 "--default-quality" => default_quality = Some(parse_quality(&value)?),
                 #[cfg(feature = "qualification")]
                 "--walk-collisions" => walk_report = Some(PathBuf::from(value)),
@@ -135,6 +150,8 @@ impl ModuleGameOptions {
             expected_zone: expected_zone(expected_head, expected_archive)?,
             expected_package_manifest,
             start_intent,
+            solo_passage,
+            solo_roundtrip,
             default_quality,
             #[cfg(feature = "qualification")]
             walk_report,
@@ -148,6 +165,13 @@ impl ModuleGameOptions {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.solo_passage
+            && (self.start_intent == StartIntent::Legacy
+                || self.expected_package_manifest.is_none()
+                || self.expected_zone.is_none())
+        {
+            return Err("Le passage nécessite les cartes vérifiées du jeu installé.".into());
+        }
         for path in [&self.cache_root, &self.save_root]
             .into_iter()
             .chain(self.capture.iter())

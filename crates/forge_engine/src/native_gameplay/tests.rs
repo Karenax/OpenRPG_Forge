@@ -64,6 +64,7 @@ pub(super) fn fixture() -> (ZoneEditSession, GameplayDocument) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: forge_gameplay::GAMEPLAY_SCHEMA.into(),
         version: forge_gameplay::GAMEPLAY_VERSION,
@@ -80,6 +81,7 @@ pub(super) fn fixture() -> (ZoneEditSession, GameplayDocument) {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         actors: vec![ActorDefinition {
             id: player,
@@ -438,6 +440,7 @@ fn multi_zone_a_b_a_resume_retains_inventory_receipts_and_consumed_pickups_witho
     let (_, mut a) = fixture();
     let item = EntityId::deterministic("multi-zone/shared-local-item");
     a.items = vec![forge_gameplay::ItemDefinition {
+        rules: None,
         id: item,
         name: "Jeton".into(),
         max_stack: 20,
@@ -638,6 +641,220 @@ fn native_resume_rejects_a_changed_save_after_the_request() {
     assert!(storage.requested_resume(&document).is_err());
 }
 
+fn guarded_door_scenario() -> (GameplayDocument, [GameAction; 2]) {
+    use forge_gameplay::{
+        Condition, DialogueChoice, DialogueDefinition, DialogueEffect, DialogueNode,
+        NarrativeDefinition, NarrativeValue, NarrativeVariable, ScriptDefinition,
+        ScriptInstruction, ScriptOperation, ScriptPermissions,
+    };
+    use std::collections::BTreeSet;
+    let (_, mut document) = fixture();
+    let door = document.objects[0].id;
+    document.objects[0].kind = ObjectKind::Door {
+        initially_open: true,
+    };
+    let flag = EntityId::deterministic("guard/flag");
+    let mut document = document
+        .with_narrative_definition(Some(NarrativeDefinition {
+            version: 1,
+            variables: vec![NarrativeVariable {
+                id: flag,
+                name: "Flag".into(),
+                initial: NarrativeValue::Boolean(false),
+            }],
+            quests: vec![],
+        }))
+        .unwrap();
+    let script = EntityId::deterministic("guard/script");
+    let speaker = EntityId::deterministic("guard/speaker");
+    let dialogue = EntityId::deterministic("guard/dialogue");
+    let node = EntityId::deterministic("guard/node");
+    let choice = EntityId::deterministic("guard/choice");
+    let mut actor = document.actors[0].clone();
+    actor.id = speaker;
+    actor.role = ActorRole::Friendly;
+    actor.dialogue = Some(dialogue);
+    document.actors.push(actor);
+    document.dialogues.push(DialogueDefinition {
+        id: dialogue,
+        start: node,
+        nodes: vec![DialogueNode {
+            id: node,
+            text: "Fermer ?".into(),
+            choices: vec![DialogueChoice {
+                id: choice,
+                text: "Oui".into(),
+                condition: Condition::Always,
+                effects: vec![
+                    DialogueEffect::SetVariable {
+                        variable: flag,
+                        value: NarrativeValue::Boolean(true),
+                    },
+                    DialogueEffect::SetDoor {
+                        object: door,
+                        open: false,
+                    },
+                ],
+                next: None,
+            }],
+        }],
+    });
+    let document = document
+        .with_script_definition(ScriptDefinition {
+            id: script,
+            name: "Fermer".into(),
+            permissions: ScriptPermissions {
+                read_variables: BTreeSet::new(),
+                write_variables: BTreeSet::from([flag]),
+                doors: BTreeSet::from([door]),
+            },
+            steps: vec![
+                ScriptInstruction {
+                    id: EntityId::deterministic("guard/write"),
+                    operation: ScriptOperation::SetVariable {
+                        variable: flag,
+                        value: NarrativeValue::Boolean(true),
+                    },
+                },
+                ScriptInstruction {
+                    id: EntityId::deterministic("guard/close"),
+                    operation: ScriptOperation::SetDoor {
+                        object: door,
+                        open: false,
+                    },
+                },
+            ],
+        })
+        .unwrap();
+    (
+        document,
+        [
+            GameAction::RunScript { script },
+            GameAction::ChooseDialogue {
+                speaker,
+                node,
+                choice,
+            },
+        ],
+    )
+}
+
+#[test]
+fn door_script_and_dialogue_previews_preserve_all_state_when_blocked() {
+    let (document, actions) = guarded_door_scenario();
+    let door = document.objects[0].id;
+    let game = forge_gameplay::GameSession::new(document.clone(), ContentHash::from_bytes([9; 32]))
+        .unwrap();
+    for action in actions {
+        let before = game.state().clone();
+        let request = GameRequest {
+            command_id: CommandId::deterministic(format!("guard/{action:?}")),
+            expected_sequence: 0,
+            actor: document.player,
+            action,
+        };
+        let mut candidate = game.clone();
+        candidate
+            .execute(
+                &request,
+                forge_gameplay::ActionObservation {
+                    line_of_sight: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!crate::gameplay::door_closures_are_clear(
+            &game,
+            &candidate,
+            |_| false
+        ));
+        assert!(crate::gameplay::door_closures_are_clear(
+            &game,
+            &candidate,
+            |_| true
+        ));
+        assert_eq!(game.state(), &before);
+        assert!(game.state().objects[&door].open);
+    }
+}
+
+#[test]
+fn door_indicator_uses_confirmed_state_through_refusal_and_interruption() {
+    let (_, document) = fixture();
+    let door = document.objects[0].id;
+    let mut definition = forge_gameplay::SimulationDefinition::default();
+    definition.door_gestures.insert(
+        door,
+        forge_gameplay::DoorGestureDefinition {
+            version: 1,
+            duration_ms: 500,
+            contact_ms: 100,
+        },
+    );
+    let document = document
+        .with_simulation_definition(Some(definition))
+        .unwrap();
+    let source = ContentHash::from_bytes([4; 32]);
+    let mut game = forge_gameplay::GameSession::new(document.clone(), source).unwrap();
+    let action = GameAction::SetDoor {
+        object: door,
+        open: true,
+    };
+    let request = |sequence, action| forge_gameplay::GameRequest {
+        command_id: CommandId::deterministic(format!("indicator/{sequence}")),
+        expected_sequence: sequence,
+        actor: document.player,
+        action,
+    };
+    let visible = forge_gameplay::ActionObservation {
+        line_of_sight: true,
+        ..Default::default()
+    };
+    let label = |game: &forge_gameplay::GameSession| {
+        presentation::game_view(game).actions.into_iter().find(|(_, action)| matches!(action, GameAction::SetDoor { object, .. } if *object == door)).map(|(label, _)| label)
+    };
+    assert!(label(&game).unwrap().contains("[|]"));
+    assert!(
+        game.execute(
+            &request(0, action.clone()),
+            forge_gameplay::ActionObservation::default()
+        )
+        .is_err()
+    );
+    assert!(label(&game).unwrap().contains("fermée"));
+    game.execute(&request(0, action.clone()), visible).unwrap();
+    assert!(label(&game).is_none());
+    assert!(game.execute(&request(1, action.clone()), visible).is_err());
+    game.execute(&request(1, GameAction::InterruptDoorGesture), visible)
+        .unwrap();
+    assert!(label(&game).unwrap().contains("fermée"));
+    game.execute(&request(2, action.clone()), visible).unwrap();
+    game.advance_frame(&forge_gameplay::PhysicsFrame {
+        source_hash: source,
+        tick: 1,
+        simulation_step_ns: Some(100_000_000),
+        actors: vec![forge_gameplay::ActorObservation {
+            actor: document.player,
+            position: document.actors[0].position,
+        }],
+        objects: vec![],
+        contacts: vec![],
+        heat: vec![],
+        danger: vec![],
+    })
+    .unwrap();
+    game.execute(
+        &request(3, action),
+        forge_gameplay::ActionObservation {
+            confirmed_contact: true,
+            ..visible
+        },
+    )
+    .unwrap();
+    let opened = label(&game).unwrap();
+    assert!(opened.contains("[ ]") && opened.contains("ouverte"));
+}
+
 #[test]
 fn native_action_candidates_follow_current_positions_and_queue_readiness() {
     let (_zone, document) = fixture();
@@ -705,6 +922,7 @@ fn native_container_menu_keeps_full_pile_requests_when_only_one_unit_fits() {
     document.objects[0].kind = ObjectKind::Prop;
     document.actors[0].inventory_capacity = 1;
     document.items.push(forge_gameplay::ItemDefinition {
+        rules: None,
         id: item,
         name: "Jeton".into(),
         max_stack: 4,

@@ -148,6 +148,38 @@ fn two_independent_modules_roundtrip_without_an_engine_or_filesystem() {
 }
 
 #[test]
+fn unsupported_module_api_is_refused_before_serialization_or_admission() {
+    let (manifest, _) = fixture("api-boundary");
+    let mut current = manifest.clone();
+    current.compatibility.module_api_version =
+        forge_project::module_package::MAX_SUPPORTED_MODULE_API_VERSION;
+    let bytes = current.to_bytes().unwrap();
+    assert_eq!(ModulePackageManifest::from_bytes(&bytes).unwrap(), current);
+
+    for api in [
+        0,
+        forge_project::module_package::MAX_SUPPORTED_MODULE_API_VERSION + 1,
+    ] {
+        let mut invalid = current.clone();
+        invalid.compatibility.module_api_version = api;
+        assert!(matches!(
+            invalid.validate(),
+            Err(ModulePackageError::Compatibility)
+        ));
+        assert!(matches!(
+            invalid.to_bytes(),
+            Err(ModulePackageError::Compatibility)
+        ));
+        // Encode the invalid wire value without using the validating writer.
+        let wire = serde_json::to_vec(&invalid).unwrap();
+        assert!(matches!(
+            ModulePackageManifest::from_bytes(&wire),
+            Err(ModulePackageError::Compatibility)
+        ));
+    }
+}
+
+#[test]
 fn old_future_and_unknown_field_manifests_are_refused() {
     let (manifest, _) = fixture("versions");
     for version in [1, 3, u32::MAX] {
@@ -1153,6 +1185,7 @@ fn visual_binding(
     manifest: &ModulePackageManifest,
 ) -> forge_project::module_gameplay_visuals::GameplayVisualBinding {
     forge_project::module_gameplay_visuals::GameplayVisualBinding {
+        animation: None,
         area_id: manifest.zones[0].area_id,
         entity_id: forge_core::EntityId::deterministic("manifest-visual-target"),
         asset: forge_project::module_gameplay_visuals::VisualAssetPin {

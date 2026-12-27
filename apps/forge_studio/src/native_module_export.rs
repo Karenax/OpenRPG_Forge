@@ -77,7 +77,10 @@ fn matching_receipt(
         })
 }
 
-pub(super) fn execute(request: ModuleExportRequest) -> Result<ModuleExportResult, String> {
+pub(super) fn execute(
+    request: ModuleExportRequest,
+    attempt: forge_studio_frontend::game_export_native::ExportAttempt,
+) -> Result<ModuleExportResult, String> {
     if request.schema_version
         != if request.expected_workspace_hash.is_some() {
             2
@@ -97,43 +100,54 @@ pub(super) fn execute(request: ModuleExportRequest) -> Result<ModuleExportResult
         let module =
             host.module_export_snapshot(request.expected_head, request.expected_workspace_hash)?;
         let origin = host.game_module_origin(request.expected_head)?;
-        let exported = build_snapshot(
-            &root,
-            &root.join("exports"),
-            &module,
-            origin,
-            forge_delivery::module_builder::ExportMetadata {
-                name: request.name,
-                version: request.version,
-                publisher: request.publisher,
-                license_text: request.license_text,
-                rights: if request.redistributable {
-                    forge_project::module_package::ModuleRights::Redistributable
-                } else {
-                    forge_project::module_package::ModuleRights::PrivateLocalOnly
-                },
-            },
-        )?;
-        let result = ModuleExportResult {
-            module_hash: exported.module_hash,
-            areas: module.zones.len(),
-            module_id: exported.module_id,
-            area_id: exported.area_id,
-            source_hash: exported.head_hash,
-            package_sha256: exported.package_sha256,
-            package_path: exported
-                .package_path
-                .to_str()
-                .ok_or("Chemin d’export non Unicode")?
-                .to_owned(),
-            redistributable: request.redistributable,
-        };
-        remember_receipt(
-            &mut *EXPORT_RECEIPTS
-                .lock()
-                .map_err(|_| "Reçu d’export indisponible")?,
-            exported,
-        );
+        let mut receipts = EXPORT_RECEIPTS
+            .lock()
+            .map_err(|_| "Reçu d’export indisponible")?;
+        let (exported, result) =
+            attempt.publish(&root.join("exports"), |scratch, destination| {
+                let mut exported = build_snapshot(
+                    &root,
+                    scratch,
+                    &module,
+                    origin,
+                    forge_delivery::module_builder::ExportMetadata {
+                        name: request.name,
+                        version: request.version,
+                        publisher: request.publisher,
+                        license_text: request.license_text,
+                        rights: if request.redistributable {
+                            forge_project::module_package::ModuleRights::Redistributable
+                        } else {
+                            forge_project::module_package::ModuleRights::PrivateLocalOnly
+                        },
+                    },
+                )?;
+                let directory = exported
+                    .package_path
+                    .parent()
+                    .ok_or("Dossier d’export absent")?
+                    .to_owned();
+                let published =
+                    destination.join(directory.file_name().ok_or("Nom d’export absent")?);
+                exported.package_path = published.join("module.orpmod");
+                exported.source_root = published.join("source");
+                let result = ModuleExportResult {
+                    module_hash: exported.module_hash,
+                    areas: module.zones.len(),
+                    module_id: exported.module_id,
+                    area_id: exported.area_id,
+                    source_hash: exported.head_hash,
+                    package_sha256: exported.package_sha256,
+                    package_path: exported
+                        .package_path
+                        .to_str()
+                        .ok_or("Chemin d’export non Unicode")?
+                        .to_owned(),
+                    redistributable: request.redistributable,
+                };
+                Ok((directory, (exported, result)))
+            })?;
+        remember_receipt(&mut receipts, exported);
         Ok(result)
     })
 }
@@ -759,6 +773,9 @@ fn select_module_models(
             // Gameplay visuals must be in the governed catalog, even when an
             // origin also supplies an object with the same identity.
             active.insert((binding.asset.asset_id, binding.asset.sha256));
+        }
+        if let Some(gameplay) = zone.head().corrections.gameplay.as_deref() {
+            active.extend(gameplay.sound_pins().map(|pin| (pin.asset_id, pin.sha256)));
         }
         let pin_for = |placement: &forge_project::zone_authoring::placements::ManualPlacement| {
             let pin = (placement.asset_id, placement.asset_hash);

@@ -5,7 +5,7 @@ pub(crate) fn render_timing_text(diagnostics: &bevy::diagnostic::DiagnosticsStor
     let format_time = |path| {
         crate::diagnostic_value(diagnostics, path).map_or_else(
             || "indisponible".to_owned(),
-            |value| format!("{value:.3} ms"),
+            |value| format!("{value:.3} ms").replace('.', ","),
         )
     };
     format!(
@@ -67,7 +67,8 @@ impl FrameOverlay {
                         h.frames_at_or_below_16_7_ms,
                         h.frames_over_16_7_ms_at_or_below_33_3_ms,
                         h.frames_over_33_3_ms,
-                    );
+                    )
+                    .replace('.', ",");
                 }
             }
         }
@@ -98,8 +99,18 @@ mod tests {
         });
         diagnostics.add(cpu);
         let text = render_timing_text(&diagnostics);
-        assert!(text.contains("CPU 0.125 ms | GPU indisponible"));
+        assert!(text.contains("CPU 0,125 ms | GPU indisponible"));
         assert!(text.contains("pas le temps total de frame"));
+        let mut zero = DiagnosticsStore::default();
+        let mut cpu = Diagnostic::new(DiagnosticPath::new(
+            "render/main_opaque_pass_3d/elapsed_cpu",
+        ));
+        cpu.add_measurement(DiagnosticMeasurement {
+            time: bevy::platform::time::Instant::now(),
+            value: 0.0,
+        });
+        zero.add(cpu);
+        assert!(render_timing_text(&zero).contains("CPU 0,000 ms | GPU indisponible"));
         let mut gpu = Diagnostic::new(DiagnosticPath::new(
             "render/main_opaque_pass_3d/elapsed_gpu",
         ));
@@ -108,7 +119,7 @@ mod tests {
             value: 1.25,
         });
         diagnostics.add(gpu);
-        assert!(render_timing_text(&diagnostics).contains("CPU 0.125 ms | GPU 1.250 ms"));
+        assert!(render_timing_text(&diagnostics).contains("CPU 0,125 ms | GPU 1,250 ms"));
     }
 
     #[test]
@@ -136,7 +147,7 @@ mod tests {
         assert!(
             overlay
                 .text
-                .contains("moyenne 10.00 ms · p95 10.00 ms · 1 % low 100.0 FPS")
+                .contains("moyenne 10,00 ms · p95 10,00 ms · 1 % low 100,0 FPS")
         );
         assert!(
             overlay

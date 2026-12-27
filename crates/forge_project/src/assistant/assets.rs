@@ -112,3 +112,106 @@ impl AssetCatalog {
         Ok(self)
     }
 }
+
+/// Comparison is a review aid, not a licence or physical-passage attestation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    SameMetadata,
+    DifferentMetadata,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassageEnvelope {
+    /// Even the horizontal diagonal of the outside box is too small.
+    TooNarrow,
+    /// A large outside box does not establish a clear opening.
+    Unverified,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstitutionReview {
+    pub catalog_revision: ContentHash,
+    pub original: AssetId,
+    pub candidate: AssetId,
+    pub family: Comparison,
+    pub kind: Comparison,
+    pub licence_label: Comparison,
+    pub collision_package: Comparison,
+    pub passage_envelope: PassageEnvelope,
+    pub style_verified: bool,
+    pub rights_verified: bool,
+    pub physical_crossing_verified: bool,
+}
+
+impl AssetCatalog {
+    /// Compare only selected, pinned entries. Unknown style, rights and opening
+    /// remain unknown; a licence string or outer box cannot attest those claims.
+    pub fn review_substitution(
+        &self,
+        expected_revision: ContentHash,
+        original: AssetId,
+        candidate: AssetId,
+        minimum_width_m: f64,
+        scale: f64,
+    ) -> Result<SubstitutionReview, String> {
+        if self.0.revision != expected_revision {
+            return Err("La bibliothèque a changé ; relancez l’examen".into());
+        }
+        if !minimum_width_m.is_finite()
+            || minimum_width_m <= 0.0
+            || !scale.is_finite()
+            || !(0.0..=100.0).contains(&scale)
+            || scale == 0.0
+        {
+            return Err("Le gabarit et l’échelle doivent être positifs et finis".into());
+        }
+        let get = |id| {
+            self.0
+                .assets
+                .iter()
+                .find(|asset| asset.asset_id == id)
+                .ok_or("Modèle hors de la sélection autorisée")
+        };
+        let left = get(original)?;
+        let right = get(candidate)?;
+        if !left.model_verified || !right.model_verified {
+            return Err("Vérifiez les deux modèles avant de comparer".into());
+        }
+        let compare = |a: &str, b: &str| {
+            if a.is_empty() || b.is_empty() {
+                Comparison::Unavailable
+            } else if a == b {
+                Comparison::SameMetadata
+            } else {
+                Comparison::DifferentMetadata
+            }
+        };
+        let collision_package = match (&left.physics, &right.physics) {
+            (Some(a), Some(b)) if a == b => Comparison::SameMetadata,
+            (Some(_), Some(_)) => Comparison::DifferentMetadata,
+            _ => Comparison::Unavailable,
+        };
+        let [x, _, z] = right.dimensions_m;
+        let passage_envelope = if x > 0.0 && z > 0.0 && x.hypot(z) * scale < minimum_width_m {
+            PassageEnvelope::TooNarrow
+        } else {
+            PassageEnvelope::Unverified
+        };
+        Ok(SubstitutionReview {
+            catalog_revision: expected_revision,
+            original,
+            candidate,
+            family: compare(&left.family, &right.family),
+            kind: compare(&left.asset_type, &right.asset_type),
+            licence_label: compare(&left.license, &right.license),
+            collision_package,
+            passage_envelope,
+            style_verified: false,
+            rights_verified: false,
+            physical_crossing_verified: false,
+        })
+    }
+}

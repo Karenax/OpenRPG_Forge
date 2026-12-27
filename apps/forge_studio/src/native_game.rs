@@ -533,6 +533,7 @@ fn launch_authored_module(expected: ContentHash, name: String) -> Result<u32, St
             license_text: "Instantané de jeu à usage local. Les licences et conditions du contenu importé restent applicables et sont conservées avec leurs preuves. Aucun droit de redistribution supplémentaire n’est accordé par ce lancement.".into(),
             redistributable: false,
         },
+        forge_studio_frontend::game_export_native::ExportAttempt::begin(None)?,
     )?;
     module::launch(exported.source_hash, exported.package_sha256)
 }

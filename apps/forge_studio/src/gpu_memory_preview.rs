@@ -49,7 +49,7 @@ mod browser {
         OUTPUT.with(|slot| slot.replace(Some(set_observed)));
         view! {
             <output id="studio-gpu-memory-status">{move || memory_summary(observed.get().as_ref())}</output>
-            <p class="hint">"Allocations du backend, pas VRAM totale. Relevé toutes les 5 s si disponible."</p>
+            <p class="hint">"Mémoire allouée par le moteur, hors usage total de la carte. Relevé toutes les 5 s si disponible."</p>
             <pre id="studio-gpu-memory-ledger" hidden>{move || observed.get().map_or_else(String::new,
                 |value| serde_json::to_string(&value).unwrap_or_else(|error| format!("serialization failed: {error}")))}</pre>
         }

@@ -119,6 +119,75 @@ fn ceiling_blocks_retry_without_mutating_the_journal() {
 }
 
 #[test]
+fn displayed_reservation_uses_the_same_limits_as_the_journal_and_refusal_sends_nothing() {
+    let request = request();
+    let limits = limits(4096);
+    assert_eq!(limits.maximum_call_micro_usd().unwrap(), 2048);
+    let free = JobLimits {
+        prices: TokenPrices {
+            input_per_million: 0,
+            output_per_million: 0,
+        },
+        ..limits
+    };
+    assert_eq!(free.maximum_call_micro_usd().unwrap(), 0);
+    let overflow = JobLimits {
+        prices: TokenPrices {
+            input_per_million: u64::MAX,
+            output_per_million: u64::MAX,
+        },
+        maximum_input_tokens: 1_000_000,
+        ..limits
+    };
+    assert!(overflow.maximum_call_micro_usd().is_err());
+    let mut job = JobJournal::new(CommandId::deterministic("refused"), &request, limits).unwrap();
+    let before = job.archive_bytes().unwrap();
+    // Refusing outbound sharing never obtains approval or starts an attempt.
+    assert_eq!(job.snapshot().unwrap().attempts, 0);
+    assert_eq!(job.archive_bytes().unwrap(), before);
+    let approval = request
+        .approve_outbound(request.content_hash().unwrap())
+        .unwrap();
+    assert_eq!(job.begin(&request, &approval).unwrap(), 1);
+    assert_eq!(
+        job.snapshot().unwrap().committed_or_reserved_micro_usd,
+        2048
+    );
+}
+
+#[test]
+fn cancelled_jobs_reject_late_results_and_do_not_restart() {
+    let request = request();
+    let approval = request
+        .approve_outbound(request.content_hash().unwrap())
+        .unwrap();
+    for started in [false, true] {
+        let mut job =
+            JobJournal::new(CommandId::deterministic("cancel"), &request, limits(4096)).unwrap();
+        if started {
+            job.begin(&request, &approval).unwrap();
+        }
+        job.cancel().unwrap();
+        let cancelled = job.archive_bytes().unwrap();
+        assert!(job.cancel().is_err());
+        assert!(job.stage(1, result(&request, 20)).is_err());
+        assert!(job.begin(&request, &approval).is_err());
+        assert!(
+            job.acknowledge_applied(CommandId::deterministic("cancel"), bytes_sha256(b"late"))
+                .is_err()
+        );
+        assert_eq!(job.archive_bytes().unwrap(), cancelled);
+        let snapshot = JobJournal::from_bytes(&cancelled)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(snapshot.state, JobState::Cancelled);
+        assert_eq!(snapshot.attempts, u8::from(started));
+        assert_eq!(snapshot.uncertain_attempts, u8::from(started));
+    }
+}
+
+#[test]
 fn over_budget_output_is_retained_but_cannot_be_applied_or_retried() {
     let request = request();
     let approval = request

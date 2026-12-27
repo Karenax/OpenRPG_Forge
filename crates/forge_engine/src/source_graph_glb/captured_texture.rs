@@ -21,28 +21,7 @@ pub fn prepare_captured_source_graph_texture(
         .imported_storage
         .as_ref()
         .ok_or("Captured texture storage is required; PNG fallback is forbidden")?;
-    let format = match storage.format {
-        SourceGraphImportedStorageFormat::Bc1RgbaUnorm => {
-            SourceGraphImportedTextureFormat::Bc1RgbaUnorm
-        }
-        SourceGraphImportedStorageFormat::Bc1RgbaUnormSrgb => {
-            SourceGraphImportedTextureFormat::Bc1RgbaUnormSrgb
-        }
-        SourceGraphImportedStorageFormat::Bc3RgbaUnorm => {
-            SourceGraphImportedTextureFormat::Bc3RgbaUnorm
-        }
-        SourceGraphImportedStorageFormat::Bc3RgbaUnormSrgb => {
-            SourceGraphImportedTextureFormat::Bc3RgbaUnormSrgb
-        }
-        SourceGraphImportedStorageFormat::Bc4RUnorm => SourceGraphImportedTextureFormat::Bc4RUnorm,
-        SourceGraphImportedStorageFormat::Rgb8Unorm => SourceGraphImportedTextureFormat::Rgb8Unorm,
-        SourceGraphImportedStorageFormat::Rgba8Unorm => {
-            SourceGraphImportedTextureFormat::Rgba8Unorm
-        }
-        SourceGraphImportedStorageFormat::Rgb10a2Unorm => {
-            SourceGraphImportedTextureFormat::Rgb10a2Unorm
-        }
-    };
+    let format = map_storage_format(storage.format);
     let mips = storage
         .mips
         .iter()
@@ -77,4 +56,47 @@ pub fn prepare_captured_source_graph_texture(
         .get(storage.storage.buffer_view)
         .ok_or("Captured storage bufferView absent")?;
     prepare_source_graph_imported_texture(bytes, &metadata)
+}
+
+fn map_storage_format(
+    format: SourceGraphImportedStorageFormat,
+) -> SourceGraphImportedTextureFormat {
+    match format {
+        SourceGraphImportedStorageFormat::Bc1RgbaUnorm => {
+            SourceGraphImportedTextureFormat::Bc1RgbaUnorm
+        }
+        SourceGraphImportedStorageFormat::Bc1RgbaUnormSrgb => {
+            SourceGraphImportedTextureFormat::Bc1RgbaUnormSrgb
+        }
+        SourceGraphImportedStorageFormat::Bc3RgbaUnorm => {
+            SourceGraphImportedTextureFormat::Bc3RgbaUnorm
+        }
+        SourceGraphImportedStorageFormat::Bc3RgbaUnormSrgb => {
+            SourceGraphImportedTextureFormat::Bc3RgbaUnormSrgb
+        }
+        SourceGraphImportedStorageFormat::Bc4RUnorm => SourceGraphImportedTextureFormat::Bc4RUnorm,
+        SourceGraphImportedStorageFormat::Rgb8Unorm => SourceGraphImportedTextureFormat::Rgb8Unorm,
+        SourceGraphImportedStorageFormat::Rgba8Unorm => {
+            SourceGraphImportedTextureFormat::Rgba8Unorm
+        }
+        SourceGraphImportedStorageFormat::Rgba8UnormSrgb => {
+            SourceGraphImportedTextureFormat::Rgba8UnormSrgb
+        }
+        SourceGraphImportedStorageFormat::Rgb10a2Unorm => {
+            SourceGraphImportedTextureFormat::Rgb10a2Unorm
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srgb_rgba8_storage_maps_to_srgb_runtime_format() {
+        assert!(matches!(
+            map_storage_format(SourceGraphImportedStorageFormat::Rgba8UnormSrgb),
+            SourceGraphImportedTextureFormat::Rgba8UnormSrgb
+        ));
+    }
 }

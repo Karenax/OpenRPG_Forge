@@ -1,16 +1,18 @@
-//! Read-only item conservation proof derived from the retained action journal.
-//! No positions, simulation clock or second executable game state are stored here.
+//! Read-only item, quest-progress and trade conservation proof derived from the
+//! retained action journal. No positions, simulation clock or second executable
+//! game state are stored here.
 use crate::campaign_inventory::withdraw;
 use crate::containers::{insert_units, transfer_units};
+use crate::trade_runtime::{TradeLedger, TradeObservation, settled_inventories};
 use crate::{
     ActorRole, CampaignInventoryTransfer, ContainerState, DialogueEffect, GameAction, GameReceipt,
-    GameSession, GameplayDocument, GameplayError, GameplayEvent, ObjectKind, QuestStatus,
-    TransferDirection,
+    GameSession, GameState, GameplayDocument, GameplayError, GameplayEvent, ObjectKind, QuestFlow,
+    QuestScope, QuestStatus, TransferDirection,
 };
 use forge_core::EntityId;
 use std::collections::{BTreeMap, BTreeSet};
 
-type Inventory = BTreeMap<EntityId, u32>;
+pub(crate) type Inventory = BTreeMap<EntityId, u32>;
 
 mod temporal;
 
@@ -21,25 +23,51 @@ fn invalid(reason: impl Into<String>) -> GameplayError {
 fn is_item_event(event: &GameplayEvent) -> bool {
     matches!(
         event,
-        GameplayEvent::PickedUp { .. }
+        GameplayEvent::EquipmentChanged { .. }
+            | GameplayEvent::PickedUp { .. }
             | GameplayEvent::QuestChanged { .. }
             | GameplayEvent::ItemTransferred { .. }
             | GameplayEvent::ContainerLocked { .. }
+            | GameplayEvent::TradeAccepted { .. }
     )
+}
+
+fn check_item_events(
+    receipt: &GameReceipt,
+    expected: &[GameplayEvent],
+) -> Result<(), GameplayError> {
+    let actual: Vec<_> = receipt
+        .events
+        .iter()
+        .filter(|event| is_item_event(event))
+        .cloned()
+        .collect();
+    if actual != expected {
+        return Err(invalid("events do not match their action and source"));
+    }
+    Ok(())
 }
 
 struct ItemLedger<'a> {
     document: &'a GameplayDocument,
     actors: BTreeMap<EntityId, Inventory>,
+    equipment: BTreeMap<EntityId, crate::EquippedItems>,
     containers: BTreeMap<EntityId, ContainerState>,
+    /// Party ledger. Personally scoped quests keep their historical
+    /// `Available` placeholder here and progress in `personal_quests`.
     quests: BTreeMap<EntityId, QuestStatus>,
+    /// Actor -> quest status for `QuestScope::Personal` only. An absent entry
+    /// means `Available`, matching `NarrativeState::personal_quests`.
+    personal_quests: BTreeMap<EntityId, BTreeMap<EntityId, QuestStatus>>,
     pickups: BTreeSet<EntityId>,
+    trades: TradeLedger,
 }
 
 impl<'a> ItemLedger<'a> {
     fn new(document: &'a GameplayDocument) -> Self {
         Self {
             document,
+            equipment: BTreeMap::new(),
             actors: document
                 .actors
                 .iter()
@@ -59,8 +87,56 @@ impl<'a> ItemLedger<'a> {
                 .iter()
                 .map(|quest| (quest.id, QuestStatus::Available))
                 .collect(),
+            personal_quests: BTreeMap::new(),
             pickups: BTreeSet::new(),
+            trades: TradeLedger::default(),
         }
+    }
+
+    /// Group progress comes from the party ledger; personal progress is keyed
+    /// by the acting player. The two maps never borrow each other's entries.
+    fn quest_status(&self, actor: EntityId, quest: EntityId) -> QuestStatus {
+        if self.document.quest_scope(quest) == QuestScope::Group {
+            return self
+                .quests
+                .get(&quest)
+                .copied()
+                .unwrap_or(QuestStatus::Available);
+        }
+        self.personal_quests
+            .get(&actor)
+            .and_then(|quests| quests.get(&quest))
+            .copied()
+            .unwrap_or(QuestStatus::Available)
+    }
+
+    fn set_quest_status(&mut self, actor: EntityId, quest: EntityId, status: QuestStatus) {
+        if self.document.quest_scope(quest) == QuestScope::Group {
+            self.quests.insert(quest, status);
+        } else {
+            self.personal_quests
+                .entry(actor)
+                .or_default()
+                .insert(quest, status);
+        }
+    }
+
+    /// Group quests keep the historical party-wide prerequisite check. A
+    /// personal quest resolves every prerequisite for its own actor, including
+    /// group prerequisites, which stay shared.
+    fn prerequisites_met(&self, actor: EntityId, quest: EntityId, flow: &QuestFlow) -> bool {
+        let personal = self.document.quest_scope(quest) == QuestScope::Personal;
+        flow.prerequisites.iter().all(|prerequisite| {
+            let status = if personal {
+                self.quest_status(actor, *prerequisite)
+            } else {
+                self.quests
+                    .get(prerequisite)
+                    .copied()
+                    .unwrap_or(QuestStatus::Available)
+            };
+            status == QuestStatus::Completed
+        })
     }
 
     fn give(
@@ -118,6 +194,18 @@ impl<'a> ItemLedger<'a> {
                 "campaign transfer does not belong to this player and area",
             ));
         }
+        if let Some(carried) = &transfer.equipment {
+            let current = self.equipment.get(&actor).cloned().unwrap_or_default();
+            let bag = self
+                .actors
+                .get(&actor)
+                .ok_or_else(|| invalid("wearer is absent"))?;
+            if (receives && (!current.is_empty() || !bag.is_empty()))
+                || (!receives && (current != *carried || *bag != transfer.items))
+            {
+                return Err(invalid("campaign equipment differs from carried slots"));
+            }
+        }
         for (&item, &quantity) in &transfer.items {
             if quantity == 0 || self.document.item(item).is_none() {
                 return Err(invalid("invalid campaign transfer stack"));
@@ -126,6 +214,18 @@ impl<'a> ItemLedger<'a> {
                 self.give(actor, item, quantity)?;
             } else {
                 self.spend(actor, item, quantity)?;
+            }
+        }
+        self.release_missing_items();
+        if receives && let Some(carried) = &transfer.equipment {
+            let bag = self
+                .actors
+                .get(&actor)
+                .ok_or_else(|| invalid("wearer is absent"))?;
+            let equipped = self.equipment.entry(actor).or_default();
+            for (&slot, &item) in carried {
+                self.document
+                    .change_equipment(actor, bag, equipped, slot, Some(item))?;
             }
         }
         Ok(())
@@ -164,15 +264,13 @@ impl<'a> ItemLedger<'a> {
             let definition = document
                 .quest(quest)
                 .ok_or_else(|| invalid("quest source absent"))?;
-            if definition.giver != speaker || self.quests.get(&quest) != Some(&expected) {
+            if definition.giver != speaker || self.quest_status(actor, quest) != expected {
                 return Err(invalid("quest transition does not match its source"));
             }
             if next == QuestStatus::Active
-                && document.quest_flow(quest).is_some_and(|flow| {
-                    flow.prerequisites
-                        .iter()
-                        .any(|id| self.quests.get(id) != Some(&QuestStatus::Completed))
-                })
+                && document
+                    .quest_flow(quest)
+                    .is_some_and(|flow| !self.prerequisites_met(actor, quest, flow))
             {
                 return Err(invalid("quest prerequisites were not completed"));
             }
@@ -198,7 +296,7 @@ impl<'a> ItemLedger<'a> {
                     self.give(actor, item, definition.reward_quantity)?;
                 }
             }
-            self.quests.insert(quest, next);
+            self.set_quest_status(actor, quest, next);
             events.push(GameplayEvent::QuestChanged {
                 quest,
                 status: next,
@@ -255,9 +353,63 @@ impl<'a> ItemLedger<'a> {
         }
     }
 
+    fn release_missing_items(&mut self) {
+        for (actor, slots) in &mut self.equipment {
+            slots.retain(|_, id| {
+                self.actors
+                    .get(actor)
+                    .is_some_and(|bag| bag.contains_key(id))
+            });
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Replay all item-mutating actions in one ordered dispatch before comparing their events."
+    )]
     fn apply(&mut self, receipt: &GameReceipt) -> Result<(), GameplayError> {
         let actor = receipt.request.actor;
+        match self.trades.observe(&receipt.request)? {
+            TradeObservation::None => {}
+            TradeObservation::Proposed(offer) | TradeObservation::Cancelled(offer) => {
+                offer.validate(self.document)?;
+                return check_item_events(receipt, &[]);
+            }
+            TradeObservation::Accepted(offer) => {
+                offer.validate(self.document)?;
+                let sender_inventory = self
+                    .actors
+                    .get(&offer.sender)
+                    .ok_or_else(|| invalid("trade sender inventory is absent"))?;
+                let recipient_inventory = self
+                    .actors
+                    .get(&offer.recipient)
+                    .ok_or_else(|| invalid("trade recipient inventory is absent"))?;
+                let (sender, recipient) = settled_inventories(
+                    self.document,
+                    &offer,
+                    sender_inventory,
+                    recipient_inventory,
+                )?;
+                self.actors.insert(offer.sender, sender);
+                self.actors.insert(offer.recipient, recipient);
+                return check_item_events(receipt, &[GameplayEvent::TradeAccepted { offer }]);
+            }
+        }
         let expected = match receipt.request.action {
+            GameAction::SetEquipment { slot, item } => {
+                let bag = self
+                    .actors
+                    .get(&actor)
+                    .ok_or_else(|| invalid("wearer is absent"))?;
+                vec![self.document.change_equipment(
+                    actor,
+                    bag,
+                    self.equipment.entry(actor).or_default(),
+                    slot,
+                    item,
+                )?]
+            }
             GameAction::Pickup { object } => {
                 let ObjectKind::Pickup { item, quantity } = self
                     .document
@@ -322,33 +474,93 @@ impl<'a> ItemLedger<'a> {
                 vec![GameplayEvent::ContainerLocked { object, locked }]
             }
             GameAction::UseAbility { ability, .. } => {
-                self.spend_ability_costs(actor, ability)?;
+                // Cast-delay contract: a `UseAbility` receipt that only
+                // starts a party-combat cast carries `CastStarted` and no
+                // `AbilityUsed`, so it must not debit item costs. The
+                // completion receipt replays the ability and carries
+                // `AbilityUsed`; that is the single debit point. The
+                // explicit `CastStarted` veto also protects against a
+                // future integration that restates the normal ability event
+                // while opening a cast. Do not key the debit on stamina or
+                // effect events, and do not add a second debit for a
+                // completion action: only `AbilityUsed` marks a completed
+                // use.
+                let cast_started = receipt.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::PartyCombat {
+                            event: crate::PartyCombatEvent::CastStarted { .. }
+                        }
+                    )
+                });
+                let completed = receipt.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::AbilityUsed { ability: used, .. } if *used == ability
+                    )
+                });
+                if completed && !cast_started {
+                    self.spend_ability_costs(actor, ability)?;
+                }
                 Vec::new()
             }
             _ => Vec::new(),
         };
-        let actual: Vec<_> = receipt
-            .events
-            .iter()
-            .filter(|event| is_item_event(event))
-            .cloned()
-            .collect();
-        if actual != expected {
-            return Err(invalid("events do not match their action and source"));
+        check_item_events(receipt, &expected)
+    }
+
+    /// Personal progress is authoritative in `NarrativeState`; the item ledger
+    /// only proves its statuses. Solution identities stay under the narrative
+    /// ledger's control, and a group entry must never be mirrored here.
+    fn validate_personal_projection(&self, state: &GameState) -> Result<(), GameplayError> {
+        let narrative = state.narrative.as_ref();
+        for (actor, quests) in &self.personal_quests {
+            for (quest, status) in quests {
+                let actual = narrative
+                    .and_then(|narrative| narrative.personal_quest(*actor, *quest))
+                    .map_or(QuestStatus::Available, |entry| entry.status);
+                if actual != *status {
+                    return Err(invalid(
+                        "personal quest status differs from retained actions",
+                    ));
+                }
+            }
+        }
+        let Some(narrative) = narrative else {
+            return Ok(());
+        };
+        for (actor, quests) in &narrative.personal_quests {
+            for (quest, entry) in quests {
+                if self.document.quest_scope(*quest) != QuestScope::Personal {
+                    continue;
+                }
+                if self.quest_status(*actor, *quest) != entry.status {
+                    return Err(invalid(
+                        "personal quest status differs from retained actions",
+                    ));
+                }
+            }
         }
         Ok(())
     }
 }
 
 impl GameSession {
+    /// Every save kind justifies its inventories, pickups, quest states and
+    /// containers from the retained journal. A v1/v2 document without containers
+    /// or narrative still carries pickups and dialogue quests, so the absence of
+    /// those features is not proof that nothing has to be replayed.
     pub(crate) fn validate_inventory_ledger(&self) -> Result<(), GameplayError> {
+        self.validate_linked_inventory_ledger()
+    }
+
+    /// The opening balance is checked even before the first campaign transfer.
+    pub(crate) fn validate_linked_inventory_ledger(&self) -> Result<(), GameplayError> {
+        // Every save kind reaches this method. Trading keeps its own offer
+        // statuses in `TradeLedger`, so validate its journal here before the
+        // inventory replay settles the accepted stacks.
+        self.validate_trade_journal()?;
         let transfers = &self.state.inventory_transfers;
-        if transfers.is_empty()
-            && !self.document.has_containers()
-            && self.document.narrative.is_none()
-        {
-            return Ok(());
-        }
         let mut previous_transfer = 0;
         let mut previous_action = 0;
         for receipt in transfers {
@@ -386,6 +598,7 @@ impl GameSession {
             ledger
                 .apply(receipt)
                 .map_err(|error| invalid(error.to_string()))?;
+            ledger.release_missing_items();
         }
         for transfer in transfers {
             ledger
@@ -393,12 +606,13 @@ impl GameSession {
                 .map_err(|error| invalid(error.to_string()))?;
         }
         for (id, inventory) in &ledger.actors {
-            if self
-                .state
-                .actors
-                .get(id)
-                .is_none_or(|actor| actor.inventory != *inventory)
-            {
+            if self.state.actors.get(id).is_none_or(|actor| {
+                actor.inventory != *inventory
+                    || ledger.equipment.get(id).map_or_else(
+                        || !actor.equipped.is_empty(),
+                        |slots| *slots != actor.equipped,
+                    )
+            }) {
                 return Err(invalid("actor inventory differs from retained actions"));
             }
         }
@@ -429,6 +643,7 @@ impl GameSession {
         if ledger.quests != self.state.quests {
             return Err(invalid("quest states differ from retained actions"));
         }
+        ledger.validate_personal_projection(&self.state)?;
         Ok(())
     }
 }

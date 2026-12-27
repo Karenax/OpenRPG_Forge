@@ -17,8 +17,10 @@ mod observations;
 mod presentation;
 mod qualification;
 mod report;
+mod solo_passage;
 mod storage;
 pub use graphics::{NativeGraphicsCommand, NativeGraphicsStatus};
+pub use solo_passage::{SoloDestination, SoloTransitionError};
 #[cfg(test)]
 mod tests;
 
@@ -117,7 +119,7 @@ impl NativeGameplayUi {
         self.recovery.is_some()
     }
     pub fn close(&mut self) {
-        if self.recovery.is_none() {
+        if self.recovery.is_none() && !self.last_view.as_ref().is_some_and(|view| view.suspended) {
             self.open = false;
         }
     }
@@ -197,7 +199,6 @@ impl PreparedNativeGameplay {
         intent: StartIntent,
     ) -> Result<Self, String> {
         document.validate().map_err(|e| e.to_string())?;
-        let functional = document.functional_hash().map_err(|e| e.to_string())?;
         let mut storage = storage::GameStorage::open(save_root, &document)?;
         let (save, compatible) = storage.requested_resume_with_intent(&document, intent)?;
         let (runtime, resumed, recovery) =
@@ -210,6 +211,30 @@ impl PreparedNativeGameplay {
                 ),
                 Err(error) => return Err(error),
             };
+        Self::finish_preparation(
+            runtime,
+            storage,
+            archive_hash,
+            observation_path,
+            resumed,
+            recovery,
+        )
+    }
+
+    fn finish_preparation(
+        runtime: GameplayRuntime,
+        storage: storage::GameStorage,
+        archive_hash: ContentHash,
+        observation_path: Option<&Path>,
+        resumed: bool,
+        recovery: Option<String>,
+    ) -> Result<Self, String> {
+        let source = runtime.session().source_hash();
+        let functional = runtime
+            .session()
+            .document()
+            .functional_hash()
+            .map_err(|e| e.to_string())?;
         let mut observations = observation_path
             .map(|path| observations::ObservationSink::new(path, source, archive_hash, functional))
             .transpose()?;
@@ -245,7 +270,13 @@ impl PreparedNativeGameplay {
                 Vec3::new(position.x, position.y, position.z),
             )?;
         }
-        let feedback = if self.resumed {
+        let feedback = if self
+            .storage
+            .linked()
+            .is_some_and(|linked| linked.passage.arriving())
+        {
+            "Chargement de la partie…"
+        } else if self.resumed {
             "Sauvegarde reprise."
         } else {
             "Nouvelle partie."
@@ -281,7 +312,9 @@ impl PreparedNativeGameplay {
             )
             .add_systems(
                 FixedUpdate,
-                process_commands.after(crate::navigation::NavigationSet::Refresh),
+                process_commands
+                    .after(crate::navigation::NavigationSet::Refresh)
+                    .after(crate::PlayerControllerSet::Camera),
             );
         if let Some(observations) = self.observations {
             app.insert_resource(observations).add_systems(
@@ -348,13 +381,23 @@ fn readiness(
 ) {
     let previous_enabled = runtime.enabled;
     let projection_ready = projection.is_some_and(|projection| projection.ready);
-    if ui.recovery.is_some() {
+    if ui.recovery.is_some() || storage.blocked() {
         ready.0 = false;
         focus.0 = false;
         input.cancel_input();
         runtime.set_enabled(false);
     } else {
         let enabled = ready.0 && projection_ready && runtime.error().is_none();
+        let session = runtime.session();
+        if session
+            .state()
+            .actors
+            .get(&session.document().player)
+            .is_some_and(|actor| actor.vitality == 0)
+        {
+            focus.0 = false;
+            input.cancel_input();
+        }
         runtime.set_enabled(enabled);
         if enabled && let Err(error) = storage.consume_resume_request() {
             runtime.error = Some(error);
@@ -368,7 +411,11 @@ fn readiness(
     }
 }
 
-#[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Bevy system parameters including the current fixed-step sight query"
+)]
 fn process_commands(
     mut messages: MessageReader<NativeGameplayCommand>,
     mut runtime: ResMut<GameplayRuntime>,
@@ -377,9 +424,27 @@ fn process_commands(
     mut observations: Option<ResMut<observations::ObservationSink>>,
     mut last_result: ResMut<CommandResult>,
     mut exits: MessageWriter<bevy::app::AppExit>,
+    sight: solo_passage::DoorSight,
 ) {
     observe_action_completion(&mut last_result, &runtime);
+    // The host commits synchronously on this same thread, after physics
+    // writeback and navigation refresh. Never drain ordinary commands to make
+    // the transaction appear idle; they have priority over a competing click.
+    if let storage::GameStorage::Linked(linked) = &mut *storage
+        && linked.process(
+            &mut runtime,
+            &mut ui,
+            !messages.is_empty() || last_result.pending_action.is_some(),
+            &sight,
+            &mut exits,
+        )
+    {
+        return;
+    }
     for command in messages.read() {
+        if storage.blocked() && !matches!(command, NativeGameplayCommand::Quit) {
+            continue;
+        }
         let request = match command {
             NativeGameplayCommand::Action(action) => {
                 request_for_action(&runtime, action.clone()).ok()
@@ -388,9 +453,7 @@ fn process_commands(
         };
         let result = match command {
             NativeGameplayCommand::Action(action) => queue_action(&mut runtime, action.clone()),
-            NativeGameplayCommand::Save => {
-                runtime.save_bytes().and_then(|bytes| storage.save(&bytes))
-            }
+            NativeGameplayCommand::Save => storage.save_live_with_facing(&runtime, sight.facing()),
             NativeGameplayCommand::ResumeNextLaunch {
                 allow_compatible_edits,
             } => storage.request_resume(

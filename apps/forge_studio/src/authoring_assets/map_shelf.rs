@@ -22,6 +22,7 @@ use std::{
 use wasm_bindgen::JsCast;
 
 type Key = (AssetId, ContentHash);
+type PartBounds = (Entity, Vec3, Vec3);
 const SIZE: u32 = 192;
 const LAYER: usize = 30;
 const CAPTURE_SECONDS_PER_ANGLE: f64 = 12.0;
@@ -30,11 +31,13 @@ struct Row {
     id: EntityId,
     key: Key,
     name: String,
+    dimensions: Vec3,
 }
 #[derive(Default)]
 struct Cache {
     head: Option<ContentHash>,
     rows: Vec<Row>,
+    measured_selection: Option<(ContentHash, EntityId, Vec3)>,
     images: BTreeMap<Key, String>,
     requested: BTreeSet<Key>,
     failed: BTreeSet<Key>,
@@ -46,13 +49,32 @@ fn changed(cache: &Cache) {
         revision.update(|n| *n = n.wrapping_add(1));
     }
 }
-fn image(key: Key) -> String {
+pub(super) fn image(key: Key) -> String {
     CACHE.with(|cache| {
         let cache = cache.borrow();
         if let Some(revision) = cache.revision {
             let _ = revision.get();
         }
         cache.images.get(&key).cloned().unwrap_or_default()
+    })
+}
+pub(super) fn dimensions_for(head: ContentHash, id: EntityId) -> Option<[f32; 3]> {
+    CACHE.with(|cache| {
+        let cache = cache.borrow();
+        if let Some(revision) = cache.revision {
+            let _ = revision.get();
+        }
+        let dimensions = cache
+            .measured_selection
+            .filter(|(hash, measured, _)| *hash == head && *measured == id)
+            .map(|(_, _, dimensions)| dimensions)
+            .or_else(|| {
+                (cache.head == Some(head))
+                    .then(|| cache.rows.iter().find(|row| row.id == id))
+                    .flatten()
+                    .map(|row| row.dimensions)
+            })?;
+        (dimensions.is_finite() && dimensions.min_element() >= 0.0).then(|| dimensions.to_array())
     })
 }
 fn pending_label(key: Key) -> &'static str {
@@ -100,7 +122,7 @@ pub(super) fn MapShelf(
     };
     view! {
         <div id="forge-map-object-shelf" class="gold-asset-cards map-object-cards">
-            <For each=rows key=|row|row.id children=move |row| {
+            <For each=rows key=|row| (row.id, row.name.clone(), row.dimensions.to_array().map(f32::to_bits)) children=move |row| {
                 let id = row.id; let key = row.key;
                 view! {
                     <button data-map-object-id=id.to_string() title=row.name.clone()
@@ -113,6 +135,7 @@ pub(super) fn MapShelf(
                             <img src=move ||image(key) alt="Aperçu du modèle présent dans la carte"/>
                         </Show>
                         <span>{row.name.clone()}</span>
+                        <small title="Largeur × hauteur × profondeur">{super::dimensions_label(row.dimensions.to_array())}</small>
                     </button>
                 }
             }/>
@@ -202,8 +225,7 @@ fn update(world: &mut World) {
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("forge-map-object-shelf"))
         .is_some_and(|e| e.get_bounding_client_rect().height() > 0.0);
-    if !shelf_visible
-        || !crate::authoring_viewport::can_preview_asset()
+    if !crate::authoring_viewport::can_preview_asset()
         || super::placements::preview_active()
         || super::placements::gizmo::active()
     {
@@ -214,8 +236,36 @@ fn update(world: &mut World) {
         retire(world);
         return;
     };
+    if !shelf_visible {
+        retire(world);
+    }
     // Reconcile only at a bounded frequency, and never while a picture is active.
     if world.contains_resource::<Capture>() || !frame.is_multiple_of(15) {
+        return;
+    }
+    let selected_only = if shelf_visible {
+        None
+    } else {
+        let Some(id) = super::placements::selection::selected() else {
+            return;
+        };
+        if untrack(|| dimensions_for(hash, id)).is_some() {
+            return;
+        }
+        Some(id)
+    };
+    let grouped = collect_part_bounds(world, selected_only);
+    if let Some(id) = selected_only {
+        if super::placements::gizmo::can_arm()
+            && let Some(parts) = grouped.get(&id)
+        {
+            let size = dimensions(parts);
+            CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                cache.measured_selection = Some((hash, id, size));
+                changed(&cache);
+            });
+        }
         return;
     }
     let Some(head) = super::placements::accepted_head() else {
@@ -224,6 +274,57 @@ fn update(world: &mut World) {
     let Ok(objects) = super::objects::list(&head) else {
         return;
     };
+    let rows: Vec<_> = objects
+        .iter()
+        .filter_map(|object| {
+            let parts = grouped.get(&object.id)?;
+            Some(Row {
+                id: object.id,
+                key: (object.asset_id, object.asset_hash),
+                name: object.name.clone(),
+                dimensions: dimensions(parts),
+            })
+        })
+        .collect();
+    let Some(row) = update_shelf(hash, rows) else {
+        return;
+    };
+    let Some(parts) = grouped.get(&row.id) else {
+        return;
+    };
+    start_capture(world, hash, &row, parts, frame);
+}
+
+fn update_shelf(hash: ContentHash, rows: Vec<Row>) -> Option<Row> {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.head != Some(hash) {
+            cache.head = Some(hash);
+            cache.requested.clear();
+            cache.failed.clear();
+            let keys: BTreeSet<_> = rows.iter().map(|row| row.key).collect();
+            cache.images.retain(|key, _| keys.contains(key));
+        }
+        if cache.rows != rows {
+            cache.rows = rows;
+            changed(&cache);
+        }
+        let next = cache
+            .rows
+            .iter()
+            .find(|row| !cache.images.contains_key(&row.key) && !cache.requested.contains(&row.key))
+            .cloned();
+        if let Some(row) = &next {
+            cache.requested.insert(row.key);
+        }
+        next
+    })
+}
+
+fn collect_part_bounds(
+    world: &mut World,
+    selected_only: Option<EntityId>,
+) -> BTreeMap<EntityId, Vec<PartBounds>> {
     let mut parts = world.query::<(
         Entity,
         &forge_engine::ManualPlacementPart,
@@ -232,9 +333,11 @@ fn update(world: &mut World) {
         &Aabb,
         Option<&InheritedVisibility>,
     )>();
-    let mut grouped: BTreeMap<EntityId, Vec<(Entity, Vec3, Vec3)>> = BTreeMap::new();
+    let mut grouped = BTreeMap::<_, Vec<_>>::new();
     for (entity, part, _, transform, aabb, visible) in parts.iter(world) {
-        if visible.is_some_and(|visible| !visible.get()) {
+        if selected_only.is_some_and(|id| id != part.0)
+            || visible.is_some_and(|visible| !visible.get())
+        {
             continue;
         }
         let affine = transform.affine();
@@ -246,44 +349,15 @@ fn update(world: &mut World) {
             (center + extent).into(),
         ));
     }
-    let rows: Vec<_> = objects
-        .iter()
-        .filter(|object| grouped.contains_key(&object.id))
-        .map(|object| Row {
-            id: object.id,
-            key: (object.asset_id, object.asset_hash),
-            name: object.name.clone(),
-        })
-        .collect();
-    let request = CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.head != Some(hash) {
-            cache.head = Some(hash);
-            cache.requested.clear();
-            cache.failed.clear();
-            let keys: BTreeSet<_> = rows.iter().map(|row| row.key).collect();
-            cache.images.retain(|key, _| keys.contains(key));
-        }
-        if cache.rows != rows {
-            cache.rows.clone_from(&rows);
-            changed(&cache);
-        }
-        let next = rows
-            .iter()
-            .find(|row| !cache.images.contains_key(&row.key) && !cache.requested.contains(&row.key))
-            .cloned();
-        if let Some(row) = &next {
-            cache.requested.insert(row.key);
-        }
-        next
-    });
-    let Some(row) = request else {
-        return;
-    };
-    let Some(parts) = grouped.get(&row.id) else {
-        return;
-    };
-    start_capture(world, hash, &row, parts, frame);
+    grouped
+}
+
+fn dimensions(parts: &[PartBounds]) -> Vec3 {
+    let (min, max) = parts.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(min, max), (_, lo, hi)| (min.min(*lo), max.max(*hi)),
+    );
+    max - min
 }
 
 fn advance_capture(world: &mut World, hash: Option<ContentHash>, frame: u32, now: f64) {

@@ -239,6 +239,7 @@ pub(crate) fn install(app: &mut App, document: &TerrainDocument) -> Result<(), S
     }
     let (head, data) = current()?;
     forge_engine::source_wind::SceneWind::publish(app.world_mut(), head.corrections.wind)?;
+    app.insert_resource(forge_engine::scene_look::SceneMood::from_head(&head)?);
     let scope = resources::scope().ok_or("Origine de la carte absente")?;
     let owner = EntityId::deterministic(format!(
         "studio-environment:{}:{}",
@@ -637,6 +638,7 @@ fn replace_head(
             prepared.replace(world, expected)?;
         }
         forge_engine::source_wind::SceneWind::publish(world, head.corrections.wind)?;
+        world.insert_resource(forge_engine::scene_look::SceneMood::from_head(head)?);
         state.head = target;
         state.pending = None;
         Ok(())

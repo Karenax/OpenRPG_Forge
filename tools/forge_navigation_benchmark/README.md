@@ -3,6 +3,13 @@
 Outil isolé de sélection du fournisseur de navigation. Il consomme les documents Forge et mesure
 des crates candidates sans les introduire dans `forge_engine` ou `forge_runtime`.
 
+Le banc historique fixe une marche de 0,40 m et une pente de 45 degrés. Ces
+valeurs correspondent au profil NPC historique, mais pas nécessairement à un
+profil de zone personnalisé. Il ne faut pas attribuer ses résultats à un autre
+profil sans adapter et vérifier explicitement les entrées de l'essai. Rerecast
+génère le maillage et Landmass le parcourt : ce sont deux étapes d'une même
+solution, pas une comparaison entre deux fournisseurs.
+
 Le benchmark doit rester plus strict qu'une simple compilation :
 
 - trois générations déterministes de la vallée sculptée et du pont ;

@@ -204,7 +204,7 @@ pub(crate) fn refresh(world: &mut World) {
         for key in required {
             let receipt=sources.as_ref().map_err(Clone::clone)
                 .and_then(|sources|geometry::stamp(sources,key,navigation.profile,&policy));
-                navigation.tiles.entry(key).or_insert_with(||TileRecord { stamp:None,island:None,
+                navigation.tiles.entry(key).or_insert_with(||TileRecord { stamp:None,island:None,diagnostic_triangles:Vec::new(),
                     observation:super::NavigationTileObservation { key,revision:0,token:0,source_hash:String::new(),
                         status:NavigationStatus::WaitingForSource,source_triangles:0,polygons:0,curved_obstacles:0,curved_footprint_excess_bound_m:0.0,
                         retained_bytes:0,build_ms:0.0,error:None } });
@@ -266,8 +266,11 @@ fn observe_feedback(world: &mut World, navigation: &mut NavigationRuntime) {
         DomainEntityId,
         gameplay::{DangerMotionActor, DangerMotionState, GameplayRuntime},
     };
+    let Some(gameplay) = world.get_resource::<GameplayRuntime>() else {
+        return;
+    };
+    let tick = gameplay.session().state().tick;
     let dt = world.resource::<Time<Fixed>>().timestep().as_secs_f32();
-    let tick = world.resource::<GameplayRuntime>().session().state().tick;
     for (domain, transform, motion) in world
         .query_filtered::<(
             &DomainEntityId,

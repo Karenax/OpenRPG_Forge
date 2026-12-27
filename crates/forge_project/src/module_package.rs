@@ -34,9 +34,103 @@ pub const MODULE_SCANNED_DEBRIS_API_VERSION: u32 = 15;
 pub const MODULE_SOURCE_STALL_API_VERSION: u32 = 16;
 pub const MODULE_CAPTURED_DIFFUSE_API_VERSION: u32 = 17;
 pub const MODULE_PASSAGES_API_VERSION: u32 = 18;
-pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_PASSAGES_API_VERSION;
+/// Optional item, faction, resident, navigation, rule, finale and audio definitions.
+pub const MODULE_GAMEPLAY_EXTENSIONS_API_VERSION: u32 = 19;
+pub const MODULE_SCENE_LOOK_API_VERSION: u32 = 20;
+pub const MODULE_PASSAGE_ARRIVAL_API_VERSION: u32 = 21;
+pub const MODULE_DOOR_GESTURES_API_VERSION: u32 = 22;
+pub const MODULE_LACKS_ITEM_API_VERSION: u32 = 23;
+pub const MODULE_PASSAGE_QUEST_API_VERSION: u32 = 24;
+pub const MODULE_PLAYER_VISUAL_API_VERSION: u32 = 25;
+pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_PLAYER_VISUAL_API_VERSION;
+
+/// Admission and multi-area export must agree on every passage in the module.
+#[must_use]
+pub fn minimum_passages_api(passages: &[ModulePassage]) -> u32 {
+    if passages.iter().any(|p| p.required_quest.is_some()) {
+        MODULE_PASSAGE_QUEST_API_VERSION
+    } else if passages.iter().any(|p| p.arrival.is_some()) {
+        MODULE_PASSAGE_ARRIVAL_API_VERSION
+    } else if !passages.is_empty() {
+        MODULE_PASSAGES_API_VERSION
+    } else {
+        1
+    }
+}
+
+/// Old readers must be able to replay both sides of the history, including
+/// settings that no longer appear at the current revision.
+#[must_use]
+pub fn minimum_zone_api(session: &crate::zone_authoring::session::ZoneEditSession) -> u32 {
+    let changes = std::iter::once(&session.head().corrections).chain(
+        session
+            .audit()
+            .iter()
+            .flat_map(|r| [&r.applied, &r.inverse]),
+    );
+    let mut minimum = 1;
+    for change in changes {
+        let doc = change.gameplay.as_deref();
+        if let Some(document) = doc
+            && change.gameplay_visuals.as_ref().is_some_and(|bindings| {
+                bindings
+                    .iter()
+                    .any(|binding| binding.entity_id == document.player)
+            })
+        {
+            return MODULE_PLAYER_VISUAL_API_VERSION;
+        }
+        if doc.is_some_and(forge_gameplay::GameplayDocument::uses_lacks_item_condition) {
+            minimum = minimum.max(MODULE_LACKS_ITEM_API_VERSION);
+        }
+        if doc
+            .and_then(|d| d.simulation.as_ref())
+            .is_some_and(|s| !s.door_gestures.is_empty())
+        {
+            minimum = minimum.max(MODULE_DOOR_GESTURES_API_VERSION);
+        }
+        if change.scene_look.is_some()
+            || change
+                .gameplay_visuals
+                .as_ref()
+                .is_some_and(|v| v.iter().any(|b| b.animation.is_some()))
+        {
+            minimum = minimum.max(MODULE_SCENE_LOOK_API_VERSION);
+        }
+        if doc.is_some_and(|d| {
+            d.audio.is_some()
+                || d.profile.environment.is_some()
+                || d.items.iter().any(|item| item.rules.is_some())
+                || d.factions.as_ref().is_some_and(|f| !f.pursuit.is_empty())
+                || d.cinematics.as_ref().is_some_and(|c| c.version > 1)
+                || d.simulation
+                    .as_ref()
+                    .is_some_and(|s| s.village.is_some() || s.navigation_profile.is_some())
+        }) {
+            minimum = minimum.max(MODULE_GAMEPLAY_EXTENSIONS_API_VERSION);
+        }
+    }
+    if session.has_wind_history() {
+        minimum = minimum.max(MODULE_SCENE_WIND_API_VERSION);
+    }
+    minimum
+}
+
+fn validate_audio_pins(
+    game: Option<&forge_gameplay::GameplayDocument>,
+    assets: &BTreeMap<AssetId, ContentHash>,
+) -> Result<(), ModulePackageError> {
+    if let Some(gameplay) = game
+        && gameplay
+            .sound_pins()
+            .any(|pin| assets.get(&pin.asset_id) != Some(&pin.sha256))
+    {
+        return Err(archive_error("audio identity or revision is not declared"));
+    }
+    Ok(())
+}
 pub(crate) mod passages;
-pub use passages::ModulePassage;
+pub use passages::{ModulePassage, PassageArrival};
 mod source_stalls;
 pub use source_stalls::{
     MAX_STALL_DESCRIPTOR_BYTES, MAX_STALL_MODEL_BYTES, ModuleSourceStallBinding,
@@ -267,7 +361,8 @@ impl ModulePackageManifest {
         text(&self.name, 256, "name")?;
         text(&self.module_version, 128, "module version")?;
         text(&self.compatibility.engine_version, 128, "engine version")?;
-        if self.compatibility.module_api_version == 0 {
+        if !(1..=MAX_SUPPORTED_MODULE_API_VERSION).contains(&self.compatibility.module_api_version)
+        {
             return Err(ModulePackageError::Compatibility);
         }
         text(&self.provenance.publisher, 256, "publisher")?;
@@ -287,8 +382,9 @@ impl ModulePackageManifest {
             .iter()
             .map(|zone| zone.area_id)
             .collect::<Vec<_>>();
-        if !self.passages.is_empty()
-            && self.compatibility.module_api_version < MODULE_PASSAGES_API_VERSION
+        if (self.gameplay_visuals.iter().any(|b| b.animation.is_some())
+            && self.compatibility.module_api_version < MODULE_SCENE_LOOK_API_VERSION)
+            || self.compatibility.module_api_version < minimum_passages_api(&self.passages)
         {
             return Err(ModulePackageError::Compatibility);
         }
@@ -387,6 +483,32 @@ impl ModulePackageManifest {
             || versioned_fields
                 .iter()
                 .any(|(field, minimum)| version < *minimum && raw.get(*field).is_some())
+        {
+            return Err(ModulePackageError::Compatibility);
+        }
+        if version < MODULE_SCENE_LOOK_API_VERSION
+            && raw
+                .get("gameplay_visuals")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|bindings| {
+                    bindings
+                        .iter()
+                        .any(|binding| binding.get("animation").is_some())
+                })
+        {
+            return Err(ModulePackageError::Compatibility);
+        }
+        if raw
+            .get("passages")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|passages| {
+                passages.iter().any(|passage| {
+                    (version < MODULE_PASSAGE_ARRIVAL_API_VERSION
+                        && passage.get("arrival").is_some())
+                        || (version < MODULE_PASSAGE_QUEST_API_VERSION
+                            && passage.get("required_quest").is_some())
+                })
+            })
         {
             return Err(ModulePackageError::Compatibility);
         }
@@ -497,6 +619,15 @@ impl ModulePackageManifest {
         area_id: AreaId,
         bytes: &[u8],
     ) -> Result<(), ModulePackageError> {
+        self.open_zone_archive(area_id, bytes).map(|_| ())
+    }
+
+    /// Validate once and return the admitted source for further catalogue checks.
+    pub fn open_zone_archive(
+        &self,
+        area_id: AreaId,
+        bytes: &[u8],
+    ) -> Result<crate::zone_authoring::session::ZoneEditSession, ModulePackageError> {
         use crate::zone_authoring::session::ZoneEditSession;
         self.validate()?;
         let zone = self
@@ -517,9 +648,7 @@ impl ModulePackageManifest {
         }
         let session =
             ZoneEditSession::from_archive_bytes(bytes).map_err(ModulePackageError::Archive)?;
-        if session.has_wind_history()
-            && self.compatibility.module_api_version < MODULE_SCENE_WIND_API_VERSION
-        {
+        if self.compatibility.module_api_version < minimum_zone_api(&session) {
             return Err(ModulePackageError::Compatibility);
         }
         let head = session.head();
@@ -583,7 +712,7 @@ impl ModulePackageManifest {
         self.validate_zone_local_lights(&session, area_id)?;
         self.validate_zone_placement_companions(&session, area_id)?;
         self.validate_zone_assets(&session)?;
-        Ok(())
+        Ok(session)
     }
 
     fn validate_zone_sources(
@@ -610,6 +739,13 @@ impl ModulePackageManifest {
                 | MODULE_SOURCE_STALL_API_VERSION
                 | MODULE_CAPTURED_DIFFUSE_API_VERSION
                 | MODULE_PASSAGES_API_VERSION
+                | MODULE_GAMEPLAY_EXTENSIONS_API_VERSION
+                | MODULE_SCENE_LOOK_API_VERSION
+                | MODULE_PASSAGE_ARRIVAL_API_VERSION
+                | MODULE_DOOR_GESTURES_API_VERSION
+                | MODULE_LACKS_ITEM_API_VERSION
+                | MODULE_PASSAGE_QUEST_API_VERSION
+                | MODULE_PLAYER_VISUAL_API_VERSION
         ) {
             let sources = session
                 .required_source_blobs()
@@ -678,6 +814,7 @@ impl ModulePackageManifest {
             .iter()
             .map(|asset| (asset.asset_id, asset.sha256))
             .collect();
+        validate_audio_pins(head.corrections.gameplay.as_deref(), &assets)?;
         let object_assets: BTreeMap<_, _> = self
             .objects
             .iter()

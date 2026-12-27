@@ -1,7 +1,11 @@
 use super::{
     DangerMotionActor, DangerMotionState, GameplayBody, GameplayRuntime, danger_motion, engine,
 };
-use crate::{DomainEntityId, physics::ReservedBodyMotion};
+use crate::{
+    DomainEntityId,
+    physics::ReservedBodyMotion,
+    player_controller::{ForgePlayerCharacter, PlayerMotionState},
+};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{
     ActiveEvents, Ccd, Collider, ColliderDisabled, ColliderMassProperties, ExternalImpulse,
@@ -9,7 +13,15 @@ use bevy_rapier3d::prelude::{
 };
 use forge_gameplay::{
     ActorRole, GameplayDocument, GameplayEvent, ObjectDefinition, ObjectKind, ObjectState,
+    PartyCombatEvent,
 };
+
+type ReturnedPlayer<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut PlayerMotionState),
+    With<ForgePlayerCharacter>,
+>;
 
 #[derive(Resource, Default)]
 pub struct GameplayProjectionStatus {
@@ -23,10 +35,13 @@ pub struct GameplayProjectionStatus {
 pub(super) fn spawn(
     mut commands: Commands,
     mut runtime: ResMut<GameplayRuntime>,
+    mut navigation: ResMut<crate::navigation::NavigationRuntime>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let document = runtime.session.document().clone();
+    let profile = super::npc_navigation_profile(&document);
+    *navigation = crate::navigation::NavigationRuntime::with_profile(profile);
     let state = runtime.session.state().clone();
     for actor in &document.actors {
         if actor.role == ActorRole::Player {
@@ -46,8 +61,8 @@ pub(super) fn spawn(
                 DangerMotionActor,
                 DangerMotionState::default(),
                 Mesh3d(meshes.add(Capsule3d::new(
-                    danger_motion::NPC_CAPSULE_RADIUS_M,
-                    danger_motion::NPC_CAPSULE_HEIGHT_M - danger_motion::NPC_CAPSULE_RADIUS_M * 2.0,
+                    profile.radius_m,
+                    profile.height_m - profile.radius_m * 2.0,
                 ))),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: color,
@@ -56,8 +71,8 @@ pub(super) fn spawn(
                     ..default()
                 })),
                 Transform::from_translation(engine(actor_state.position)),
-                super::npc_collider(),
-                danger_motion::npc_controller(),
+                super::npc_collider_for_document(&document),
+                danger_motion::npc_controller_for(profile),
                 RigidBody::KinematicPositionBased,
                 ActiveEvents::COLLISION_EVENTS,
                 Velocity::default(),
@@ -141,8 +156,9 @@ fn body_kind(
 
 #[allow(
     clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
     clippy::type_complexity,
-    reason = "Bevy borrows the projection resources and disjoint component query"
+    reason = "Bevy borrows the projection resources, the disjoint component query and the optional locomotion provider"
 )]
 pub(super) fn synchronize(
     mut commands: Commands,
@@ -162,11 +178,26 @@ pub(super) fn synchronize(
         ),
         With<GameplayBody>,
     >,
+    mut sounds: MessageWriter<super::audio::SoundEffect>,
+    mut returned_players: ReturnedPlayer,
+    mut amphibious: Option<ResMut<crate::amphibious_player::AmphibiousPlayerState>>,
     visuals: Option<Res<super::visuals::GameplayVisualStatus>>,
 ) {
     let events = std::mem::take(&mut runtime.effects);
     for event in &events {
-        apply_effect(&mut commands, &runtime, event);
+        let doc = runtime.session.document();
+        if doc.audio.is_some()
+            && let Some(sound) = super::audio::SoundEffect::from_event(doc.area_id, event)
+        {
+            sounds.write(sound);
+        }
+        apply_effect(
+            &mut commands,
+            &runtime,
+            event,
+            &mut returned_players,
+            amphibious.as_deref_mut(),
+        );
     }
     let mut expected = 0;
     let mut ready = 0;
@@ -260,7 +291,13 @@ fn refresh_object_surface(
 #[cfg(test)]
 mod material_tests;
 
-fn apply_effect(commands: &mut Commands, runtime: &GameplayRuntime, event: &GameplayEvent) {
+fn apply_effect(
+    commands: &mut Commands,
+    runtime: &GameplayRuntime,
+    event: &GameplayEvent,
+    returned_players: &mut ReturnedPlayer,
+    amphibious: Option<&mut crate::amphibious_player::AmphibiousPlayerState>,
+) {
     match event {
         GameplayEvent::EncounterActivated { activation } => {
             for actor in activation.previous_vitality.keys() {
@@ -271,7 +308,9 @@ fn apply_effect(commands: &mut Commands, runtime: &GameplayRuntime, event: &Game
                     commands.entity(*entity).insert((
                         Transform::from_translation(engine(state.position)),
                         Velocity::default(),
-                        danger_motion::npc_controller(),
+                        danger_motion::npc_controller_for(super::npc_navigation_profile(
+                            runtime.session.document(),
+                        )),
                         DangerMotionState::default(),
                     ));
                 }
@@ -301,6 +340,56 @@ fn apply_effect(commands: &mut Commands, runtime: &GameplayRuntime, event: &Game
                 commands
                     .entity(*entity)
                     .insert((Visibility::Hidden, ColliderDisabled));
+            }
+        }
+        // The authored death return moved the actor in the shared state. Put the
+        // body at that anchor now, so the next physics observation reads the
+        // returned pose instead of overwriting it with the pre-return body.
+        GameplayEvent::PartyCombat {
+            event: PartyCombatEvent::ActorReturned { actor, .. },
+        } => {
+            let (Some(entity), Some(current)) = (
+                runtime.entities.get(actor).copied(),
+                runtime.session.state().actors.get(actor),
+            ) else {
+                return;
+            };
+            let position = engine(current.position);
+            if *actor == runtime.session.document().player {
+                // Keep the camera rig, controller and collider: only the pose and
+                // stored velocities change, so play resumes at the authored anchor.
+                if let Ok((mut transform, mut motion)) = returned_players.get_mut(entity) {
+                    // The optional locomotion provider owns its own foot anchor
+                    // and republishes the capsule from it every tick. Move that
+                    // anchor by the same offset before the death pose can return.
+                    if let Some(provider) = amphibious {
+                        let half_height = transform.translation.y - provider.motion.position.y;
+                        if half_height.is_finite() {
+                            provider.motion.position =
+                                Vec3::new(position.x, position.y - half_height, position.z);
+                            provider.motion.velocity = Vec3::ZERO;
+                            provider.motion.grounded = false;
+                        }
+                    }
+                    transform.translation = position;
+                    motion.horizontal_velocity = Vec3::ZERO;
+                    motion.vertical_velocity_mps = 0.0;
+                    motion.last_desired_translation = Vec3::ZERO;
+                    motion.grounded = false;
+                } else {
+                    commands
+                        .entity(entity)
+                        .insert(Transform::from_translation(position));
+                }
+            } else {
+                commands.entity(entity).insert((
+                    Transform::from_translation(position),
+                    Velocity::default(),
+                    danger_motion::npc_controller_for(super::npc_navigation_profile(
+                        runtime.session.document(),
+                    )),
+                    DangerMotionState::default(),
+                ));
             }
         }
         _ => (),

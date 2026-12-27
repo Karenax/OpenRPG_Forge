@@ -12,6 +12,8 @@ use forge_gameplay::GameplayDocument;
 use forge_project::module_gameplay_visuals::{GameplayVisualBinding, VisualAssetPin};
 use std::collections::BTreeMap;
 
+mod animation;
+
 pub struct GameplayVisualModel {
     pub pin: VisualAssetPin,
     pub asset_path: String,
@@ -29,17 +31,24 @@ pub struct GameplayVisualStatus {
     pub spawned: usize,
     pub ready: usize,
     pub error: Option<String>,
+    /// Animation failures retain the model's static pose.
+    pub animation_issues: Vec<String>,
 }
 
 #[derive(Resource, Default)]
 pub(super) struct GameplayVisualPlan {
     entries: BTreeMap<EntityId, ProjectedVisual>,
+    player: Option<EntityId>,
 }
 
 struct ProjectedVisual {
     pin: VisualAssetPin,
     scene: Handle<WorldAsset>,
     transform: Transform,
+    animation: Option<(
+        Handle<bevy::gltf::Gltf>,
+        forge_project::module_gameplay_visuals::GameplayAnimationProfile,
+    )>,
 }
 
 /// Configure `AssetPlugin.file_path` to the admitted package root before this call.
@@ -52,7 +61,10 @@ pub fn install(
 ) -> Result<(), String> {
     let pins = models.iter().map(|model| model.pin).collect::<Vec<_>>();
     forge_project::module_gameplay_visuals::validate_for_document(bindings, document, &pins)?;
-    let mut plan = GameplayVisualPlan::default();
+    let mut plan = GameplayVisualPlan {
+        player: Some(document.player),
+        ..default()
+    };
     if !bindings.is_empty() {
         let server = app
             .world()
@@ -97,6 +109,10 @@ pub fn install(
                         ),
                         scale: Vec3::new(local.scale.x, local.scale.y, local.scale.z),
                     },
+                    animation: binding
+                        .animation
+                        .as_ref()
+                        .map(|profile| (server.load(path.clone()), profile.clone())),
                 },
             );
         }
@@ -106,6 +122,9 @@ pub fn install(
         ..default()
     })
     .insert_resource(plan);
+    if bindings.iter().any(|binding| binding.animation.is_some()) {
+        app.add_systems(Update, (animation::bind, animation::drive).chain());
+    }
     Ok(())
 }
 
@@ -124,6 +143,7 @@ pub(super) fn attach(
     plan: Res<GameplayVisualPlan>,
     mut status: ResMut<GameplayVisualStatus>,
     bodies: Query<(Entity, &DomainEntityId), With<GameplayBody>>,
+    player: Query<Entity, With<crate::player_controller::ForgePlayerCharacter>>,
 ) {
     status.expected = plan.entries.len();
     let mut targets = BTreeMap::new();
@@ -132,6 +152,16 @@ pub(super) fn attach(
             status.error = Some(format!("Duplicate gameplay body for visual: {}", id.0));
             return;
         }
+    }
+    if let Some(id) = plan.player.filter(|id| plan.entries.contains_key(id))
+        && !targets.contains_key(&id)
+    {
+        let Ok(entity) = player.single() else {
+            status.error =
+                Some("The player body for the governed visual is absent or ambiguous".into());
+            return;
+        };
+        targets.insert(id, entity);
     }
     if targets.len() != plan.entries.len() {
         status.error = Some("A governed visual has no projected gameplay body".into());
@@ -143,7 +173,7 @@ pub(super) fn attach(
         commands
             .entity(body)
             .queue(crate::mesh_visibility::remove_mesh3d);
-        commands.spawn((
+        let mut entity = commands.spawn((
             Name::new(format!("Governed gameplay visual · {id}")),
             WorldAssetRoot(visual.scene.clone()),
             // Route skinned descendants through the same native caster as animated avatars.
@@ -155,6 +185,14 @@ pub(super) fn attach(
                 pin: visual.pin,
             },
         ));
+        if let Some((gltf, profile)) = &visual.animation {
+            entity.insert(animation::Pending {
+                gltf: gltf.clone(),
+                profile: profile.clone(),
+                body,
+                target: *id,
+            });
+        }
         status.spawned += 1;
     }
 }
@@ -237,6 +275,7 @@ mod tests {
                     pin,
                     scene: Handle::default(),
                     transform: Transform::from_xyz(0.0, -0.5, 0.0),
+                    animation: None,
                 },
             );
         }
@@ -244,6 +283,31 @@ mod tests {
             .init_resource::<GameplayVisualStatus>()
             .add_systems(Startup, attach);
         (app, body, id, pin)
+    }
+
+    #[test]
+    fn explicitly_bound_player_uses_the_existing_controller_body() {
+        let (mut app, body, id, _) = fixture(true);
+        app.world_mut().entity_mut(body).remove::<GameplayBody>();
+        app.world_mut()
+            .entity_mut(body)
+            .insert(crate::player_controller::ForgePlayerCharacter);
+        app.world_mut().resource_mut::<GameplayVisualPlan>().player = Some(id);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<GameplayVisualStatus>()
+                .error
+                .is_none()
+        );
+        let mut visuals = app
+            .world_mut()
+            .query::<(&ChildOf, &GovernedGameplayVisual)>();
+        assert!(
+            visuals
+                .iter(app.world())
+                .any(|(parent, visual)| parent.parent() == body && visual.target == id)
+        );
     }
 
     #[test]

@@ -85,7 +85,7 @@ pub(super) fn encode(
         FOUR_PLAYERS => 4 | seat,
         _ => (u8::try_from(count).ok()? << 3) | seat,
     };
-    ticket[1..1 + PIN_BYTES].copy_from_slice(&certificate_pin(endpoint)?);
+    ticket[1..=PIN_BYTES].copy_from_slice(&certificate_pin(endpoint)?);
     let mut key: [u8; 16] = unhex(key)?.try_into().ok()?;
     mask(&mut key, ticket[0], digest);
     ticket[1 + PIN_BYTES..].copy_from_slice(&key);
@@ -119,10 +119,10 @@ pub(super) fn decode(invitation: &str, code: &str) -> Result<ClientConfig, Strin
             (count, seat)
         }
     };
-    let pin: [u8; PIN_BYTES] = ticket[1..1 + PIN_BYTES].try_into().expect("pin size");
+    let pin: [u8; PIN_BYTES] = ticket[1..=PIN_BYTES].try_into().expect("pin size");
     let quic_certificate_pin = match address.ip() {
         IpAddr::V4(ip) if ip.is_loopback() && pin == [0; PIN_BYTES] => None,
-        IpAddr::V4(ip) if (ip.is_private() || public_ipv4(&ip)) && pin != [0; PIN_BYTES] => {
+        IpAddr::V4(ip) if (ip.is_private() || public_ipv4(ip)) && pin != [0; PIN_BYTES] => {
             Some(pin)
         }
         _ => return Err(invalid()),

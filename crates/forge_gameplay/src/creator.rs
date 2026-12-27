@@ -180,7 +180,10 @@ impl GameplayDocument {
             {
                 used.insert(GameplayCapability::AbilitiesAndEffects);
             }
-            if !simulation.encounters.is_empty() {
+            if !simulation.encounters.is_empty()
+                || !simulation.encounter_experience.is_empty()
+                || simulation.progression.is_some()
+            {
                 used.insert(GameplayCapability::Encounters);
             }
         }

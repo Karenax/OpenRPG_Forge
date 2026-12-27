@@ -1,6 +1,7 @@
 //! Installed module discovery and launch; client requests contain stable IDs only.
 use crate::{Result, archive, install, manifest, module_runtime};
 use forge_core::{AreaId, ContentHash, ModuleId, ProjectId};
+use forge_gameplay::linked_solo;
 use forge_gameplay::native_storage::{self, GameStorage};
 use forge_project::authoring::playtest::PlaytestSnapshot;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,11 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+pub(crate) mod linked;
+pub use linked::{
+    AdmittedSoloRoute, admit_linked_solo_route, admit_linked_solo_start, linked_solo_route,
+    linked_solo_rules,
+};
 mod recovery;
 pub use recovery::{
     RECOVERED_MODULES_DIRECTORY, RecoveredModule, recover_legacy_modules,
@@ -21,6 +27,7 @@ pub use recovery::{
 /// Trusted optional startup default; older module runtimes ignore it.
 pub const GAME_DEFAULT_DISPLAY_MODE_ENV: &str = "FORGE_GAME_DEFAULT_DISPLAY_MODE";
 pub const GAME_PLAYER_MOVEMENT_ENV: &str = "FORGE_GAME_PLAYER_MOVEMENT";
+pub const GAME_PLAYER_DEFAULTS_ENV: &str = "FORGE_GAME_PLAYER_DEFAULTS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -225,10 +232,27 @@ pub fn plan(root: &Path, selection: ModuleSelection) -> Result<ModuleLaunchPlan>
     ];
     let mut environment = environment(&working_directory)?;
     if let Some(application) = &standalone {
+        if application.allows_linked_solo(selection, &loaded.manifest) {
+            arguments.extend([
+                manifest::SOLO_PASSAGE_OPTION.into(),
+                if loaded.manifest.passages.len() == 2 {
+                    manifest::SOLO_ROUNDTRIP_RUNTIME_CONTRACT
+                } else {
+                    manifest::SOLO_PASSAGE_RUNTIME_CONTRACT
+                }
+                .into(),
+            ]);
+        }
         // The first session uses the project's reviewed default. The runtime
         // keeps a player's saved preference ahead of this fallback.
         let quality = serde_json::to_value(application.game().configuration().defaults.quality)
             .map_err(|error| error.to_string())?;
+        let defaults = serde_json::to_string(&application.game().configuration().defaults)
+            .map_err(|error| error.to_string())?;
+        if defaults.len() > 4096 {
+            return Err("Player defaults exceed the runtime limit".into());
+        }
+        environment.insert(GAME_PLAYER_DEFAULTS_ENV.into(), defaults);
         let quality = quality.as_str().ok_or("Invalid default graphics quality")?;
         arguments.extend(["--start-intent".into(), "fresh".into()]);
         arguments.extend(["--default-quality".into(), quality.into()]);
@@ -607,24 +631,73 @@ fn start_selected_in_mode<T>(
             return Err("Ce jeu installé ne propose pas de coopération locale.".into());
         }
         if let (Some(application), LaunchMode::Solo(resume)) = (application, mode) {
+            let linked_allowed = application.allows_linked_solo(selection, &loaded.manifest);
             let save_root = application.save_root(Path::new(&state.user_root))?;
             let directory = save_root
                 .join(selection.module_id.to_string())
                 .join(selection.area_id.to_string());
             manifest::safe_chain(&directory)?;
+            // A linked save never changes its address. Request the same slot
+            // even after arrival; its pinned bytes determine the active scene.
+            let slot =
+                linked_solo::is_linked_slot(&save_root, selection.module_id, selection.area_id)?;
             let intent = if let Some(expected) = resume {
-                let snapshot = PlaytestSnapshot::from_zone(loaded.zone.head(), planned.head_hash)?;
-                let document = snapshot
-                    .gameplay()
-                    .ok_or("Cette carte ne contient plus de partie à reprendre.")?;
-                let mut storage = GameStorage::open_existing(&save_root, document)?
-                    .ok_or("Cette sauvegarde n’est plus disponible.")?;
-                if storage.resume_candidate(document, planned.head_hash, false)? != Some(expected) {
-                    return Err("La sauvegarde a changé depuis sa vérification.".into());
+                if slot.ok_or("Cette sauvegarde n’est plus disponible.")? {
+                    if !linked_allowed {
+                        return Err(
+                            "Ce jeu installé ne propose plus le passage de cette sauvegarde."
+                                .into(),
+                        );
+                    }
+                    let route = linked::from_admitted_route(
+                        &loaded.package_root,
+                        &loaded.manifest,
+                        &save_root,
+                        selection.area_id,
+                        planned.package_manifest_sha256,
+                    )?
+                    .ok_or("Le passage de cette sauvegarde n’existe plus.")?;
+                    match route {
+                        linked::AdmittedSoloRoute::OneWay(rules) => {
+                            let mut storage =
+                                linked_solo::Storage::open_existing(&save_root, &rules)?
+                                    .ok_or("Cette sauvegarde n’est plus disponible.")?;
+                            storage.request_pinned_resume(expected)?;
+                        }
+                        linked::AdmittedSoloRoute::RoundTrip(rules) => {
+                            let mut storage =
+                                forge_gameplay::linked_solo_v2::StorageV2::open_existing(
+                                    &save_root, &rules,
+                                )?
+                                .ok_or("Cette sauvegarde n’est plus disponible.")?;
+                            storage.request_pinned_resume(expected)?;
+                        }
+                    }
+                } else {
+                    let snapshot =
+                        PlaytestSnapshot::from_zone(loaded.zone.head(), planned.head_hash)?;
+                    let document = snapshot
+                        .gameplay()
+                        .ok_or("Cette carte ne contient plus de partie à reprendre.")?;
+                    let mut storage = GameStorage::open_existing(&save_root, document)?
+                        .ok_or("Cette sauvegarde n’est plus disponible.")?;
+                    if storage.resume_candidate(document, planned.head_hash, false)?
+                        != Some(expected)
+                    {
+                        return Err("La sauvegarde a changé depuis sa vérification.".into());
+                    }
+                    storage.request_pinned_resume(document, planned.head_hash, false, expected)?;
+                    // This is a confirmed, compatible single-zone save, not a
+                    // conversion. Opt out of linked startup before spawning.
+                    if let Some(flag) = planned
+                        .arguments
+                        .iter()
+                        .position(|argument| argument == manifest::SOLO_PASSAGE_OPTION)
+                    {
+                        planned.arguments.drain(flag..flag + 2);
+                    }
                 }
-                storage.request_pinned_resume(document, planned.head_hash, false, expected)?;
-                // The runtime needs the same document lock during startup.
-                drop(storage);
+                // Both document locks are released before the runtime opens its own.
                 resume_prepared = true;
                 format!("resume:{expected}")
             } else {
@@ -635,11 +708,18 @@ fn start_selected_in_mode<T>(
                 )? {
                     return Err("Une reprise est déjà en attente. Choisissez Reprendre pour continuer cette partie.".into());
                 }
-                let snapshot = PlaytestSnapshot::from_zone(loaded.zone.head(), planned.head_hash)?;
-                if let Some(document) = snapshot.gameplay()
-                    && GameStorage::open_existing(&save_root, document)?.is_some()
-                {
+                if slot.is_some() {
                     return Err("Une sauvegarde existe. Choisissez Reprendre pour préserver votre progression.".into());
+                }
+                if linked_allowed {
+                    linked::from_admitted_route(
+                        &loaded.package_root,
+                        &loaded.manifest,
+                        &save_root,
+                        selection.area_id,
+                        planned.package_manifest_sha256,
+                    )?
+                    .ok_or("Le passage vérifié n’est plus disponible.")?;
                 }
                 "fresh".to_owned()
             };
@@ -1223,6 +1303,16 @@ mod standalone_spawn_tests {
                 area_id: game.area,
             };
             let plan = plan(&root, selection).unwrap();
+            let defaults: forge_project::workspace::launcher::PlayerDefaults =
+                serde_json::from_str(
+                    plan.environment
+                        .get(GAME_PLAYER_DEFAULTS_ENV)
+                        .expect("player defaults"),
+                )
+                .unwrap();
+            assert_eq!(defaults.master_volume, 80);
+            assert_eq!(defaults.music_volume, 60);
+            assert_eq!(defaults.display_mode, mode);
             assert_eq!(
                 plan.environment
                     .get(GAME_DEFAULT_DISPLAY_MODE_ENV)
@@ -1467,6 +1557,304 @@ mod standalone_spawn_tests {
         assert!(import().is_err());
         assert_eq!(std::fs::read(save_path(&target)).unwrap(), newer);
         assert_eq!(std::fs::read(save_path(&legacy_saves)).unwrap(), saved);
+    }
+
+    #[test]
+    fn solo_passage_pins_the_entry_and_resumes_only_the_reviewed_resident() {
+        use crate::standalone::{ResumeAvailability, game_view};
+        use forge_gameplay::native_storage::StartIntent;
+        use linked_solo::Storage;
+
+        let fixture = standalone_fixture::Fixture::new();
+        let game = fixture.with_solo_passage(&fixture.first);
+        let root = fixture.installation("linked");
+        let state = install::apply(&fixture.prepare_new(&game, "linked", "Portes")).unwrap();
+        let package =
+            install::package_root(&root, &state.active.packs[&game.module.to_string()]).unwrap();
+        let application = crate::standalone::verify_snapshot(&root, &state.active).unwrap();
+        let save = application.save_root(&fixture.user).unwrap();
+        let entry = application.entry();
+        let target = game.extra_area.as_ref().unwrap();
+        let revision = ContentHash::parse(&game.revision).unwrap();
+        let compressed = forge_core::bytes_sha256(&fs::read(&game.archive).unwrap());
+        assert!(linked_solo_rules(&package, &save, game.area, compressed).is_err());
+        assert!(linked_solo_rules(&package, &fixture.user, game.area, revision).is_err());
+        assert!(
+            linked_solo_rules(&package, &save, target.area, revision)
+                .unwrap()
+                .is_none()
+        );
+        let rules = linked_solo_rules(&package, &save, game.area, revision)
+            .unwrap()
+            .unwrap();
+        let official = module_runtime::load(&package, game.area, None).unwrap();
+        let admitted = admit_linked_solo_start(&official, &save, game.area, revision).unwrap();
+        assert_eq!(admitted.scope, rules.scope);
+        assert!(admit_linked_solo_start(&official, &save, game.area, compressed).is_err());
+        assert!(admit_linked_solo_start(&official, &save, target.area, revision).is_err());
+        let uninstalled = module_runtime::load(
+            &game.archive,
+            game.area,
+            Some(&fixture.root().join("archive-cache")),
+        )
+        .unwrap();
+        assert!(admit_linked_solo_start(&uninstalled, &save, game.area, revision).is_err());
+        assert_eq!(rules.scope.entry_archive_sha256, game.archive_hash);
+        assert_eq!(rules.scope.target_archive_sha256, target.archive_hash);
+        assert_eq!(rules.scope.entry_head, game.head_hash);
+        assert_eq!(rules.scope.target_head, target.head_hash);
+        assert_eq!(rules.scope.package_manifest_sha256, revision);
+        assert!(!fixture.user.exists());
+        let inspect = |command: Command, intent: &str| {
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            let value = |key| args[args.iter().position(|arg| arg == &key).unwrap() + 1];
+            assert_eq!(value("--zone"), game.area.to_string());
+            assert_eq!(value("--expected-head"), game.head_hash.to_string());
+            assert_eq!(
+                value("--expected-archive-sha256"),
+                game.archive_hash.to_string()
+            );
+            assert_eq!(value("--expected-package-manifest-sha256"), game.revision);
+            assert_eq!(
+                value(manifest::SOLO_PASSAGE_OPTION),
+                manifest::SOLO_PASSAGE_RUNTIME_CONTRACT
+            );
+            assert!(
+                args.iter()
+                    .position(|arg| *arg == manifest::SOLO_PASSAGE_OPTION)
+                    .unwrap()
+                    < args
+                        .iter()
+                        .position(|arg| *arg == "--start-intent")
+                        .unwrap()
+            );
+            assert_eq!(value("--start-intent"), intent);
+            assert_eq!(Path::new(value("--save-root")), save);
+            Ok(())
+        };
+        start_entry_with(&root, entry, |command| inspect(command, "fresh")).unwrap();
+        let (mut slot, hero) = Storage::open(&save, &rules, StartIntent::Fresh).unwrap();
+        let command = slot.prepare(&hero).unwrap();
+        let stale = slot.hash().unwrap();
+        let arrival = slot.commit(&command, |_, _| Ok(())).unwrap();
+        assert_eq!(arrival.document().area_id, target.area);
+        let saved_hash = slot.hash().unwrap();
+        assert_ne!(saved_hash, stale);
+        drop(slot);
+        let view = game_view(&root).unwrap();
+        let anchor = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection == entry)
+            .unwrap();
+        assert_eq!(anchor.resume, ResumeAvailability::Ready { saved_hash });
+        assert_eq!(anchor.resident_area_id, Some(target.area));
+        let other = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection != entry)
+            .unwrap();
+        assert_eq!(other.resume, ResumeAvailability::Absent);
+        assert!(start_with::<()>(&root, entry, |_| panic!("would replace the save")).is_err());
+        assert!(start_resume_with::<()>(&root, entry, stale, |_| panic!("stale")).is_err());
+        assert!(
+            start_resume_with::<()>(&root, other.selection, saved_hash, |_| panic!("wrong slot"))
+                .is_err()
+        );
+        assert!(!native_storage::has_pending_resume(&save, game.module, game.area).unwrap());
+        let error = start_resume_with::<()>(&root, entry, saved_hash, |command| {
+            inspect(command, &format!("resume:{saved_hash}"))?;
+            Err("controlled spawn failure".into())
+        })
+        .unwrap_err();
+        assert!(error.contains("reprise"));
+        let request = save
+            .join(game.module.to_string())
+            .join(game.area.to_string())
+            .join("resume.json");
+        let pinned = fs::read(&request).unwrap();
+        assert!(start_entry_with::<()>(&root, entry, |_| panic!("pending")).is_err());
+        start_resume_with(&root, entry, saved_hash, |command| {
+            inspect(command, &format!("resume:{saved_hash}"))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&request).unwrap(), pinned);
+        let (mut slot, hero) =
+            Storage::open(&save, &rules, StartIntent::Resume(saved_hash)).unwrap();
+        assert_eq!(hero.document().area_id, target.area);
+        slot.consume_resume_request().unwrap();
+        drop(slot);
+        let file = save
+            .join(game.module.to_string())
+            .join(game.area.to_string())
+            .join("authoring.json");
+        let bytes = fs::read(&file).unwrap();
+        let other_profile = application
+            .save_root(&fixture.root().join("foreign"))
+            .unwrap();
+        assert!(admit_linked_solo_start(&official, &other_profile, game.area, revision).is_err());
+        let foreign = linked_solo_rules(&package, &other_profile, game.area, revision)
+            .unwrap()
+            .unwrap();
+        assert!(foreign.read(&bytes).is_err());
+        fs::write(&file, b"{").unwrap();
+        let view = game_view(&root).unwrap();
+        let zone = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection == entry)
+            .unwrap();
+        assert!(matches!(
+            zone.resume,
+            ResumeAvailability::Unavailable { .. }
+        ));
+        assert_eq!(zone.resident_area_id, None);
+        assert!(start_entry_with::<()>(&root, entry, |_| panic!("corrupt")).is_err());
+        assert!(start_resume_with::<()>(&root, entry, saved_hash, |_| panic!("corrupt")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        // The same exact module can later be delivered through an old coop
+        // installation. Matching hashes do not confer linked authority.
+        fs::write(&file, &bytes).unwrap();
+        let mut coop_game = game.clone();
+        coop_game.cooperative = true;
+        let replacement = fixture.application(&coop_game, "coop-policy", "Portes", false);
+        install::apply(&install::prepare(&root, &[replacement]).unwrap()).unwrap();
+        assert!(admit_linked_solo_start(&official, &save, game.area, revision).is_err());
+        let view = game_view(&root).unwrap();
+        let zone = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection == entry)
+            .unwrap();
+        assert!(matches!(
+            zone.resume,
+            ResumeAvailability::Unavailable { .. }
+        ));
+        assert!(start_entry_with::<()>(&root, entry, |_| panic!("would replace linked")).is_err());
+        assert!(
+            start_resume_with::<()>(&root, entry, saved_hash, |_| panic!("wrong policy")).is_err()
+        );
+        assert_eq!(fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_coop_two_way_passages_keep_single_zone_play_and_resume() {
+        use crate::standalone::{ResumeAvailability, game_view};
+        use forge_gameplay::GameSession;
+        let fixture = standalone_fixture::Fixture::new();
+        let game = fixture.with_legacy_coop_passages(&fixture.first);
+        let root = fixture.installation("coop-two-way");
+        let state =
+            install::apply(&fixture.prepare_new(&game, "coop-two-way", "Ancienne coop")).unwrap();
+        let app = crate::standalone::verify_snapshot(&root, &state.active).unwrap();
+        assert!(app.allows_local_cooperation());
+        let save = app.save_root(&fixture.user).unwrap();
+        let selection = app.entry();
+        let package =
+            install::package_root(&root, &state.active.packs[&game.module.to_string()]).unwrap();
+        let loaded = module_runtime::load(&package, game.area, None).unwrap();
+        let revision = ContentHash::parse(&game.revision).unwrap();
+        assert_eq!(loaded.manifest.passages.len(), 2);
+        assert!(admit_linked_solo_start(&loaded, &save, game.area, revision).is_err());
+        let expected = |command: Command, intent: &str| {
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(!args.contains(&manifest::SOLO_PASSAGE_OPTION));
+            let start = args
+                .iter()
+                .position(|arg| *arg == "--start-intent")
+                .unwrap();
+            assert_eq!(args[start + 1], intent);
+            Ok(())
+        };
+        start_entry_with(&root, selection, |command| expected(command, "fresh")).unwrap();
+        let snapshot = PlaytestSnapshot::from_zone(loaded.zone.head(), game.head_hash).unwrap();
+        let document = snapshot.gameplay().unwrap();
+        let bytes = GameSession::new(document.clone(), game.head_hash)
+            .unwrap()
+            .save_bytes()
+            .unwrap();
+        let saved_hash = forge_core::bytes_sha256(&bytes);
+        GameStorage::open(&save, document)
+            .unwrap()
+            .save(&bytes)
+            .unwrap();
+        let view = game_view(&root).unwrap();
+        let entry = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection == selection)
+            .unwrap();
+        assert_eq!(entry.resume, ResumeAvailability::Ready { saved_hash });
+        assert_eq!(entry.resident_area_id, None);
+        start_resume_with(&root, selection, saved_hash, |command| {
+            expected(command, &format!("resume:{saved_hash}"))
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn mono_save_beneath_linked_export_is_not_rewritten_or_launched_as_linked() {
+        use crate::standalone::{ResumeAvailability, game_view};
+        use forge_gameplay::GameSession;
+        let fixture = standalone_fixture::Fixture::new();
+        let game = fixture.with_solo_passage(&fixture.first);
+        let root = fixture.installation("legacy-save-linked-export");
+        let state =
+            install::apply(&fixture.prepare_new(&game, "legacy-save-linked-export", "Portes"))
+                .unwrap();
+        let app = crate::standalone::verify_snapshot(&root, &state.active).unwrap();
+        let save = app.save_root(&fixture.user).unwrap();
+        let selection = app.entry();
+        let package =
+            install::package_root(&root, &state.active.packs[&game.module.to_string()]).unwrap();
+        let loaded = module_runtime::load(&package, game.area, None).unwrap();
+        let snapshot = PlaytestSnapshot::from_zone(loaded.zone.head(), game.head_hash).unwrap();
+        let document = snapshot.gameplay().unwrap();
+        let bytes = GameSession::new(document.clone(), game.head_hash)
+            .unwrap()
+            .save_bytes()
+            .unwrap();
+        let saved_hash = forge_core::bytes_sha256(&bytes);
+        GameStorage::open(&save, document)
+            .unwrap()
+            .save(&bytes)
+            .unwrap();
+        let view = game_view(&root).unwrap();
+        let entry = view.modules[0]
+            .zones
+            .iter()
+            .find(|zone| zone.selection == selection)
+            .unwrap();
+        assert_eq!(entry.resume, ResumeAvailability::Ready { saved_hash });
+        assert_eq!(entry.resident_area_id, None);
+        assert!(
+            start_entry_with::<()>(&root, selection, |_| panic!("would replace the save")).is_err()
+        );
+        start_resume_with(&root, selection, saved_hash, |command| {
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(!args.contains(&manifest::SOLO_PASSAGE_OPTION));
+            let start = args
+                .iter()
+                .position(|arg| *arg == "--start-intent")
+                .unwrap();
+            assert_eq!(args[start + 1], format!("resume:{saved_hash}"));
+            Ok(())
+        })
+        .unwrap();
+        let file = save
+            .join(game.module.to_string())
+            .join(game.area.to_string())
+            .join("authoring.json");
+        assert_eq!(fs::read(file).unwrap(), bytes);
     }
 
     #[test]

@@ -75,8 +75,8 @@ $workerReceipt.profile_inherits = 'release'
 Save-WorkerReceipt
 if ($null -ne $plain.window_x -or $null -ne $plain.window_y) { throw 'Default window position changed' }
 if ($plain.window_width -ne 1920 -or $plain.window_height -ne 1080) { throw 'Default window size changed' }
-$sized = & $builder @parameters -WindowWidth 1600 -WindowHeight 900 | ConvertFrom-Json
-if ($sized.window_width -ne 1600 -or $sized.window_height -ne 900 -or $sized.build_executed) { throw 'Explicit window size lost' }
+$sized = & $builder @parameters -WindowWidth 2560 -WindowHeight 1440 | ConvertFrom-Json
+if ($sized.window_width -ne 2560 -or $sized.window_height -ne 1440 -or $sized.build_executed) { throw 'Explicit window size lost' }
 $positioned = & $builder @parameters -WindowX -1920 -WindowY 52 | ConvertFrom-Json
 if ($positioned.window_x -ne -1920 -or $positioned.window_y -ne 52) { throw 'Explicit window coordinates lost' }
 try {

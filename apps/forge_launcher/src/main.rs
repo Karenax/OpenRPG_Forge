@@ -96,6 +96,10 @@ async fn execute_launcher_command(
     Ok(response)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "One dispatch arm per launcher command keeps protocol rejections auditable"
+)]
 fn execute_state_command(command: LauncherCommand, state: &LauncherState) -> LauncherResponse {
     if let Some(reason) = &state.startup_error {
         return LauncherResponse::Rejected {
@@ -242,8 +246,12 @@ fn with_cooperative<T>(
     action(&mut cooperative)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Each arm maps one cooperative command onto host settings shared with the CLI"
+)]
 fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> LauncherResponse {
-    use forge_delivery::cooperative_status::authority::TWO_PLAYERS;
+    use forge_delivery::cooperative_status::{CampaignRestore, authority::TWO_PLAYERS};
 
     let action = || {
         let id = state
@@ -265,6 +273,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     None,
                     TWO_PLAYERS,
                     None,
+                    CampaignRestore::Committed,
                     code.as_deref(),
                     false,
                 )
@@ -278,6 +287,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                         None,
                         TWO_PLAYERS,
                         None,
+                        CampaignRestore::Committed,
                         code.as_deref(),
                         false,
                     )
@@ -296,6 +306,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     None,
                     player_count,
                     None,
+                    CampaignRestore::Committed,
                     code.as_deref(),
                     new_campaign,
                 )
@@ -314,6 +325,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     Some(&internet),
                     player_count,
                     None,
+                    CampaignRestore::Committed,
                     code.as_deref(),
                     new_campaign,
                 )
@@ -324,6 +336,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                 internet,
                 player_count,
                 recovery,
+                restore,
             } => with_cooperative(state, |host| {
                 host.start_host(
                     id,
@@ -332,6 +345,7 @@ fn cooperative_command(command: LauncherCommand, state: &LauncherState) -> Launc
                     internet.as_ref(),
                     player_count.unwrap_or(TWO_PLAYERS),
                     Some(recovery),
+                    restore,
                     code.as_deref(),
                     false,
                 )
@@ -541,8 +555,46 @@ fn setup_profile_window(
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Entry point dispatches mutually exclusive verification probes before starting the launcher"
+)]
 fn main() {
     let context = launcher_context();
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-solo-roundtrip")) {
+        #[cfg(feature = "standalone")]
+        if embedded_frontend_ready(&context)
+            && context
+                .assets()
+                .get(&"desktop.js".into())
+                .is_some_and(|script| script.ends_with(include_bytes!("../scripts/desktop.js")))
+        {
+            println!(
+                "{}",
+                forge_delivery::manifest::SOLO_ROUNDTRIP_LAUNCHER_PROBE
+            );
+            return;
+        }
+        std::process::exit(1);
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-solo-passages")) {
+        // A standalone build may prepend the optional codex to the bridge.
+        // Do not certify a stale frontend, or start a WebView on probe failure.
+        #[cfg(feature = "standalone")]
+        if embedded_frontend_ready(&context)
+            && context
+                .assets()
+                .get(&"desktop.js".into())
+                .is_some_and(|script| script.ends_with(include_bytes!("../scripts/desktop.js")))
+        {
+            println!(
+                "{}",
+                forge_delivery::manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT
+            );
+            return;
+        }
+        std::process::exit(1);
+    }
     #[cfg(feature = "standalone")]
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--verify-local-cooperative")) {
         if !embedded_frontend_ready(&context) {

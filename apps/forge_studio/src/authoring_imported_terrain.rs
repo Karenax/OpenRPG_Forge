@@ -79,6 +79,7 @@ pub(crate) fn launch(document: TerrainDocument) -> Result<(), String> {
             (RenderErrorHandler::default().0)(error, main_world, render_world)
         }));
         app.add_plugins(forge_engine::source_graph::SourceGraphPlugin);
+        crate::authoring_camera_diagnostic::install(&mut app);
         crate::authoring_assets::preview::register_rendering(&mut app);
         sampled_terrain_physics::register(&mut app);
         // Authored rooms use their explicit world pose and the same generic

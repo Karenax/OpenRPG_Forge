@@ -1,22 +1,21 @@
 use forge_project::audit::{AuditActor, AuditStamp};
 
 pub(crate) fn audit_label(audit: &AuditStamp) -> String {
+    let text = forge_core::localization::text;
     match &audit.actor {
-        AuditActor::Legacy => "Archive historique : acteur et horodatage non disponibles.".into(),
-        AuditActor::Human { subject } => format!(
-            "Auteur humain : {subject} · {}",
-            audit
-                .recorded_at_utc
-                .as_deref()
-                .unwrap_or("horodatage invalide")
-        ),
-        AuditActor::Ai { subject } => format!(
-            "Assistant IA : {subject} · {}",
-            audit
-                .recorded_at_utc
-                .as_deref()
-                .unwrap_or("horodatage invalide")
-        ),
+        AuditActor::Legacy => text("fr", "audit.legacy", &[], None),
+        AuditActor::Human { subject } | AuditActor::Ai { subject } => {
+            let fallback = text("fr", "audit.invalid_time", &[], None);
+            let time = audit.recorded_at_utc.as_deref().unwrap_or(&fallback);
+            let key = if matches!(&audit.actor, AuditActor::Human { .. }) {
+                "audit.human"
+            } else if subject == "forge-controle-deterministe-local" {
+                "audit.local"
+            } else {
+                "audit.ai"
+            };
+            text("fr", key, &[("subject", subject), ("time", time)], None)
+        }
     }
 }
 
@@ -38,7 +37,7 @@ mod tests {
                 },
                 recorded_at_utc: None,
             }),
-            "Auteur humain : Camille · horodatage invalide"
+            "Auteur humain : Camille · horodatage non disponible"
         );
     }
 
@@ -48,6 +47,16 @@ mod tests {
         assert_eq!(
             audit_label(&audit),
             "Assistant IA : Forge Assistant · 2026-09-22T12:34:56Z"
+        );
+    }
+
+    #[test]
+    fn deterministic_local_check_is_not_described_as_a_model_call() {
+        let audit =
+            AuditStamp::ai("forge-controle-deterministe-local", "2026-09-22T12:34:56Z").unwrap();
+        assert_eq!(
+            audit_label(&audit),
+            "Contrôle local déterministe · 2026-09-22T12:34:56Z"
         );
     }
 

@@ -87,13 +87,20 @@ replacing its executable. The launcher refuses an absent local profile instead
 of falling back to a different workspace. This entry is a local development
 build, not a release qualification or an installer.
 
-The **Créer et raconter** selector opens characters, dialogues, quests, scripts
-or the assistant directly. Each mounted RPG form keeps local drafts per selected
-record; a change to the applied version is shown for comparison. These drafts
-are session-local: examine, apply and save to retain them after closing Studio.
-The import form survives closing its modal. Finish an import before switching maps, reloading the workspace or closing Studio.
-Creation lives in **Modules** and exports in **Départ & suivi**. Creation uses
-the existing workspace preview/apply/save boundary and does not add demo content.
+In an open RPG map, **Projet** lists the characters, conversations, quests and
+scripts supplied by that map and its profile. Open a character to follow its
+conversation. A reply choice that refers to a quest offers a link to the quest
+and a way back to that reply. **Retour à la carte** returns to the mounted 3D
+view. **Créer et raconter** also opens the RPG tools and the assistant.
+Each mounted RPG form keeps session-local drafts per selected record. Review,
+apply and save a change to keep it after closing Studio. The import form
+survives closing its modal. Finish an import before switching maps, reloading
+the workspace or closing Studio.
+
+Create projects, modules and maps in **Modules**. **Exporter** opens the
+existing form for either a reusable `.orpmod` module or a game with its own
+launcher. Each form presents its prerequisites and uses the same native
+service as its entry point in **Départ & suivi** or **Projet et jeu**.
 The assistant includes a local configuration guide and a read-only check;
 search and pagination cover every target without changing backend scope limits.
 
@@ -457,6 +464,13 @@ Bevy world: the viewport is started once and owns a stable canvas.
 
 `trunk serve --config Trunk.toml` serves the browser proof. `cargo tauri dev --no-watch` launches the
 same frontend inside WebView2 after the documented Gate 0 bootstrap.
+
+After Trunk writes the frontend, [Version-StudioStyles.ps1](../../scripts/Version-StudioStyles.ps1)
+checks each stylesheet against its SHA-384 integrity attribute and derives its URL
+version from that digest. This keeps both WebView2 windows on matching styles
+when a profile survives a rebuild. When restaging CSS manually, refresh the
+integrity attributes, run the hook with `-Output` pointing to the generated
+frontend and verify both windows with the previous profile.
 
 The default URL remains the Gate 0 proof. Visual Valley is an explicit, reload-only viewport choice:
 

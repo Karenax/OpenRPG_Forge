@@ -27,6 +27,9 @@ mod temporal;
 #[path = "gameplay_physics/cinematics.rs"]
 mod cinematics;
 
+#[path = "gameplay_physics/persistence_projection.rs"]
+mod persistence_projection;
+
 #[derive(Clone, Copy)]
 struct FixtureIds {
     player: EntityId,
@@ -98,6 +101,7 @@ fn rules_profile() -> RulesProfile {
         max_stamina: 100,
         max_action_receipts: 512,
         max_events_per_tick: 128,
+        environment: None,
     }
 }
 
@@ -115,6 +119,7 @@ fn fixture() -> (GameplayDocument, FixtureIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -175,6 +180,7 @@ fn player_save_fixture() -> GameplayDocument {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -207,6 +213,7 @@ fn rotation_fixture() -> (GameplayDocument, RotationIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -250,6 +257,7 @@ fn destruction_fixture() -> (GameplayDocument, DestructionIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -1251,6 +1259,12 @@ fn stationary_attack_app(separation: f32) -> (App, EntityId, EntityId) {
 }
 
 fn faction_attack_app() -> (App, GameplayDocument, ContentHash, [EntityId; 3]) {
+    faction_attack_app_with_pursuit(false)
+}
+
+fn faction_attack_app_with_pursuit(
+    pursuit: bool,
+) -> (App, GameplayDocument, ContentHash, [EntityId; 3]) {
     use forge_gameplay::{FactionDefinition, FactionsDefinition};
     let mut document = player_save_fixture();
     let ids = [
@@ -1281,9 +1295,30 @@ fn faction_attack_app() -> (App, GameplayDocument, ContentHash, [EntityId; 3]) {
         document.actors.push(actor(entity, name, role, position));
     }
     let group = id("faction/guards");
+    if pursuit {
+        document
+            .actors
+            .iter_mut()
+            .find(|actor| actor.id == ids[1])
+            .unwrap()
+            .patrol = vec![CoreVec3::new(0.0, 0.95, 6.0)];
+    }
     let document = document
         .with_factions_definition(Some(FactionsDefinition {
-            version: 1,
+            pursuit: if pursuit {
+                [(
+                    group,
+                    forge_gameplay::PursuitPolicy {
+                        hostility_at_or_below: -10,
+                        memory_ms: 500,
+                    },
+                )]
+                .into_iter()
+                .collect()
+            } else {
+                std::collections::BTreeMap::new()
+            },
+            version: if pursuit { 2 } else { 1 },
             factions: vec![FactionDefinition {
                 id: group,
                 name: "Guards".into(),
@@ -1305,6 +1340,138 @@ fn faction_attack_app() -> (App, GameplayDocument, ContentHash, [EntityId; 3]) {
         app.update();
     }
     (app, document, source, ids)
+}
+
+#[test]
+fn pursuit_uses_real_occlusion_then_resumes_original_patrol() {
+    let (mut app, document, _, [victim, visible, hidden]) = faction_attack_app_with_pursuit(true);
+    let wall_hidden = app
+        .world_mut()
+        .spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(2.0, 2.0, 0.05),
+            Transform::from_xyz(0.375, 0.95, -7.5),
+        ))
+        .id();
+    for _ in 0..4 {
+        app.update();
+    }
+    queue_stationary_attack(&mut app, victim, "faction/pursuit");
+    assert_eq!(
+        app.world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .personal_relation(visible, document.player),
+        Some(-10)
+    );
+    assert_eq!(
+        app.world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .personal_relation(hidden, document.player),
+        Some(0)
+    );
+    let expected = [0.0, 0.0, -6.0];
+    for _ in 0..8 {
+        app.update();
+    }
+    let seen = pursuit_target(&app, visible).expect("witness has a pursuit target");
+    assert!(
+        Vec3::from_array(seen).distance(Vec3::from_array(expected)) < 0.2,
+        "target was {seen:?}"
+    );
+    assert!(
+        pursuit_target(&app, hidden).is_none(),
+        "unaware actor must not acquire"
+    );
+    let wall = app
+        .world_mut()
+        .spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(3.0, 2.0, 0.05),
+            Transform::from_xyz(0.0, 0.95, -4.5),
+        ))
+        .id();
+    for _ in 0..8 {
+        app.update();
+    }
+    let player = app
+        .world_mut()
+        .query_filtered::<Entity, With<ForgePlayerCharacter>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<Transform>(player)
+        .unwrap()
+        .translation
+        .x = -1.0;
+    for _ in 0..4 {
+        app.update();
+    }
+    let remembered = pursuit_target(&app, visible).expect("last seen target remains during memory");
+    assert!(Vec3::from_array(remembered).distance(Vec3::from_array(seen)) < 0.2);
+    assert!(
+        app.world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .state()
+            .actors[&document.player]
+            .position
+            .x
+            < -0.8,
+        "the hidden player really moved"
+    );
+    app.world_mut().despawn(wall);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(
+        Vec3::from_array(pursuit_target(&app, visible).unwrap())
+            .distance(Vec3::new(-1.0, 0.0, -6.0))
+            < 0.2,
+        "reappearance before expiry reacquires"
+    );
+    assert_pursuit_expiry_and_reacquisition(&mut app, visible, hidden);
+    app.world_mut().despawn(wall_hidden);
+}
+
+fn pursuit_target(app: &App, actor: EntityId) -> Option<[f32; 3]> {
+    app.world()
+        .resource::<forge_engine::navigation::NavigationRuntime>()
+        .actors()
+        .into_iter()
+        .find(|item| item.actor == actor)
+        .and_then(|item| item.target)
+}
+
+fn assert_pursuit_expiry_and_reacquisition(app: &mut App, visible: EntityId, hidden: EntityId) {
+    let wall = app
+        .world_mut()
+        .spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(3.0, 2.0, 0.05),
+            Transform::from_xyz(0.0, 0.95, -4.5),
+        ))
+        .id();
+    for _ in 0..45 {
+        app.update();
+    }
+    let resumed = pursuit_target(app, visible).expect("patrol resumes");
+    assert!(
+        Vec3::from_array(resumed).distance(Vec3::new(0.0, 0.0, 6.0)) < 0.2,
+        "target was {resumed:?}"
+    );
+    assert!(pursuit_target(app, hidden).is_none());
+    app.world_mut().despawn(wall);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(
+        Vec3::from_array(pursuit_target(app, visible).unwrap())
+            .distance(Vec3::new(-1.0, 0.0, -6.0))
+            < 0.2,
+        "reappearance after expiry reacquires from visibility"
+    );
 }
 
 #[test]

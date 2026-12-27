@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "assistant-main",
+  "description": "Only the local main Studio window can review assistant requests, manage local profiles and authorize MCP.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["allow-search-assistant-assets", "allow-execute-mcp", "allow-execute-assistant", "allow-manage-assistant-profiles"]
+}

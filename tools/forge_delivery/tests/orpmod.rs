@@ -18,6 +18,8 @@ use std::{
 static NEXT: AtomicU64 = AtomicU64::new(0);
 #[path = "orpmod/imported.rs"]
 mod imported;
+#[path = "orpmod/load_order.rs"]
+mod load_order;
 #[path = "orpmod/ocean.rs"]
 mod ocean;
 #[path = "support/ocean_package.rs"]

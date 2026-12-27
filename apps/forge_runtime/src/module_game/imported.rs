@@ -52,7 +52,7 @@ pub fn prepare(module: &LoadedModuleZone) -> Result<Option<PreparedHost>, String
         return Ok(None);
     };
     let head = module.zone.head();
-    let (terrain, _) = head.effective()?;
+    let (terrain, _) = forge_world::river_projection::effective_terrain(head)?;
     let source = terrain
         .sampled_source
         .as_ref()

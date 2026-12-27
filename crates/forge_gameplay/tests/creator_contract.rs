@@ -56,6 +56,7 @@ fn legacy_bytes_and_functional_meaning_survive_explicit_surface_configuration() 
 fn declarations_cannot_claim_future_runtime_capabilities_or_lose_hidden_content() {
     let mut source = document("a");
     source.items.push(ItemDefinition {
+        rules: None,
         id: EntityId::deterministic("a/key"),
         name: "Key".into(),
         max_stack: 1,

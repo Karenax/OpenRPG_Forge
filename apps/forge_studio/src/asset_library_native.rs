@@ -5,8 +5,14 @@
 //! written to.
 use crate::asset_library_protocol::{
     LibraryCard, LibraryDetail, LibraryFacets, LibraryModel, LibraryPage, LibraryQuery,
-    LibraryRequest, LibraryResponse, vault_asset_id,
+    LibraryRequest, LibraryResponse, VaultAttestationReport, VaultAttestationReportAbsence,
+    VaultAttestationReportState, VaultAttestedAnchorReport, VaultTrustedAnchorWire, vault_asset_id,
 };
+use forge_assets::source_graph_bundle::derived_texture_attestations::{
+    VaultAttestationAbsenceReason, VaultAttestationAdmission, VaultAttestationError,
+    VaultAttestationRequest, read_vault_derived_attestations,
+};
+use forge_assets::source_graph_bundle::{VaultAttestedAnchor, VaultTrustedAnchor};
 use serde_json::Value;
 #[cfg(test)]
 mod companion_storage_tests;
@@ -15,6 +21,8 @@ mod legacy;
 mod module_export;
 mod particle_transport;
 mod physics_transport;
+mod pipeline_lod_binding;
+mod relevance;
 mod semantic;
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,6 +43,7 @@ const MAX_ASSETS: usize = 100_000;
 const MAX_ID: usize = 512;
 const MAX_QUERY: usize = 256;
 const MAX_THUMBNAIL: u64 = 512 * 1024;
+const MAX_ATTESTATION_SIDECAR: u64 = 1024 * 1024;
 const MAX_MODEL: u64 = crate::asset_library_model_wire::MAX_MODEL_BYTES as u64;
 const MAX_SOURCE_SUPPORT: u64 = 256 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 24;
@@ -435,10 +444,7 @@ impl Library {
                     let (path, expected) = access
                         .preview
                         .ok_or_else(|| "vignette absente".to_owned())?;
-                    let bytes = read_limited(&path, MAX_THUMBNAIL)?;
-                    if !is_png(&bytes) || !same_hash(&bytes, &expected) {
-                        return Err("vignette PNG invalide ou empreinte incohérente".to_owned());
-                    }
+                    let bytes = read_thumbnail(&path, &expected, &id)?;
                     LibraryResponse::Thumbnail { bytes }
                 }
                 LibraryRequest::Model { id, revision } => {
@@ -493,6 +499,45 @@ impl Library {
                         }
                     }
                 }
+                LibraryRequest::Attestations { pack, id, revision } => {
+                    let asset = Self::pinned_asset(snapshot, &id, &revision)?;
+                    if asset.card.pack != pack {
+                        return Err("pack d’attestations différent de la fiche".to_owned());
+                    }
+                    LibraryResponse::Attestations {
+                        attestations: self.read_attestations(snapshot, asset, &pack)?,
+                    }
+                }
+                LibraryRequest::SavedAttestations {
+                    asset_id,
+                    card_id,
+                    pack,
+                    pack_revision,
+                    model_sha256,
+                    details_sha256,
+                    sidecar_sha256,
+                    contract_revision,
+                } => {
+                    let asset = Self::saved_attested_asset(
+                        snapshot,
+                        asset_id,
+                        &card_id,
+                        &pack,
+                        model_sha256,
+                    )?;
+                    let attestations = self.read_attestations(snapshot, asset, &pack)?;
+                    if attestations.state != VaultAttestationReportState::AttestedByRegistryPin {
+                        return Err("Attestations Vault refusées : carte non attestée".to_owned());
+                    }
+                    if attestations.pack_revision != pack_revision
+                        || attestations.details_sha256 != details_sha256
+                        || attestations.sidecar_sha256 != Some(sidecar_sha256)
+                        || attestations.contract_revision != contract_revision
+                    {
+                        return Err("Attestations Vault refusées : pins divergents".to_owned());
+                    }
+                    LibraryResponse::Attestations { attestations }
+                }
             }
         };
         #[cfg(test)]
@@ -538,6 +583,134 @@ impl Library {
             sha256: forge_core::ContentHash::parse(&actual).map_err(|e| e.to_string())?,
             bytes,
         })
+    }
+
+    fn pinned_pack_details(
+        &self,
+        snapshot: &Snapshot,
+        pack: &str,
+    ) -> Result<(String, Vec<u8>), String> {
+        let registry: Value = parse_json(&snapshot.registry_raw, "registre")?;
+        let entry = registry
+            .get("packs")
+            .and_then(|packs| packs.get(pack))
+            .ok_or_else(|| "pack d’attestations absent du registre".to_owned())?;
+        let pack_revision = entry
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let pack_path = required(entry, "path")?;
+        let details_path = self.safe_relative(&format!("{pack_path}/details.v1.json"))?;
+        let details_raw = read_limited(&details_path, MAX_JSON)?;
+        let details_pin = entry
+            .get("files")
+            .and_then(|files| files.get("details.v1.json"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "empreinte details absente du registre".to_owned())?;
+        if !same_hash(&details_raw, details_pin) {
+            return Err(
+                "registre ou details modifiés pendant la lecture ; relancez la recherche"
+                    .to_owned(),
+            );
+        }
+        Ok((pack_revision, details_raw))
+    }
+
+    /// Admit the pinned attestation sidecar for one active card.
+    ///
+    /// The pack comes from the card, the details document is re-read and checked
+    /// against the registry pack pin, and the sidecar is read only through a
+    /// canonicalized path confined to the Vault. The registry pin is verified
+    /// again by `execute` after this projection is built, so a concurrent
+    /// publication cannot be exposed. No GLB, material, derived byte or path
+    /// enters the projection.
+    fn read_attestations(
+        &self,
+        snapshot: &Snapshot,
+        asset: &StoredAsset,
+        pack: &str,
+    ) -> Result<VaultAttestationReport, String> {
+        let (pack_revision, details_raw) = self.pinned_pack_details(snapshot, pack)?;
+        let contract = crate::asset_attestation_contract::tracked_contract();
+        let request = VaultAttestationRequest {
+            pack: pack.to_owned(),
+            id: asset.card.id.clone(),
+            registry_sha256: forge_core::bytes_sha256(&snapshot.registry_raw),
+        };
+        let admission = read_vault_derived_attestations(
+            &snapshot.registry_raw,
+            &details_raw,
+            &request,
+            &contract,
+            |pointer| {
+                let path = self.safe_relative(pointer).map_err(|_| {
+                    VaultAttestationError::Read("attestation épinglée hors du Vault".into())
+                })?;
+                read_limited(&path, MAX_ATTESTATION_SIDECAR).map_err(|_| {
+                    VaultAttestationError::Read("attestation épinglée illisible".into())
+                })
+            },
+        )
+        .map_err(|error| format!("Attestations Vault refusées : {error}"))?;
+        let model_sha256 = asset
+            .details
+            .get("model_sha256")
+            .and_then(Value::as_str)
+            .map(forge_core::ContentHash::parse)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        match admission {
+            VaultAttestationAdmission::Absent(absence) => Ok(VaultAttestationReport {
+                schema_version:
+                    crate::asset_library_protocol::VAULT_ATTESTATION_REPORT_SCHEMA_VERSION,
+                asset_id: asset.card.id.clone(),
+                pack_id: pack.to_owned(),
+                pack_revision,
+                state: VaultAttestationReportState::Absent,
+                absence: Some(match absence.reason {
+                    VaultAttestationAbsenceReason::NoAssetCard => {
+                        VaultAttestationReportAbsence::NoAssetCard
+                    }
+                    VaultAttestationAbsenceReason::NoAttestationPointer => {
+                        VaultAttestationReportAbsence::NoAttestationPointer
+                    }
+                }),
+                model_sha256,
+                registry_sha256: request.registry_sha256,
+                details_sha256: absence.details_sha256,
+                sidecar_sha256: None,
+                contract_revision: contract.revision.clone(),
+                entries: Vec::new(),
+            }),
+            VaultAttestationAdmission::Present(anchors) => {
+                if anchors.asset_id != request.id || anchors.pack_id != request.pack {
+                    return Err("attestations liées à une autre fiche".to_owned());
+                }
+                let Some(model_sha256) = model_sha256 else {
+                    return Err("carte attestée sans empreinte de modèle".to_owned());
+                };
+                Ok(VaultAttestationReport {
+                    schema_version:
+                        crate::asset_library_protocol::VAULT_ATTESTATION_REPORT_SCHEMA_VERSION,
+                    asset_id: asset.card.id.clone(),
+                    pack_id: pack.to_owned(),
+                    pack_revision,
+                    state: VaultAttestationReportState::AttestedByRegistryPin,
+                    absence: None,
+                    model_sha256: Some(model_sha256),
+                    registry_sha256: anchors.registry_sha256,
+                    details_sha256: anchors.details_sha256,
+                    sidecar_sha256: Some(anchors.sidecar_sha256),
+                    contract_revision: anchors.contract_revision,
+                    entries: anchors
+                        .entries
+                        .into_iter()
+                        .map(project_attested_anchor)
+                        .collect(),
+                })
+            }
+        }
     }
 
     fn read_legacy_model(
@@ -672,10 +845,7 @@ impl Library {
                 let access = self.resolve_access(asset, true)?;
                 let mut preview_checked = false;
                 if let Some((path, expected)) = access.preview {
-                    let bytes = read_limited(&path, MAX_THUMBNAIL)?;
-                    if !is_png(&bytes) || !same_hash(&bytes, &expected) {
-                        return Err("vignette PNG ou SHA incohérente".to_owned());
-                    }
+                    read_thumbnail(&path, &expected, &asset.card.id)?;
                     preview_checked = true;
                 }
                 if include_archives && asset.card.availability == "source_support" {
@@ -982,6 +1152,7 @@ impl Library {
                 }
             }
         }
+        pipeline_lod_binding::validate(self, &assets, &by_id)?;
         Ok(Snapshot {
             revision,
             registry_raw: registry_raw.to_vec(),
@@ -1457,6 +1628,16 @@ impl Library {
             facets,
             assets,
             search_coverage,
+            catalogue_coverage: Some(self.semantic.as_ref().map_or(
+                crate::asset_library_protocol::SearchCoverage::LexicalOnly,
+                |semantic| {
+                    semantic.catalogue_coverage(
+                        &snapshot.revision,
+                        snapshot.assets.iter().map(|asset| asset.card.id.as_str()),
+                    )
+                },
+            )),
+            catalogue_statistics: Some(catalogue_statistics(snapshot)),
         })
     }
 
@@ -1480,13 +1661,17 @@ impl Library {
             .filter(|_| !needle.is_empty() && !eligible.is_empty())
         {
             let (coverage, scores) = semantic.scores(
+                &snapshot.revision,
                 query.text.trim(),
                 eligible.iter().map(|asset| asset.card.id.as_str()),
             );
             (Some(coverage), scores)
         } else {
-            (None, HashMap::new())
+            let coverage = (!needle.is_empty() && self.semantic.is_none())
+                .then_some(crate::asset_library_protocol::SearchCoverage::LexicalOnly);
+            (coverage, HashMap::new())
         };
+        let terms = relevance::Keywords::new(&needle);
         let mut matched: Vec<_> = eligible
             .into_iter()
             .filter_map(|asset| {
@@ -1501,12 +1686,13 @@ impl Library {
                 if exact {
                     return Some((asset, 0, 0.0));
                 }
-                if needle.is_empty() || matches_words(asset, &needle) {
-                    return Some((asset, 1, 0.0));
+                let semantic = scores.get(asset.card.id.as_str()).copied();
+                if let Some(rank) = terms.rank(asset) {
+                    // Similarity breaks lexical ties, never overrides an exact name.
+                    let bonus = semantic.unwrap_or_default().clamp(0.0, 1.0) * 0.25;
+                    return Some((asset, 1, rank + bonus));
                 }
-                scores
-                    .get(asset.card.id.as_str())
-                    .map(|score| (asset, 2, *score))
+                semantic.map(|score| (asset, 2, score))
             })
             .collect();
         matched.sort_by(|(a, tier_a, score_a), (b, tier_b, score_b)| {
@@ -1521,8 +1707,12 @@ impl Library {
                     .triangles
                     .cmp(&b.card.triangles)
                     .then_with(|| a.card.id.cmp(&b.card.id)),
-                "height" => a.card.dimensions[1]
-                    .total_cmp(&b.card.dimensions[1])
+                "height" => b
+                    .card
+                    .size
+                    .known
+                    .cmp(&a.card.size.known)
+                    .then_with(|| a.card.size.metres[1].total_cmp(&b.card.size.metres[1]))
                     .then_with(|| a.card.id.cmp(&b.card.id)),
                 _ => relevance.then_with(|| {
                     normalized(&a.card.name)
@@ -1551,6 +1741,42 @@ impl Library {
             .and_then(|index| snapshot.assets.get(*index))
             .or_else(|| snapshot.legacy_sources.get(id))
             .ok_or_else(|| "asset inconnu".to_owned())
+    }
+
+    /// A saved placement resolves only its exact catalog card. Legacy aliases
+    /// are never substituted and a model pin must still match the card.
+    fn saved_attested_asset<'a>(
+        snapshot: &'a Snapshot,
+        asset_id: forge_core::AssetId,
+        card_id: &str,
+        pack: &str,
+        model_sha256: forge_core::ContentHash,
+    ) -> Result<&'a StoredAsset, String> {
+        let mut matches = snapshot
+            .assets
+            .iter()
+            .filter(|asset| vault_asset_id(&asset.card.id) == asset_id);
+        let asset = matches
+            .next()
+            .ok_or_else(|| "carte attestée du Vault inconnue".to_owned())?;
+        if matches.next().is_some() {
+            return Err("carte attestée du Vault ambiguë".to_owned());
+        }
+        if asset.card.id != card_id || asset.card.pack != pack {
+            return Err("pins de carte divergents".to_owned());
+        }
+        if asset.card.availability != "converted_model" {
+            return Err("carte attestée non plaçable".to_owned());
+        }
+        let pinned = asset
+            .details
+            .get("model_sha256")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "carte attestée sans empreinte de modèle".to_owned())?;
+        if forge_core::ContentHash::parse(pinned).map_err(|e| e.to_string())? != model_sha256 {
+            return Err("pins de modèle divergents".to_owned());
+        }
+        Ok(asset)
     }
 
     fn lexical_from(&self, base: &Path, value: &str) -> Result<PathBuf, String> {
@@ -1819,6 +2045,28 @@ impl Library {
     }
 }
 
+fn catalogue_statistics(snapshot: &Snapshot) -> crate::asset_library_protocol::LibraryStatistics {
+    let converted_cards = snapshot
+        .assets
+        .iter()
+        .filter(|asset| asset.card.availability == "converted_model")
+        .count();
+    let source_cards = snapshot
+        .assets
+        .iter()
+        .filter(|asset| asset.card.availability == "source_support")
+        .count();
+    crate::asset_library_protocol::LibraryStatistics {
+        converted_cards,
+        source_cards,
+        other_cards: snapshot.assets.len() - converted_cards - source_cards,
+        observed_at_unix_seconds: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs()),
+    }
+}
+
 struct AccessPaths {
     model: Option<PathBuf>,
     source: Option<PathBuf>,
@@ -1865,11 +2113,17 @@ fn library_card(
     availability: &str,
 ) -> LibraryCard {
     let readiness = item.get("readiness").and_then(Value::as_object);
-    let dimensions = item
+    let measured = item
         .pointer("/measurement/dimensions")
         .and_then(Value::as_array)
         .filter(|d| d.len() == 3)
-        .map_or([0.0; 3], |d| [number(&d[0]), number(&d[1]), number(&d[2])]);
+        .and_then(|d| {
+            let values = [d[0].as_f64()?, d[1].as_f64()?, d[2].as_f64()?];
+            values
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0)
+                .then_some(values)
+        });
     LibraryCard {
         id: id.to_owned(),
         name: localized(item.get("names")),
@@ -1880,7 +2134,10 @@ fn library_card(
         subtype: taxonomy(item, "subtype"),
         availability: availability.to_owned(),
         tags: strings(item.get("tags")),
-        dimensions,
+        size: crate::asset_library_protocol::LibraryDimensions {
+            metres: measured.unwrap_or([0.0; 3]),
+            known: measured.is_some(),
+        },
         triangles: item
             .pointer("/measurement/triangles")
             .and_then(Value::as_u64)
@@ -1958,7 +2215,7 @@ fn embedding_text(asset: &StoredAsset) -> String {
     .collect()
 }
 
-fn matches_words(asset: &StoredAsset, query: &str) -> bool {
+fn searchable_text(asset: &StoredAsset) -> String {
     let mut text = format!(
         "{} {} {} {} {} {} {} {} {}",
         asset.card.id,
@@ -1971,6 +2228,19 @@ fn matches_words(asset: &StoredAsset, query: &str) -> bool {
         asset.card.availability,
         asset.card.tags.join(" ")
     );
+    for locale in ["fr", "en"] {
+        if let Some(name) = asset.details["names"][locale].as_str()
+            && name != asset.card.name
+        {
+            text.push(' ');
+            text.push_str(name);
+        }
+    }
+    // Descriptive uses are search hints, not a physical qualification.
+    text.push(' ');
+    text.push_str(&strings(asset.profile.get("use_cases")).join(" "));
+    text.push(' ');
+    text.push_str(&strings(asset.details.get("use_cases")).join(" "));
     // A consolidated card remains discoverable by the former identity, name,
     // description and tags as well as by its current metadata.
     if let Some(variants) = asset
@@ -2017,8 +2287,7 @@ fn matches_words(asset: &StoredAsset, query: &str) -> bool {
             text.push_str(&strings(detail.get("tags")).join(" "));
         }
     }
-    let haystack = normalized(&text);
-    query.split_whitespace().all(|term| haystack.contains(term))
+    normalized(&text)
 }
 
 fn facets(items: &[&StoredAsset]) -> LibraryFacets {
@@ -2154,6 +2423,19 @@ fn validate_catalog(pack: &str, catalog: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+fn project_attested_anchor(entry: VaultAttestedAnchor) -> VaultAttestedAnchorReport {
+    VaultAttestedAnchorReport {
+        slot: entry.slot,
+        record_index: entry.record_index,
+        family: entry.family,
+        identity: entry.identity,
+        anchor: match entry.anchor {
+            VaultTrustedAnchor::NormalPair(anchor) => VaultTrustedAnchorWire::NormalPair(anchor),
+            VaultTrustedAnchor::Mask(anchor) => VaultTrustedAnchorWire::Mask(anchor),
+        },
+    }
+}
+
 fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value
         .get(key)
@@ -2178,9 +2460,6 @@ fn strings(value: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-fn number(value: &Value) -> f64 {
-    value.as_f64().unwrap_or(0.0)
 }
 fn same_value(left: &Value, left_key: &str, right: &Value, right_key: &str) -> bool {
     left.get(left_key).and_then(Value::as_str) == right.get(right_key).and_then(Value::as_str)
@@ -2282,6 +2561,36 @@ fn same_file_hash(path: &Path, expected: &str, limit: u64) -> Result<bool, Strin
     }
     Ok(hex_digest(digest.finalize()).eq_ignore_ascii_case(expected))
 }
+fn read_thumbnail(path: &Path, expected: &str, id: &str) -> Result<Vec<u8>, String> {
+    use forge_assets::media_validation::{MediaFormat, MediaLimits, validate_media};
+    let bytes = read_limited(path, MAX_THUMBNAIL)?;
+    if !same_hash(&bytes, expected) {
+        return Err(format!(
+            "La vignette de « {id} » ne correspond plus au catalogue."
+        ));
+    }
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") => {
+            if !bytes.ends_with(&[0xff, 0xd9]) {
+                return Err(format!("La vignette JPEG de « {id} » est incomplète."));
+            }
+            MediaFormat::Jpeg
+        }
+        // Preserve the legacy PNG reader for all other names, including shared pins.
+        _ => MediaFormat::Png,
+    };
+    let limits = MediaLimits {
+        max_input_bytes: MAX_THUMBNAIL,
+        max_image_pixels: 4096 * 4096,
+        max_decoded_bytes: 64 * 1024 * 1024,
+        ..MediaLimits::default()
+    };
+    validate_media(&bytes, format, limits)
+        .map_err(|_| format!("Impossible de lire la vignette de « {id} »."))?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
 fn is_png(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
 }
@@ -3164,6 +3473,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        fs::create_dir(&root).unwrap();
         fixture_at(root)
     }
 
@@ -3795,7 +4105,7 @@ mod tests {
         fs::create_dir_all(catalog.join("previews")).unwrap();
         fs::create_dir_all(catalog.join("models")).unwrap();
         fs::create_dir_all(&pack).unwrap();
-        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let png = include_bytes!("../icons/32x32.png");
         fs::write(catalog.join("previews/a.png"), png).unwrap();
         fs::write(catalog.join("models/a.glb"), b"glb").unwrap();
         let id = "demo.arbre-eclaire";
@@ -3841,6 +4151,36 @@ mod tests {
             library
                 .safe_absolute(&previous_root.join("../secret.glb").to_string_lossy())
                 .is_err()
+        );
+        discard_assistant_fixture(&root);
+    }
+
+    #[test]
+    fn pinned_thumbnail_rejects_bad_content_and_changed_hash_separately() {
+        let (root, _) = fixture();
+        let preview = root.join("normalized/demo/previews/a.png");
+        let bytes = fs::read(&preview).unwrap();
+        let expected = sha256(&bytes);
+        let id = "demo.arbre-eclaire";
+        assert_eq!(read_thumbnail(&preview, &expected, id).unwrap(), bytes);
+        let changed = read_thumbnail(&preview, &sha256(b"old"), id).unwrap_err();
+        assert!(changed.contains(id) && changed.contains("catalogue"));
+        let partial = &bytes[..24];
+        fs::write(&preview, partial).unwrap();
+        assert!(
+            read_thumbnail(&preview, &sha256(partial), id)
+                .unwrap_err()
+                .contains("lire")
+        );
+        let other = preview.with_extension("JpEg");
+        fs::write(&other, &bytes).unwrap();
+        assert!(read_thumbnail(&other, &expected, id).is_err());
+        let fake = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
+        fs::write(&other, fake).unwrap();
+        assert!(
+            read_thumbnail(&other, &sha256(&fake), id)
+                .unwrap_err()
+                .contains("lire")
         );
         discard_assistant_fixture(&root);
     }
@@ -4382,7 +4722,7 @@ mod tests {
                 })
                 .is_err()
         );
-        let _ = fs::remove_dir_all(root);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn attach_lod_alias(root: &Path, old_id: &str, old: &Value, owner_id: &str) {
@@ -4420,7 +4760,7 @@ mod tests {
         let old_id = format!("{owner_id}-lod1");
         old["id"] = old_id.clone().into();
         old["pack_id"] = "demo".into();
-        let png = b"\x89PNG\r\n\x1a\nlod-preview";
+        let png = include_bytes!("../icons/Square30x30Logo.png");
         fs::create_dir_all(root.join("originals")).unwrap();
         fs::write(root.join("originals/lod.png"), png).unwrap();
         old["preview"] = Value::String("originals/lod.png".into());
@@ -4715,8 +5055,8 @@ mod tests {
         let mut pointer: Value = serde_json::from_slice(&fs::read(&pointer_path).unwrap()).unwrap();
         let catalog_path = root.join(pointer["path"].as_str().unwrap());
         let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
-        let old_png = b"\x89PNG\r\n\x1a\nold";
-        let new_png = b"\x89PNG\r\n\x1a\nnew";
+        let old_png = include_bytes!("../icons/Square30x30Logo.png");
+        let new_png = include_bytes!("../icons/32x32.png");
         fs::write(root.join("originals/old.png"), old_png).unwrap();
         fs::write(root.join("originals/new.png"), new_png).unwrap();
         let card = &mut catalog["assets"][0];
@@ -4959,6 +5299,189 @@ mod tests {
             LibraryResponse::Page { page } => assert_eq!(page.assets[0].id, "demo.arbre-eclaire"),
             _ => panic!(),
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unconfigured_semantic_search_reports_lexical_coverage() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.semantic = None;
+        let lexical = search_page(
+            &mut library,
+            LibraryQuery {
+                text: "arbre chene".into(),
+                ..LibraryQuery::default()
+            },
+        );
+        assert_eq!(
+            lexical.search_coverage,
+            Some(crate::asset_library_protocol::SearchCoverage::LexicalOnly)
+        );
+        assert_eq!(lexical.matched_assets, 1);
+        let missing = search_page(
+            &mut library,
+            LibraryQuery {
+                text: "zzq-no-such-asset".into(),
+                ..LibraryQuery::default()
+            },
+        );
+        assert_eq!(missing.search_coverage, lexical.search_coverage);
+        assert_eq!(missing.matched_assets, 0);
+        let browse = search_page(&mut library, LibraryQuery::default());
+        assert_eq!(browse.search_coverage, None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dimensions_distinguish_unknown_from_a_real_zero_measurement() {
+        let missing = library_card(
+            "demo",
+            "missing",
+            &serde_json::json!({"measurement":{"dimensions":null}}),
+            false,
+            "source_support",
+        );
+        let measured = library_card(
+            "demo",
+            "flat",
+            &serde_json::json!({"measurement":{"dimensions":[0.0,2.0,3.0]}}),
+            false,
+            "converted_model",
+        );
+        let invalid = library_card(
+            "demo",
+            "bad",
+            &serde_json::json!({"measurement":{"dimensions":["inconnu",2.0,3.0]}}),
+            false,
+            "converted_model",
+        );
+        assert!(!missing.size.known);
+        assert!(!invalid.size.known);
+        assert!(measured.size.known);
+        assert_eq!(
+            measured.size.metres.map(f64::to_bits),
+            [0.0, 2.0, 3.0].map(f64::to_bits)
+        );
+        let mut old = serde_json::to_value(&measured).unwrap();
+        assert_eq!(old["dimensions_known"], true);
+        assert_eq!(old["dimensions"], serde_json::json!([0.0, 2.0, 3.0]));
+        old.as_object_mut().unwrap().remove("dimensions_known");
+        assert!(
+            !serde_json::from_value::<LibraryCard>(old)
+                .unwrap()
+                .size
+                .known
+        );
+    }
+
+    #[test]
+    fn catalogue_counts_reconcile_cards_without_claiming_playability_or_rights() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.semantic = None;
+        let page = search_page(&mut library, LibraryQuery::default());
+        let stats = page.catalogue_statistics.unwrap();
+        assert_eq!(
+            stats.converted_cards + stats.source_cards + stats.other_cards,
+            page.total_assets
+        );
+        assert!(stats.observed_at_unix_seconds.is_some_and(|time| time > 0));
+        let wire = serde_json::to_value(stats).unwrap();
+        assert!(wire.get("playable_placements").is_none());
+        assert!(wire.get("shareable_objects").is_none());
+        assert!(wire.get("work_items").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ranking_prefers_subjects_to_description_mentions_and_preserves_filters() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.semantic = None;
+        let _ = search_page(&mut library, LibraryQuery::default());
+        let mut snapshot = library.snapshot.take().unwrap();
+        let model = |id: &str, name: &str, description: &str| {
+            let mut item = snapshot.assets[0].clone();
+            id.clone_into(&mut item.card.id);
+            name.clone_into(&mut item.card.name);
+            description.clone_into(&mut item.card.description);
+            let details = Arc::make_mut(&mut item.details);
+            details["names"] = serde_json::json!({"fr": name});
+            details["descriptions"] = serde_json::json!({"fr":description});
+            item
+        };
+        snapshot.assets = vec![
+            model("a", "Chandelier", "Fût central"),
+            model("b", "Fût rouge", "Fût en métal"),
+            model("c", "Fût 01", "Récipient gris"),
+            model("d", "Coffre de trésor", "Contenant fermé"),
+            model("e", "Coffre A", "Une boîte"),
+        ];
+        let ids = |text: &str, sort: &str, pack: &str| {
+            library
+                .ranked_assets(
+                    &snapshot,
+                    &LibraryQuery {
+                        text: text.into(),
+                        sort: sort.into(),
+                        pack: pack.into(),
+                        ..LibraryQuery::default()
+                    },
+                )
+                .0
+                .into_iter()
+                .map(|asset| asset.card.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("fut", "", ""), ["b", "c", "a"]);
+        assert_eq!(ids("fût", "name", ""), ["a", "c", "b"]);
+        assert_eq!(ids("fût", "", "absent"), Vec::<String>::new());
+        assert_eq!(ids("coffre au tresor", "", ""), ["d"]);
+        assert_eq!(ids("coffre A", "", "")[0], "e");
+        assert!(ids("coffre au volcan", "", "").is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn declared_uses_are_searchable_without_claiming_passage_qualification() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.semantic = None;
+        let _ = search_page(&mut library, LibraryQuery::default());
+        let mut asset = library.snapshot.as_ref().unwrap().assets[0].clone();
+        asset.profile["use_cases"] = serde_json::json!(["composition sous une arche"]);
+        assert!(
+            relevance::Keywords::new("composition arche")
+                .rank(&asset)
+                .is_some()
+        );
+        assert!(
+            relevance::Keywords::new("franchissable")
+                .rank(&asset)
+                .is_none()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_with_no_eligible_cards_does_not_claim_semantic_coverage() {
+        let (root, _) = fixture();
+        let mut library = Library::new(&root).unwrap();
+        library.semantic = None;
+        let _ = search_page(&mut library, LibraryQuery::default());
+        library.semantic = Some(semantic::SemanticSearch::test_stub());
+        let snapshot = library.snapshot.as_ref().unwrap();
+        let (found, coverage) = library.ranked_assets(
+            snapshot,
+            &LibraryQuery {
+                text: "arche".into(),
+                family: "unknown-family".into(),
+                ..LibraryQuery::default()
+            },
+        );
+        assert!(found.is_empty());
+        assert_eq!(coverage, None);
         let _ = fs::remove_dir_all(root);
     }
     #[test]
@@ -6274,12 +6797,35 @@ mod tests {
         );
     }
 
+    fn assert_card_detail(card: &LibraryCard, detail: &LibraryDetail) {
+        assert_eq!(detail.card.id, card.id);
+        assert_eq!(detail.card.name, card.name);
+        assert_eq!(detail.card.description, card.description);
+        assert_eq!(detail.card.pack, card.pack);
+        assert_eq!(detail.card.family, card.family);
+        assert_eq!(detail.card.asset_type, card.asset_type);
+        assert_eq!(detail.card.subtype, card.subtype);
+        assert_eq!(detail.card.availability, card.availability);
+        assert_eq!(detail.card.tags, card.tags);
+        assert_eq!(detail.card.size.known, card.size.known);
+        assert_eq!(
+            detail.card.size.metres.map(f64::to_bits),
+            card.size.metres.map(f64::to_bits)
+        );
+        assert_eq!(detail.card.triangles, card.triangles);
+        assert_eq!(detail.card.metadata_ready, card.metadata_ready);
+        assert_eq!(detail.card.runtime_qualified, card.runtime_qualified);
+        assert_eq!(detail.card.has_thumbnail, card.has_thumbnail);
+        if card.availability == "source_support" {
+            assert!(detail.model_path.is_none());
+            assert!(detail.source_path.is_some());
+        } else {
+            assert!(detail.model_path.is_some());
+        }
+    }
+
     #[test]
     #[ignore = "Requires OPENRPG_ASSET_VAULT pointing to the real private asset library"]
-    #[allow(
-        clippy::float_cmp,
-        reason = "Search and detail responses must preserve identical stored dimensions"
-    )]
     fn live_vault_library() {
         let root = std::env::var("OPENRPG_ASSET_VAULT")
             .expect("OPENRPG_ASSET_VAULT doit désigner le Vault réel pour ce test ignoré");
@@ -6318,28 +6864,7 @@ mod tests {
                     })
                     .unwrap()
                 {
-                    LibraryResponse::Details { detail } => {
-                        assert_eq!(detail.card.id, card.id);
-                        assert_eq!(detail.card.name, card.name);
-                        assert_eq!(detail.card.description, card.description);
-                        assert_eq!(detail.card.pack, card.pack);
-                        assert_eq!(detail.card.family, card.family);
-                        assert_eq!(detail.card.asset_type, card.asset_type);
-                        assert_eq!(detail.card.subtype, card.subtype);
-                        assert_eq!(detail.card.availability, card.availability);
-                        assert_eq!(detail.card.tags, card.tags);
-                        assert_eq!(detail.card.dimensions, card.dimensions);
-                        assert_eq!(detail.card.triangles, card.triangles);
-                        assert_eq!(detail.card.metadata_ready, card.metadata_ready);
-                        assert_eq!(detail.card.runtime_qualified, card.runtime_qualified);
-                        assert_eq!(detail.card.has_thumbnail, card.has_thumbnail);
-                        if card.availability == "source_support" {
-                            assert!(detail.model_path.is_none());
-                            assert!(detail.source_path.is_some());
-                        } else {
-                            assert!(detail.model_path.is_some());
-                        }
-                    }
+                    LibraryResponse::Details { detail } => assert_card_detail(card, &detail),
                     _ => panic!("un asset doit retourner ses détails"),
                 }
                 if card.has_thumbnail {
@@ -6350,8 +6875,21 @@ mod tests {
                         })
                         .unwrap()
                     {
-                        LibraryResponse::Thumbnail { bytes } => assert!(is_png(&bytes)),
-                        _ => panic!("un asset avec vignette doit retourner un PNG"),
+                        LibraryResponse::Thumbnail { bytes } => {
+                            assert!(
+                                is_png(&bytes)
+                                    || (bytes.starts_with(&[0xff, 0xd8, 0xff])
+                                        && bytes.ends_with(&[0xff, 0xd9]))
+                            );
+                            let asset = Library::pinned_asset(
+                                l.snapshot.as_ref().unwrap(),
+                                &card.id,
+                                &page.revision,
+                            )
+                            .unwrap();
+                            assert!(same_hash(&bytes, &asset.preview.as_ref().unwrap().1));
+                        }
+                        _ => panic!("vignette attendue pour {}", card.id),
                     }
                 }
             }
@@ -7221,6 +7759,456 @@ mod tests {
                 assert!(normalized.contains(expected_error), "{error}");
             }
             let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    mod attestation_tests {
+        use super::*;
+        use crate::asset_library_protocol::{
+            VaultAttestationReportAbsence, VaultAttestationReportState, VaultTrustedAnchorWire,
+        };
+
+        const GUID: &str = "abc00000000003615645591284168090";
+        const EXR: &str = "90cdf2e6691fd37b23063311a3f9a45459f48a02baede39aeaf42d5d974d9948";
+        const MASK_META: &str = "05e2d05e13e21acb2d8a1e8fd8e1deacec4e7b45db03451828d41c5fbed39622";
+        const MASK_DECODE: &str =
+            "7b2c744c4f550a5737b31cc7b4474d24dbf48a832272323c997739cccfbed0f7";
+        const MASK_STORAGE: &str =
+            "251a225867781cd135fbcde9c50248c7e689b2b4d190456453967a5e33aa0ea5";
+        const MASK_ID: &str = "93e6451fb3c62ec410d5c6f5c074a7fd986ac9a4101b4df920abcee07c52db75";
+        const PACK_REVISION: &str =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const PACK_DIR: &str = "metadata/asset-import-revisions/demo/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn hash_text(value: &str) -> String {
+            forge_core::bytes_sha256(value.as_bytes()).to_string()
+        }
+
+        fn card_id() -> String {
+            format!("demo.mountain-c-{GUID}")
+        }
+
+        fn source_file(path: &str, sha256: &str) -> Value {
+            serde_json::json!({"sha256": sha256, "vault_path": path})
+        }
+
+        fn mask_attestation() -> Value {
+            serde_json::json!({
+                "family": "mask",
+                "record_index": 0,
+                "slot": 1,
+                "role": "blend_mask",
+                "uv": "UV0",
+                "record": {
+                    "type": "DerivedMaskTexture::MaskBc6hRgba16Float",
+                    "schema_version": 1,
+                    "operation": "mask_bc6h_rgba16_float",
+                    "width": 4,
+                    "height": 4,
+                    "mip_count": 3,
+                    "identity": MASK_ID
+                },
+                "anchor": {
+                    "identity": MASK_ID,
+                    "exr_sha256": EXR,
+                    "source_meta_sha256": MASK_META,
+                    "decode_receipt_sha256": MASK_DECODE,
+                    "storage_sha256": MASK_STORAGE,
+                    "width": 4,
+                    "height": 4,
+                    "mip_count": 3
+                },
+                "sources": {
+                    "exr": source_file("originals/test/mask.exr", EXR),
+                    "source_meta": source_file("originals/test/mask.exr.meta", MASK_META)
+                },
+                "decode_receipt": {"sha256": MASK_DECODE},
+                "storage": {
+                    "kind": "vault_concatenated_rgba16f_mips",
+                    "bytes": 168,
+                    "sha256": MASK_STORAGE,
+                    "mip_sha256": [
+                        hash_text("mask-mip-0"),
+                        hash_text("mask-mip-1"),
+                        hash_text("mask-mip-2")
+                    ]
+                }
+            })
+        }
+
+        fn sidecar(id: &str) -> Value {
+            let contract = crate::asset_attestation_contract::tracked_contract();
+            let module = |path: &str, sha256: forge_core::ContentHash| {
+                serde_json::json!({
+                    "path": path,
+                    "sha256": sha256.to_string(),
+                    "tracking": "workspace_pinned"
+                })
+            };
+            serde_json::json!({
+                "schema": "openrpg.vault.derived-texture-attestations.v1",
+                "schema_version": 1,
+                "status": "active",
+                "asset": {
+                    "pack_id": "demo",
+                    "source_guid": GUID,
+                    "active_asset_card": {
+                        "state": "present",
+                        "vault_asset_id": id,
+                        "model_sha256": sha256(b"glb")
+                    }
+                },
+                "contract_pins": {
+                    "contract_revision": contract.revision,
+                    "material_schema_version": contract.material_schema_version,
+                    "derived_texture_schema_version": contract.derived_texture_schema_version,
+                    "derived_mask_schema_version": contract.derived_mask_schema_version,
+                    "binding_schema_version": contract.binding_schema_version,
+                    "derived_texture_module": module(&contract.derived_texture.path, contract.derived_texture.sha256),
+                    "derived_mask_module": module(&contract.derived_mask.path, contract.derived_mask.sha256),
+                    "derived_texture_bindings_module": module(&contract.derived_texture_bindings.path, contract.derived_texture_bindings.sha256),
+                    "source_graph_bundle_module": module(&contract.source_graph_bundle.path, contract.source_graph_bundle.sha256)
+                },
+                "bindings": {
+                    "schema_version": contract.binding_schema_version,
+                    "material_schema_version": 8,
+                    "entries": [{"slot": 1, "family": "mask", "record_index": 0}]
+                },
+                "attestations": [mask_attestation()]
+            })
+        }
+
+        fn repin_vault(root: &Path, details: &Value, profiles: &Value) -> String {
+            let details = serde_json::to_vec(details).unwrap();
+            let profiles = serde_json::to_vec(profiles).unwrap();
+            fs::write(root.join(PACK_DIR).join("details.v1.json"), &details).unwrap();
+            fs::write(root.join(PACK_DIR).join("profiles.v1.json"), &profiles).unwrap();
+            let path = root.join("metadata/asset-import-registry.v1.json");
+            let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            registry["packs"]["demo"]["files"]["details.v1.json"] = Value::String(sha256(&details));
+            registry["packs"]["demo"]["files"]["profiles.v1.json"] =
+                Value::String(sha256(&profiles));
+            let raw = serde_json::to_vec(&registry).unwrap();
+            fs::write(&path, &raw).unwrap();
+            snapshot_revision(&raw, None)
+        }
+
+        fn write_sidecar_and_repin(
+            root: &Path,
+            details: &mut Value,
+            profiles: &Value,
+            sidecar: &Value,
+        ) -> String {
+            let raw = serde_json::to_vec(sidecar).unwrap();
+            let relative = details["assets"][0]["derived_texture_attestations"]["path"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            fs::write(root.join(&relative), &raw).unwrap();
+            details["assets"][0]["derived_texture_attestations"]["sha256"] =
+                Value::String(sha256(&raw));
+            repin_vault(root, details, profiles)
+        }
+
+        fn attestation_vault(pointer: bool) -> (PathBuf, String, String) {
+            let (root, _) = fixture();
+            let pack = root.join(PACK_DIR);
+            fs::create_dir_all(pack.parent().unwrap()).unwrap();
+            fs::rename(root.join("metadata/rev/demo/one"), &pack).unwrap();
+            let registry_path = root.join("metadata/asset-import-registry.v1.json");
+            let mut registry: Value =
+                serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+            registry["packs"]["demo"]["path"] = Value::String(PACK_DIR.to_owned());
+            registry["packs"]["demo"]["revision"] = Value::String(PACK_REVISION.to_owned());
+            fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+            let id = card_id();
+            let catalog_path = root.join("normalized/demo/catalog.v1.json");
+            let mut details: Value =
+                serde_json::from_slice(&fs::read(pack.join("details.v1.json")).unwrap()).unwrap();
+            let mut profiles: Value =
+                serde_json::from_slice(&fs::read(pack.join("profiles.v1.json")).unwrap()).unwrap();
+            let mut catalog: Value =
+                serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+            details["assets"][0]["id"] = Value::String(id.clone());
+            profiles["profiles"][0]["external_id"] = Value::String(id.clone());
+            catalog["assets"][0]["id"] = Value::String(id.clone());
+            fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+            let revision = if pointer {
+                details["assets"][0]["derived_texture_attestations"] = serde_json::json!({
+                    "schema_version": 1,
+                    "path": format!("{PACK_DIR}/attestations.json"),
+                    "sha256": "00"
+                });
+                write_sidecar_and_repin(&root, &mut details, &profiles, &sidecar(&id))
+            } else {
+                repin_vault(&root, &details, &profiles)
+            };
+            (root, revision, id)
+        }
+
+        fn request(pack: &str, id: &str, revision: &str) -> LibraryRequest {
+            LibraryRequest::Attestations {
+                pack: pack.to_owned(),
+                id: id.to_owned(),
+                revision: revision.to_owned(),
+            }
+        }
+
+        fn execute_report(
+            library: &mut Library,
+            pack: &str,
+            id: &str,
+            revision: &str,
+        ) -> VaultAttestationReport {
+            match library.execute(request(pack, id, revision)).unwrap() {
+                LibraryResponse::Attestations { attestations } => attestations,
+                _ => panic!("attestation report expected"),
+            }
+        }
+
+        #[test]
+        fn absent_without_pointer_is_honest_and_path_free() {
+            let (root, revision, id) = attestation_vault(false);
+            let mut library = Library::new(&root).unwrap();
+            let report = execute_report(&mut library, "demo", &id, &revision);
+            assert_eq!(report.state, VaultAttestationReportState::Absent);
+            assert_eq!(
+                report.absence,
+                Some(VaultAttestationReportAbsence::NoAttestationPointer)
+            );
+            assert_eq!(report.asset_id, id);
+            assert_eq!(report.pack_id, "demo");
+            assert_eq!(report.model_sha256, Some(forge_core::bytes_sha256(b"glb")));
+            assert_eq!(
+                report.contract_revision,
+                "openrpg.derived-texture-contract.v1"
+            );
+            assert!(report.sidecar_sha256.is_none());
+            assert!(report.entries.is_empty());
+            let text = serde_json::to_string(&report).unwrap();
+            assert!(!text.contains("metadata/"));
+            assert!(!text.contains("originals/"));
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn pinned_mask_is_projected_without_bytes_and_round_trips() {
+            let (root, revision, id) = attestation_vault(true);
+            let mut library = Library::new(&root).unwrap();
+            let report = execute_report(&mut library, "demo", &id, &revision);
+            assert_eq!(
+                report.state,
+                VaultAttestationReportState::AttestedByRegistryPin
+            );
+            assert!(report.absence.is_none());
+            assert_eq!(report.asset_id, id);
+            assert_eq!(report.pack_id, "demo");
+            assert_eq!(report.model_sha256, Some(forge_core::bytes_sha256(b"glb")));
+            assert_eq!(
+                report.contract_revision,
+                "openrpg.derived-texture-contract.v1"
+            );
+            assert!(report.sidecar_sha256.is_some());
+            assert_eq!(report.entries.len(), 1);
+            let entry = &report.entries[0];
+            assert_eq!(entry.slot, 1);
+            assert_eq!(entry.record_index, 0);
+            assert_eq!(
+                entry.family,
+                forge_assets::source_graph_bundle::derived_texture_bindings::DerivedTextureFamily::Mask
+            );
+            assert_eq!(entry.identity.to_string(), MASK_ID);
+            let VaultTrustedAnchorWire::Mask(anchor) = &entry.anchor else {
+                panic!("mask anchor expected");
+            };
+            assert_eq!(anchor.identity.to_string(), MASK_ID);
+            assert_eq!(anchor.storage_sha256.to_string(), MASK_STORAGE);
+            let text = serde_json::to_string(&report).unwrap();
+            assert!(!text.contains("metadata/"));
+            assert!(!text.contains("originals/"));
+            let decoded: VaultAttestationReport = serde_json::from_str(&text).unwrap();
+            assert_eq!(decoded, report);
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn saved_attestation_reopens_exact_pins_and_refuses_a_changed_document() {
+            let (root, revision, id) = attestation_vault(true);
+            let mut library = Library::new(&root).unwrap();
+            let report = execute_report(&mut library, "demo", &id, &revision);
+            let saved = |report: &VaultAttestationReport| LibraryRequest::SavedAttestations {
+                asset_id: vault_asset_id(&report.asset_id),
+                card_id: report.asset_id.clone(),
+                pack: report.pack_id.clone(),
+                pack_revision: report.pack_revision.clone(),
+                model_sha256: report.model_sha256.unwrap(),
+                details_sha256: report.details_sha256,
+                sidecar_sha256: report.sidecar_sha256.unwrap(),
+                contract_revision: report.contract_revision.clone(),
+            };
+            let LibraryResponse::Attestations { attestations } =
+                library.execute(saved(&report)).unwrap()
+            else {
+                panic!("saved attestation report expected")
+            };
+            assert_eq!(attestations, report);
+
+            let pack = root.join(PACK_DIR);
+            let mut details: Value =
+                serde_json::from_slice(&fs::read(pack.join("details.v1.json")).unwrap()).unwrap();
+            let profiles: Value =
+                serde_json::from_slice(&fs::read(pack.join("profiles.v1.json")).unwrap()).unwrap();
+            let mut changed = sidecar(&id);
+            changed["attestations"][0]["sources"]["exr"]["vault_path"] =
+                Value::String("originals/test/mask-copy.exr".into());
+            write_sidecar_and_repin(&root, &mut details, &profiles, &changed);
+            let error = library.execute(saved(&report)).unwrap_err();
+            assert!(error.contains("pins divergents"), "{error}");
+
+            let mut wrong = saved(&report);
+            let LibraryRequest::SavedAttestations { model_sha256, .. } = &mut wrong else {
+                panic!("saved request")
+            };
+            *model_sha256 = forge_core::bytes_sha256(b"another");
+            assert!(
+                library
+                    .execute(wrong)
+                    .unwrap_err()
+                    .contains("pins de modèle divergents")
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn saved_attestation_refuses_card_or_pack_substitution() {
+            let (root, revision, id) = attestation_vault(true);
+            let mut library = Library::new(&root).unwrap();
+            let report = execute_report(&mut library, "demo", &id, &revision);
+            let request = |card: &str, pack: &str| LibraryRequest::SavedAttestations {
+                asset_id: vault_asset_id(card),
+                card_id: card.to_owned(),
+                pack: pack.to_owned(),
+                pack_revision: report.pack_revision.clone(),
+                model_sha256: report.model_sha256.unwrap(),
+                details_sha256: report.details_sha256,
+                sidecar_sha256: report.sidecar_sha256.unwrap(),
+                contract_revision: report.contract_revision.clone(),
+            };
+            assert!(
+                library
+                    .execute(request(&id, "other"))
+                    .unwrap_err()
+                    .contains("pins de carte divergents")
+            );
+            assert!(
+                library
+                    .execute(request("demo.other-card", "demo"))
+                    .unwrap_err()
+                    .contains("inconnue")
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn stale_page_revision_and_foreign_pack_are_refused() {
+            let (root, revision, id) = attestation_vault(true);
+            let mut library = Library::new(&root).unwrap();
+            let stale = "00".repeat(32);
+            assert!(
+                library
+                    .execute(request("demo", &id, &stale))
+                    .unwrap_err()
+                    .contains("révision périmée")
+            );
+            assert!(
+                library
+                    .execute(request("other", &id, &revision))
+                    .unwrap_err()
+                    .contains("différent de la fiche")
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn pointer_outside_the_pinned_pack_revision_is_refused() {
+            let (root, _revision, id) = attestation_vault(true);
+            let pack = root.join(PACK_DIR);
+            let mut details: Value =
+                serde_json::from_slice(&fs::read(pack.join("details.v1.json")).unwrap()).unwrap();
+            let profiles: Value =
+                serde_json::from_slice(&fs::read(pack.join("profiles.v1.json")).unwrap()).unwrap();
+            details["assets"][0]["derived_texture_attestations"]["path"] =
+                Value::String("metadata/rev/demo/two/attestations.json".into());
+            let revision = repin_vault(&root, &details, &profiles);
+            let mut library = Library::new(&root).unwrap();
+            let error = library
+                .execute(request("demo", &id, &revision))
+                .unwrap_err();
+            assert!(
+                error.contains("pointer leaves the pinned pack revision"),
+                "{error}"
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn tampered_sidecar_bytes_are_refused_by_the_card_pin() {
+            let (root, _revision, id) = attestation_vault(true);
+            let sidecar = root.join(PACK_DIR).join("attestations.json");
+            let mut bytes = fs::read(&sidecar).unwrap();
+            bytes.push(b' ');
+            fs::write(&sidecar, bytes).unwrap();
+            let mut library = Library::new(&root).unwrap();
+            let revision = fixture_revision(&root);
+            let error = library
+                .execute(request("demo", &id, &revision))
+                .unwrap_err();
+            assert!(
+                error.contains("sidecar differs from the card pin"),
+                "{error}"
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn foreign_contract_revision_is_refused_after_a_full_repin() {
+            let (root, _revision, id) = attestation_vault(true);
+            let pack = root.join(PACK_DIR);
+            let mut details: Value =
+                serde_json::from_slice(&fs::read(pack.join("details.v1.json")).unwrap()).unwrap();
+            let profiles: Value =
+                serde_json::from_slice(&fs::read(pack.join("profiles.v1.json")).unwrap()).unwrap();
+            let mut sidecar: Value =
+                serde_json::from_slice(&fs::read(pack.join("attestations.json")).unwrap()).unwrap();
+            sidecar["contract_pins"]["contract_revision"] =
+                Value::String("openrpg.derived-texture-contract.v0".into());
+            let revision = write_sidecar_and_repin(&root, &mut details, &profiles, &sidecar);
+            let mut library = Library::new(&root).unwrap();
+            let error = library
+                .execute(request("demo", &id, &revision))
+                .unwrap_err();
+            assert!(
+                error.contains("contract revision differs from the host expectation"),
+                "{error}"
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn concurrent_registry_swap_is_refused_after_the_projection() {
+            let (root, revision, id) = attestation_vault(true);
+            let mut library = Library::new(&root).unwrap();
+            library.before_reply_hook = Some(bump_registry);
+            let error = library
+                .execute(request("demo", &id, &revision))
+                .unwrap_err();
+            assert!(error.contains("registre modifié"), "{error}");
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        fn fixture_revision(root: &Path) -> String {
+            let raw = fs::read(root.join("metadata/asset-import-registry.v1.json")).unwrap();
+            snapshot_revision(&raw, None)
         }
     }
 }

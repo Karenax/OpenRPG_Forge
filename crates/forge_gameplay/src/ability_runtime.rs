@@ -22,6 +22,15 @@ impl GameSession {
         actor: EntityId,
     ) -> Option<u32> {
         let base = self.document.actor(actor)?.protection;
+        let base = state
+            .actors
+            .get(&actor)?
+            .equipped
+            .values()
+            .filter_map(|id| self.document.item(*id)?.equipment())
+            .fold(base, |total, gear| {
+                total.saturating_add(gear.attack_protection_bonus)
+            });
         let (Some(definitions), Some(current)) = (&self.document.simulation, &state.simulation)
         else {
             return Some(base);
@@ -103,7 +112,7 @@ impl GameSession {
         Ok(events)
     }
 
-    fn validate_ability_use(
+    pub(crate) fn validate_ability_use(
         &self,
         state: &GameState,
         request: &GameRequest,
@@ -112,10 +121,8 @@ impl GameSession {
     ) -> Result<(), GameplayError> {
         if !self
             .document
-            .simulation
-            .as_ref()
-            .and_then(|simulation| simulation.actor_abilities.get(&request.actor))
-            .is_some_and(|abilities| abilities.contains(&definition.id))
+            .ability_ids_for(request.actor)
+            .contains(&definition.id)
         {
             return Err(refused("actor has not acquired this ability"));
         }

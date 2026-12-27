@@ -27,6 +27,34 @@ export function withoutCodexIllustrations(content) {
   return { ...content, guide, creatures, illustrationsWithheld: true };
 }
 
+// The site receives only the declared documentary edition. The local reader
+// also has technical annexes and source text that the public reader never uses.
+export function publicCodexContent(content) {
+  const pick = (value, fields) => Object.fromEntries(
+    fields.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])
+  );
+  const guide = content.guide.filter(page => page.group !== 'Annexes techniques').map(page => ({
+    ...pick(page, ['id', 'title', 'displayTitle', 'skillId', 'group', 'html', 'text',
+      'toc', 'editorialNotes', 'domain', 'domainIntro']),
+    source: 'Guide du joueur · édition de conception',
+  }));
+  const guideIds = new Set(guide.map(page => page.id));
+  const talents = content.talents.filter(talent => guideIds.has(talent.pageId)).map(talent =>
+    pick(talent, ['id', 'title', 'category', 'pageId', 'cost', 'requirements', 'effect', 'limits'])
+  );
+  const creatures = content.creatures.map(creature => ({
+    ...pick(creature, ['schema_version', 'creature_id', 'name', 'subtitle', 'editorial_status',
+      'canonicality', 'origin_notes', 'major', 'major_dossier', 'classification', 'physique', 'habitats',
+      'ecology', 'senses', 'communication', 'signs', 'demeanor', 'rules', 'field_knowledge',
+      'encounter_use', 'salvage', 'plates', 'illustration_status']),
+    source: 'Bestiaire · édition de conception',
+  }));
+  return {
+    ...pick(content, ['schema', 'guideVersion', 'bestiaryVersion', 'bestiaryExpansion', 'illustrationsWithheld']),
+    guide, talents, creatures,
+  };
+}
+
 export function splitCodexContent(content, core) {
   const payloads = {
     guide: { guide: content.guide, talents: content.talents },

@@ -84,6 +84,15 @@ impl GameplayDocument {
         } else {
             cinematics.sequences.push(sequence);
         }
+        cinematics.version = if cinematics
+            .sequences
+            .iter()
+            .any(|s| s.finish_script.is_some())
+        {
+            2
+        } else {
+            1
+        };
         self.with_cinematics_definition(Some(cinematics))
     }
 

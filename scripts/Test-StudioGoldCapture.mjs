@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import resolutions from './forge-ui-resolutions.json' with { type: 'json' };
 import { captureDimensions } from './studio-gold-capture.mjs';
 function header(w,h) {
   const b = Buffer.alloc(24);
@@ -7,7 +8,15 @@ function header(w,h) {
   b.write('IHDR',12); b.writeUInt32BE(w,16); b.writeUInt32BE(h,20);
   return b;
 }
-test('exact native 4K bitmap is complete',()=>assert.equal(captureDimensions(header(3840,2160),[3840,2160],1).complete,true));
+test('the Forge UI matrix includes all required render sizes', () => {
+  assert.deepEqual(resolutions, [[1920, 1080], [2560, 1440], [3840, 2160]]);
+});
+for (const [width, height] of resolutions) {
+  test(`native ${width}×${height} capture detects incomplete bitmaps`, () => {
+    assert.equal(captureDimensions(header(width, height), [width, height], 1).complete, true);
+    assert.equal(captureDimensions(header(width, height - 2), [width, height], 1).complete, false);
+  });
+}
 test('physical bitmap respects fractional logical rounding',()=>assert.equal(captureDimensions(header(2560,1369),[1463,782],1.75).complete,true));
 test('monitor crop is not a complete 4K capture',()=>assert.equal(captureDimensions(header(2560,1440),[3840,2160],1).complete,false));
 test('wrong scale and oversized frames fail closed',()=>{

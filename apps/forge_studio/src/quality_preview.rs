@@ -3,8 +3,8 @@ use super::water_preview::WaterTintControls;
 use bevy::prelude::{App, DetectChanges, Last, Local, PreUpdate, Res, ResMut};
 use forge_engine::{
     EnvironmentQualityRequest, GlobalQualityPlugin, GlobalQualityRequest, GlobalQualityStats,
-    PostProcessQualityRequest, VegetationQualityRequest, VisualValleyShadowQualityPlugin,
-    VisualValleyTerrainQualityPlugin, WaterQualityRequest,
+    PostProcessQualityRequest, ProfileWarmupPhase, VegetationQualityRequest,
+    VisualValleyShadowQualityPlugin, VisualValleyTerrainQualityPlugin, WaterQualityRequest,
 };
 use forge_project::{
     TerrainDocument, VegetationDocument, VisualQualityTier, VisualValleyQualityProfileDocument,
@@ -33,6 +33,25 @@ pub(super) fn request_manual(tier: VisualQualityTier) {
     REQUEST.with(|slot| slot.replace(Some(QualityPreviewRequest::Manual(tier))));
 }
 
+fn warmup_phase_label(phase: ProfileWarmupPhase) -> &'static str {
+    match phase {
+        ProfileWarmupPhase::Idle => "En attente",
+        ProfileWarmupPhase::Warming => "Préparation en cours",
+        ProfileWarmupPhase::Ready => "Préparation terminée",
+        ProfileWarmupPhase::Failed => "Préparation échouée",
+        ProfileWarmupPhase::Cancelled => "Préparation annulée",
+    }
+}
+
+fn quality_tier_label(tier: VisualQualityTier) -> &'static str {
+    match tier {
+        VisualQualityTier::Low => "Faible",
+        VisualQualityTier::Medium => "Moyen",
+        VisualQualityTier::High => "Élevé",
+        VisualQualityTier::Ultra => "Ultra",
+    }
+}
+
 #[component]
 pub fn QualityControls() -> impl IntoView {
     let (prewarm, set_prewarm) = signal::<Option<forge_engine::ProfileWarmup>>(None);
@@ -55,8 +74,8 @@ pub fn QualityControls() -> impl IntoView {
                 on:click=move |_| { REQUEST.with(|slot| slot.replace(Some(QualityPreviewRequest::Prewarm))); }
             >"Préparer les quatre profils"</button>
             <output id="studio-prewarm-status">{move || prewarm.get().map_or_else(String::new, |p|
-                format!("{:?} · {}/5 variantes, retour au profil initial compris · {}",
-                    p.phase, p.completed.len(), p.error.unwrap_or_default()))}</output>
+                format!("{} · {}/5 variantes, retour au profil initial compris · {}",
+                    warmup_phase_label(p.phase), p.completed.len(), p.error.unwrap_or_default()))}</output>
             <pre id="studio-profile-warmup-ledger" hidden>{move || prewarm.get().map_or_else(String::new,
                 |p| serde_json::to_string(&p).unwrap_or_default())}</pre>
             <p class="hint">"Préparation de la scène et météo courantes, sans sauvegarde. Un nouveau choix manuel annule la préparation. Ne garantit pas l’absence de saccade."</p>
@@ -81,7 +100,7 @@ pub fn QualityControls() -> impl IntoView {
                 .into_iter().map(move |tier| view! {
                     <button type="button" disabled=move || observed.get().is_none()
                         on:click=move |_| request_manual(tier)
-                    >{format!("{tier:?}")}</button>
+                    >{quality_tier_label(tier)}</button>
                 }).collect_view()}
             <output id="studio-quality-status">{move || observed.get().map_or_else(
                 || "Rendu non observé".to_owned(),
@@ -109,7 +128,7 @@ pub fn QualityControls() -> impl IntoView {
                         let state = stats.adaptation;
                         super::effective_quality_status::adaptation_summary(state.status, state.acknowledged.is_some(), state.proposals, state.error.as_deref())
                     })}</output>
-                <p class="hint">"Adaptation expérimentale Web non qualifiée, désactivée par défaut. Low/Medium/High/Ultra arrêtent l’automatisme. Aucun réglage n’est sauvegardé ; les transitions peuvent rester perceptibles."</p>
+                <p class="hint">"Adaptation expérimentale Web non qualifiée, désactivée par défaut. Un choix de profil arrête l’automatisme. Aucun réglage n’est sauvegardé ; les transitions peuvent rester perceptibles."</p>
                 <output id="studio-effective-quality-status">{move || observed.get()
                     .and_then(|stats| stats.effective)
                     .map_or_else(|| "Plan non disponible".to_owned(), |evidence|

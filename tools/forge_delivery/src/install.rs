@@ -2253,6 +2253,185 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     file.sync_all().map_err(|e| e.to_string())
 }
 
+/// Replace only damaged declared files of one installed package from its exact
+/// reviewed archive. Everything is staged and verified before the first move.
+fn repair_installed_package(
+    root: &Path,
+    source: &Path,
+    pack: &InstalledPack,
+    command_id: &str,
+) -> Result<usize> {
+    let directory = package_root(root, pack)?;
+    let descriptor =
+        archive::installed_descriptor(&directory, &pack.revision).map_err(|error| {
+            format!(
+                "Réparation impossible : manifeste installé invalide pour {} ({error})",
+                pack.id
+            )
+        })?;
+    if descriptor.id != pack.id || descriptor.kind != pack.kind {
+        return Err(format!(
+            "Réparation impossible : identité du paquet {} différente du manifeste",
+            pack.id
+        ));
+    }
+    descriptor.validate_host()?;
+    archive::audit_installed_layout(&directory, &descriptor)
+        .map_err(|error| format!("Réparation impossible : {error}"))?;
+    let mut damaged = Vec::new();
+    for entry in &descriptor.files {
+        let path = manifest::confined(&directory, &entry.path)?;
+        if declared_file_damaged(&path, entry)? {
+            damaged.push(entry);
+        }
+    }
+    if damaged.is_empty() {
+        return archive::verify_directory(&directory, &pack.revision)
+            .map(|_| 0)
+            .map_err(|error| format!("Réparation impossible : {error}"));
+    }
+    let parent = directory.parent().ok_or("No package parent")?;
+    let stage = parent.join(format!(".repair-{command_id}-{}", crate::attempt()?));
+    let staged = damaged
+        .iter()
+        .map(|entry| {
+            Ok((
+                manifest::confined(&stage, &entry.path)?,
+                manifest::confined(&directory, &entry.path)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let damaged_names = damaged.iter().map(|entry| entry.path.as_str()).collect();
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let result = (|| {
+        archive::stage_repair_entries(source, &pack.revision, &damaged_names, &stage)?;
+        for (staged_path, target) in &staged {
+            manifest::safe_chain(target)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            manifest::safe_chain(target)?;
+            fs::rename(staged_path, target).map_err(|e| e.to_string())?;
+        }
+        archive::verify_directory(&directory, &pack.revision)
+            .map_err(|error| format!("Réparation incomplète : {error}"))?;
+        Ok(staged.len())
+    })();
+    for (staged_path, _) in &staged {
+        let _ = fs::remove_file(staged_path);
+    }
+    let mut directories = BTreeSet::new();
+    for entry in &damaged {
+        let mut parent = Path::new(&entry.path).parent();
+        while let Some(relative) = parent {
+            if relative.as_os_str().is_empty() {
+                break;
+            }
+            directories.insert(stage.join(relative));
+            parent = relative.parent();
+        }
+    }
+    let mut directories: Vec<_> = directories.into_iter().collect();
+    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for directory in directories {
+        let _ = fs::remove_dir(directory);
+    }
+    let _ = fs::remove_dir(&stage);
+    result
+}
+
+/// Lower bound, in bytes, of the declared files a plan stages before its first
+/// move: missing package payload plus its installed descriptor, or only the
+/// missing or obviously resized declared files of an exact same-version repair.
+/// A repair replaces one package at a time; estimate only its first known
+/// staging operation because later replacements may release disk space.
+///
+/// Packages already present are not counted; the previous version kept for
+/// rollback also stays outside this estimate because free space is measured
+/// with it already on disk. The installation head, player entry, filesystem
+/// metadata and same-size payload corruption are excluded, so the value never
+/// overstates the disk bytes the transaction itself declares.
+pub fn staged_payload_lower_bound(plan: &Plan) -> Result<u64> {
+    let root = Path::new(&plan.root);
+    if plan.schema != "forge.delivery.plan.v1"
+        || !matches!(plan.operation.as_str(), "install" | "rollback")
+    {
+        return Err("Invalid or modified installation plan".into());
+    }
+    let repairing = plan.operation == "install"
+        && head(root)?.0.is_some_and(|state| {
+            state.active == plan.target
+                && product(root, &state.active).is_ok_and(|definition| {
+                    definition.schema == manifest::STANDALONE_PRODUCT_SCHEMA
+                })
+        });
+    let mut total = 0_u64;
+    for input in &plan.inputs {
+        let (descriptor, revision) = archive::inspect(Path::new(&input.archive))?;
+        if descriptor.id != input.id || revision != input.manifest_sha256 {
+            return Err("Package identity changed".into());
+        }
+        let pack = InstalledPack {
+            id: input.id.clone(),
+            revision,
+            kind: descriptor.kind.clone(),
+        };
+        let destination = package_root(root, &pack)?;
+        if existing(&destination)?.is_none() {
+            total = total
+                .checked_add(declared_bytes(&descriptor)?)
+                .ok_or("Package size overflow")?;
+            if repairing {
+                return Ok(total);
+            }
+            continue;
+        }
+        if !repairing {
+            // The transaction skips a verified package and refuses any other
+            // damaged one before replacing it.
+            continue;
+        }
+        let installed = match archive::installed_descriptor(&destination, &pack.revision) {
+            Ok(installed)
+                if installed.id == pack.id
+                    && installed.kind == pack.kind
+                    && archive::audit_installed_layout(&destination, &installed).is_ok() =>
+            {
+                installed
+            }
+            // The same-version repair refuses this package before staging.
+            _ => continue,
+        };
+        for entry in &installed.files {
+            let path = manifest::confined(&destination, &entry.path)?;
+            let missing_or_resized = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata.is_file() && metadata.len() != entry.bytes,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if missing_or_resized {
+                total = total
+                    .checked_add(entry.bytes)
+                    .ok_or("Package size overflow")?;
+            }
+        }
+        if total > 0 {
+            return Ok(total);
+        }
+    }
+    Ok(total)
+}
+
+/// Bytes an extraction writes for one package: declared payload and the
+/// canonical installed descriptor.
+fn declared_bytes(descriptor: &manifest::Descriptor) -> Result<u64> {
+    let manifest = u64::try_from(json(descriptor)?.len()).map_err(|error| error.to_string())?;
+    descriptor.files.iter().try_fold(manifest, |total, entry| {
+        total
+            .checked_add(entry.bytes)
+            .ok_or_else(|| "Package size overflow".to_owned())
+    })
+}
+
 pub fn apply(plan: &Plan) -> Result<State> {
     apply_mode(plan, false)
 }
@@ -2415,6 +2594,20 @@ fn apply_mode(plan: &Plan, studio_installer: bool) -> Result<State> {
         return Ok(state.clone());
     }
     let mut created = Vec::new();
+    // Same-version repair is allowed only for the exact active standalone
+    // snapshot whose product descriptor still verifies. Updates stay strict.
+    let repair_active = if !studio_installer && plan.operation == "install" {
+        current.as_ref().and_then(|state| {
+            (state.active == plan.target
+                && product(root, &state.active).is_ok_and(|definition| {
+                    definition.schema == manifest::STANDALONE_PRODUCT_SCHEMA
+                }))
+            .then_some(&state.active)
+        })
+    } else {
+        None
+    };
+    let mut repair_checked = false;
     for (input, descriptor, revision) in inputs {
         let source = Path::new(&input.archive);
         let pack = InstalledPack {
@@ -2424,8 +2617,25 @@ fn apply_mode(plan: &Plan, studio_installer: bool) -> Result<State> {
         };
         let destination = package_root(root, &pack)?;
         if destination.try_exists().map_err(|e| e.to_string())? {
-            archive::verify_directory(&destination, &pack.revision)?;
-            continue;
+            match archive::verify_directory(&destination, &pack.revision) {
+                Ok(_) => continue,
+                Err(error) => {
+                    let repairable = repair_active.is_some_and(|snapshot| {
+                        snapshot.core == pack || snapshot.packs.get(&pack.id) == Some(&pack)
+                    });
+                    if !repairable {
+                        return Err(error);
+                    }
+                    if !repair_checked {
+                        if !repairable_active(root, &plan.target, &plan.inputs)? {
+                            return Err(error);
+                        }
+                        repair_checked = true;
+                    }
+                    repair_installed_package(root, source, &pack, &plan.command_id)?;
+                    continue;
+                }
+            }
         }
         let parent = destination.parent().ok_or("No package parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -2510,12 +2720,23 @@ fn apply_mode(plan: &Plan, studio_installer: bool) -> Result<State> {
         revision,
         operation: plan.operation.clone(),
     });
+    // Installing the already active snapshot again (a replayed local setup or a
+    // repair attempt) must not make that snapshot its own predecessor: the
+    // return point stays the last different head. The Studio installer already
+    // short-circuits this case before promotion.
+    let previous = current.and_then(|state| {
+        if state.active == plan.target {
+            state.previous
+        } else {
+            Some(state.active)
+        }
+    });
     let state = State {
         schema: "forge.delivery.installation.v1".into(),
         revision,
         user_root: plan.user_root.clone(),
         active: plan.target.clone(),
-        previous: current.map(|s| s.active),
+        previous,
         receipts,
     };
     let temp = manifest::confined(
@@ -2573,6 +2794,101 @@ pub fn verify(root: &Path) -> Result<State> {
     let state = state(root)?;
     verify_snapshot(root, &state.active)?;
     Ok(state)
+}
+
+/// Accept an existing installation only when it is fully verified, or when the
+/// exact planned standalone snapshot has damage limited to declared payload
+/// files and every affected package revision is supplied for repair.
+pub(crate) fn check_existing_for_install(
+    root: &Path,
+    target: &Snapshot,
+    inputs: &[Input],
+) -> Result<()> {
+    let state = state(root)?;
+    match verify_snapshot(root, &state.active) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if state.active == *target && repairable_active(root, target, inputs)? {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Whether the damaged active snapshot is exactly the planned one and every
+/// damaged package has an exact reviewed archive input.
+pub(crate) fn repairable_active(root: &Path, target: &Snapshot, inputs: &[Input]) -> Result<bool> {
+    let state = state(root)?;
+    if state.active != *target {
+        return Ok(false);
+    }
+    let definition = product(root, target)?;
+    if definition.schema != manifest::STANDALONE_PRODUCT_SCHEMA {
+        return Ok(false);
+    }
+    dependencies(&definition, target)?;
+    let mut damaged_any = false;
+    for pack in std::iter::once(&target.core).chain(target.packs.values()) {
+        let directory = package_root(root, pack)?;
+        let descriptor =
+            archive::installed_descriptor(&directory, &pack.revision).map_err(|error| {
+                format!(
+                    "Réparation impossible : manifeste installé invalide pour {} ({error})",
+                    pack.id
+                )
+            })?;
+        if descriptor.id != pack.id || descriptor.kind != pack.kind {
+            return Err(format!(
+                "Réparation impossible : identité du paquet {} différente du manifeste",
+                pack.id
+            ));
+        }
+        descriptor.validate_host()?;
+        archive::audit_installed_layout(&directory, &descriptor).map_err(|error| {
+            format!(
+                "Réparation impossible : contenu inconnu dans {} ({error})",
+                pack.id
+            )
+        })?;
+        let mut pack_damaged = false;
+        for entry in &descriptor.files {
+            let path = manifest::confined(&directory, &entry.path)?;
+            if declared_file_damaged(&path, entry)? {
+                pack_damaged = true;
+            }
+        }
+        if pack_damaged {
+            damaged_any = true;
+            if !inputs
+                .iter()
+                .any(|input| input.id == pack.id && input.manifest_sha256 == pack.revision)
+            {
+                return Err(format!(
+                    "Réparation impossible : archive vérifiée absente pour {}",
+                    pack.id
+                ));
+            }
+        }
+    }
+    Ok(damaged_any)
+}
+
+fn declared_file_damaged(path: &Path, entry: &manifest::Entry) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                return Err(format!(
+                    "Réparation impossible : {} n’est pas un fichier ordinaire",
+                    entry.path
+                ));
+            }
+            Ok(metadata.len() != entry.bytes || file_hash(path)? != entry.sha256)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(format!("Réparation impossible : {} ({error})", entry.path)),
+    }
 }
 
 const PLAYER_RECEIPT: &str = ".forge-player-launcher.json";

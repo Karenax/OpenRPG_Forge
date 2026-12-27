@@ -197,9 +197,138 @@ fn cooperative_marker_is_opt_in_and_requires_both_kit_binaries() {
     }
 }
 
+#[test]
+fn solo_passage_requires_both_binaries_and_distinguishes_the_transport_revision() {
+    let fixture = fixture::Fixture::new();
+    let linked = fixture.with_solo_passage(&fixture.first);
+    let (game, workspace, module) = inputs(&linked);
+    let root = fixture.root().join("solo-kit");
+    let (mut kit, _) = kit(&root);
+    let output = fixture.root().join("solo-candidates");
+    let build = |kit: &GameKitManifest| {
+        let kit = VerifiedGameKit::read(&root, &serde_json::to_vec(kit).unwrap()).unwrap();
+        build_candidate(
+            &output,
+            &kit,
+            &game,
+            workspace,
+            std::slice::from_ref(&module),
+        )
+    };
+    assert!(matches!(build(&kit), Err(e) if e.contains("moteur")));
+    assert!(!output.exists());
+    let runtime = put(
+        &root,
+        &kit.module_runtime,
+        manifest::SOLO_PASSAGE_RUNTIME_CONTRACT.as_bytes(),
+    );
+    kit.files.retain(|entry| entry.path != runtime.path);
+    kit.files.push(runtime);
+    assert!(matches!(build(&kit), Err(e) if e.contains("lanceur")));
+    assert!(!output.exists());
+    let launcher = put(
+        &root,
+        &kit.launcher,
+        manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT.as_bytes(),
+    );
+    kit.files.retain(|entry| entry.path != launcher.path);
+    kit.files.push(launcher);
+    let candidate = build(&kit).unwrap();
+    let receipt = &candidate.modules[0];
+    assert_eq!(receipt.package_sha256, module.package_sha256);
+    assert_eq!(
+        receipt.transport_manifest_sha256.to_string(),
+        linked.revision
+    );
+    assert_ne!(receipt.package_sha256, receipt.transport_manifest_sha256);
+    let setup = candidate.directory.join(candidate.installer_file);
+    let install_root = fixture.installation("solo-candidate");
+    prepare_candidate_install(&candidate.directory, &setup, &install_root).unwrap();
+    assert!(!install_root.exists());
+    let mut plan = install::prepare(
+        &install_root,
+        &[
+            candidate.directory.join(candidate.application_file),
+            candidate.directory.join(&receipt.file),
+        ],
+    )
+    .unwrap();
+    plan.user_root = fixture.user.to_str().unwrap().into();
+    plan.command_id.clear();
+    plan.command_id = forge_delivery::hash(&forge_delivery::json(&plan).unwrap());
+    let state = install::apply(&plan).unwrap();
+    let application = standalone::verify_snapshot(&install_root, &state.active).unwrap();
+    let launch =
+        forge_delivery::installed_modules::plan(&install_root, application.entry()).unwrap();
+    assert_eq!(
+        launch.package_manifest_sha256,
+        receipt.transport_manifest_sha256
+    );
+    let view = standalone::game_view(&install_root).unwrap();
+    assert!(!view.local_cooperative);
+    assert_eq!(view.modules[0].zones.len(), 2);
+    assert!(!fixture.user.exists());
+    println!(
+        "solo package_sha256={} transport_manifest_sha256={} source={} destination={}",
+        receipt.package_sha256,
+        receipt.transport_manifest_sha256,
+        linked.area,
+        linked.extra_area.unwrap().area
+    );
+}
+
+#[test]
+fn historic_coop_link_gate_keeps_the_existing_diagnostic() {
+    let fixture = fixture::Fixture::new();
+    let linked = fixture.with_legacy_coop_passages(&fixture.first);
+    let (game, workspace, module) = inputs(&linked);
+    let root = fixture.root().join("old-coop-kit");
+    let (mut kit, _) = kit(&root);
+    kit.local_cooperative = true;
+    for (binary, contract) in [
+        (&kit.launcher, manifest::COOPERATIVE_LAUNCHER_CONTRACT),
+        (&kit.module_runtime, manifest::COOPERATIVE_RUNTIME_CONTRACT),
+    ] {
+        let entry = put(&root, binary, contract.as_bytes());
+        kit.files.retain(|file| file.path != entry.path);
+        kit.files.push(entry);
+    }
+    let kit = VerifiedGameKit::read(&root, &serde_json::to_vec(&kit).unwrap()).unwrap();
+    let output = fixture.root().join("old-coop-candidates");
+    let error = build_candidate_in_scope(
+        &output,
+        &kit,
+        &game,
+        workspace,
+        std::slice::from_ref(&module),
+        None,
+        GameBuildOptions {
+            rights: Rights::PrivateLocalOnly,
+            local_cooperative: true,
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("passages entre zones"));
+    assert!(!output.exists());
+}
+
 fn inputs_with_image(
     game: &fixture::Game,
     image: Option<forge_project::workspace::launcher::PresentationAsset>,
+) -> (
+    forge_project::workspace::launcher::DerivedGameManifest,
+    ContentHash,
+    ExportedModule,
+) {
+    inputs_configured(game, image, "Jeu indépendant", VisualQualityTier::High, 80)
+}
+
+fn inputs_configured(
+    game: &fixture::Game,
+    image: Option<forge_project::workspace::launcher::PresentationAsset>,
+    title: &str,
+    quality: VisualQualityTier,
+    master_volume: u8,
 ) -> (
     forge_project::workspace::launcher::DerivedGameManifest,
     ContentHash,
@@ -215,9 +344,18 @@ fn inputs_with_image(
         archive_hash: game.archive_hash,
         head_hash: game.head_hash,
     });
+    let mut areas = vec![game.area];
+    if let Some(extra) = &game.extra_area {
+        head.projects[0].modules[0].zones.push(ZoneReference {
+            area_id: extra.area,
+            archive_hash: extra.archive_hash,
+            head_hash: extra.head_hash,
+        });
+        areas.push(extra.area);
+    }
     let configuration = GameConfiguration {
         version: GAME_CONFIGURATION_VERSION,
-        title: "Jeu indépendant".into(),
+        title: title.into(),
         summary: String::new(),
         max_cooperative_places: None,
         player_movement: None,
@@ -226,16 +364,16 @@ fn inputs_with_image(
         background: image,
         contents: vec![GameContent {
             module_id: game.module,
-            areas: vec![game.area],
+            areas,
         }],
         entry: GameLocation {
             module_id: game.module,
             area_id: game.area,
         },
         defaults: PlayerDefaults {
-            quality: VisualQualityTier::High,
+            quality,
             display_mode: DisplayMode::Borderless,
-            master_volume: 80,
+            master_volume,
             music_volume: 60,
             reduce_motion: false,
             subtitles: true,
@@ -363,7 +501,37 @@ fn reviewed_kit_builds_a_redistributable_candidate_with_public_modules() {
     module.package_sha256 =
         ContentHash::parse(&forge_delivery::file_hash(&module.package_path).unwrap()).unwrap();
 
-    let candidate = build_candidate(&output, &kit, &game, workspace, &[module]).unwrap();
+    use forge_assets::governed_import::RedistributionRights;
+    let (pin, mut excluded) = presentation::image_for_distribution(RedistributionRights::Unknown);
+    let asset_id = pin.asset_id.to_string();
+    excluded.catalog.assets[0].provenance.rights.local_use = false;
+    let (game, workspace, _) = inputs_with_image(&fixture.first, Some(pin));
+    assert!(matches!(
+        forge_delivery::game_builder::build_candidate_with_presentation(
+            &output, &kit, &game, workspace, std::slice::from_ref(&module), Some(&excluded),
+        ),
+        Err(error) if error.contains("local_use") && error.contains(&asset_id)
+    ));
+    assert!(!output.exists());
+    let (_, unknown) = presentation::image_for_distribution(RedistributionRights::Unknown);
+    let (game, workspace, _) = inputs_with_image(&fixture.first, Some(pin));
+    assert!(matches!(
+        forge_delivery::game_builder::build_candidate_with_presentation(
+            &output, &kit, &game, workspace, std::slice::from_ref(&module), Some(&unknown),
+        ),
+        Err(error) if error.contains("redistribution") && error.contains(&asset_id)
+    ));
+    assert!(!output.exists() || fs::read_dir(&output).unwrap().next().is_none());
+    let (_, allowed) = presentation::image_for_distribution(RedistributionRights::Allowed);
+    let candidate = forge_delivery::game_builder::build_candidate_with_presentation(
+        &output,
+        &kit,
+        &game,
+        workspace,
+        &[module],
+        Some(&allowed),
+    )
+    .unwrap();
     assert_eq!(candidate.rights, Rights::Redistributable);
     assert_eq!(
         archive::inspect(&candidate.directory.join(candidate.application_file))
@@ -632,6 +800,19 @@ fn candidate_bootstrap_requires_v2_rechecks_inputs_and_preserves_rollback() {
         install::verify(&install_root).unwrap().revision,
         first.revision
     );
+    let core = install::package_root(&install_root, &first.active.core).unwrap();
+    let healthy = core.join("bin/launcher");
+    let healthy_stamp = fs::metadata(&healthy).unwrap().modified().unwrap();
+    fs::write(core.join("bin/runtime"), b"damaged").unwrap();
+    fs::remove_file(core.join("licenses/THIRD_PARTY_NOTICES.md")).unwrap();
+    assert!(!reopened.is_current().unwrap());
+    apply_candidate_install(&reopened).unwrap();
+    install::verify(&install_root).unwrap();
+    assert_eq!(
+        fs::metadata(&healthy).unwrap().modified().unwrap(),
+        healthy_stamp
+    );
+    assert_eq!(install::state(&install_root).unwrap().active, first.active);
 
     manifest.version = "fixture-update".into();
     let update_kit =
@@ -694,4 +875,242 @@ fn different_games_have_distinct_default_install_roots() {
         forge_delivery::launch::default_game_root(first).unwrap(),
         forge_delivery::launch::default_game_root(second).unwrap()
     );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one fixture checks both isolated game deliveries"
+)]
+fn project_games_keep_distinct_identity_profiles_and_required_notices() {
+    let fixture = fixture::Fixture::new();
+    let kit_root = fixture.root().join("project-games-kit");
+    let (manifest, manifest_bytes) = kit(&kit_root);
+    let verified = VerifiedGameKit::read(&kit_root, &manifest_bytes).unwrap();
+    let (harbor, harbor_head, harbor_module) = inputs_configured(
+        &fixture.first,
+        None,
+        "Port des brumes",
+        VisualQualityTier::High,
+        80,
+    );
+    let (mountain, mountain_head, mountain_module) = inputs_configured(
+        &fixture.second,
+        None,
+        "Sommet rouge",
+        VisualQualityTier::Low,
+        25,
+    );
+    assert_ne!(harbor.game_id(), mountain.game_id());
+    assert_ne!(harbor.save_namespace(), mountain.save_namespace());
+    let output = fixture.root().join("project-game-candidates");
+    assert!(matches!(
+        build_candidate(&output, &verified, &harbor, harbor_head, std::slice::from_ref(&mountain_module)),
+        Err(error) if error.contains("selection or package pin differs")
+    ));
+    assert!(!output.exists());
+
+    let mut profiles = Vec::new();
+    for (game, head, module, title, quality, volume, name) in [
+        (
+            &harbor,
+            harbor_head,
+            &harbor_module,
+            "Port des brumes",
+            VisualQualityTier::High,
+            80,
+            "harbor",
+        ),
+        (
+            &mountain,
+            mountain_head,
+            &mountain_module,
+            "Sommet rouge",
+            VisualQualityTier::Low,
+            25,
+            "mountain",
+        ),
+    ] {
+        let candidate =
+            build_candidate(&output, &verified, game, head, std::slice::from_ref(module)).unwrap();
+        let application = candidate.directory.join(candidate.application_file);
+        let (descriptor, _) = archive::inspect(&application).unwrap();
+        assert_eq!(descriptor.license_paths, manifest.license_paths);
+        let root = fixture.installation(name);
+        let mut plan = install::prepare(
+            &root,
+            &[
+                application,
+                candidate.directory.join(&candidate.modules[0].file),
+            ],
+        )
+        .unwrap();
+        plan.user_root = fixture.user.to_str().unwrap().into();
+        plan.command_id.clear();
+        plan.command_id = forge_delivery::hash(&forge_delivery::json(&plan).unwrap());
+        let state = install::apply(&plan).unwrap();
+        let admitted = standalone::verify_snapshot(&root, &state.active).unwrap();
+        assert_eq!(admitted.game().game_id(), game.game_id());
+        assert_eq!(admitted.game().configuration().title, title);
+        assert_eq!(admitted.game().configuration().defaults.quality, quality);
+        assert_eq!(
+            admitted.game().configuration().defaults.master_volume,
+            volume
+        );
+        let (_, profile, _) = standalone::game_webview_profile_for(&root, Some(game.game_id()))
+            .unwrap()
+            .unwrap();
+        profiles.push(profile);
+        assert!(
+            standalone::game_view_for(
+                &root,
+                Some(if name == "harbor" {
+                    mountain.game_id()
+                } else {
+                    harbor.game_id()
+                })
+            )
+            .is_err()
+        );
+    }
+    assert_ne!(profiles[0], profiles[1]);
+
+    fs::remove_file(kit_root.join("licenses/third_party/example/LICENSE")).unwrap();
+    assert!(VerifiedGameKit::read(&kit_root, &manifest_bytes).is_err());
+}
+
+#[test]
+fn v2_candidate_requires_both_probe_markers_and_admits_installed_route() {
+    use forge_delivery::installed_modules::{self, AdmittedSoloRoute};
+    let fixture = fixture::Fixture::new();
+    let linked = reciprocal_fixture_with_arrivals(&fixture);
+    let (game, workspace, module) = inputs(&linked);
+    let root = fixture.root().join("v2-kit");
+    let (mut kit, _) = kit(&root);
+    let output = fixture.root().join("v2-candidates");
+    for (binary, pass, contract) in [
+        (
+            kit.launcher.clone(),
+            manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT,
+            manifest::SOLO_ROUNDTRIP_LAUNCHER_CONTRACT,
+        ),
+        (
+            kit.module_runtime.clone(),
+            manifest::SOLO_PASSAGE_RUNTIME_CONTRACT,
+            manifest::SOLO_ROUNDTRIP_RUNTIME_CONTRACT,
+        ),
+    ] {
+        let entry = put(&root, &binary, format!("{pass}\n{contract}").as_bytes());
+        kit.files.retain(|file| file.path != entry.path);
+        kit.files.push(entry);
+    }
+    let build = |kit: &GameKitManifest| {
+        let verified = VerifiedGameKit::read(&root, &serde_json::to_vec(kit).unwrap()).unwrap();
+        build_candidate(
+            &output,
+            &verified,
+            &game,
+            workspace,
+            std::slice::from_ref(&module),
+        )
+    };
+    assert!(matches!(build(&kit), Err(e) if e.contains("aller-retour")));
+    for (binary, pass, probe) in [
+        (
+            kit.launcher.clone(),
+            manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT,
+            manifest::SOLO_ROUNDTRIP_LAUNCHER_PROBE,
+        ),
+        (
+            kit.module_runtime.clone(),
+            manifest::SOLO_PASSAGE_RUNTIME_CONTRACT,
+            manifest::SOLO_ROUNDTRIP_RUNTIME_PROBE,
+        ),
+    ] {
+        let entry = put(&root, &binary, format!("{pass}\n{probe}").as_bytes());
+        kit.files.retain(|file| file.path != entry.path);
+        kit.files.push(entry);
+    }
+    let candidate = build(&kit).unwrap();
+    let receipt = &candidate.modules[0];
+    let installation = fixture.installation("v2-candidate");
+    let mut plan = install::prepare(
+        &installation,
+        &[
+            candidate.directory.join(candidate.application_file),
+            candidate.directory.join(&receipt.file),
+        ],
+    )
+    .unwrap();
+    plan.user_root = fixture.user.to_str().unwrap().into();
+    plan.command_id.clear();
+    plan.command_id = forge_delivery::hash(&forge_delivery::json(&plan).unwrap());
+    let state = install::apply(&plan).unwrap();
+    let app = standalone::verify_snapshot(&installation, &state.active).unwrap();
+    let package = install::package_root(
+        &installation,
+        &state.active.packs[&linked.module.to_string()],
+    )
+    .unwrap();
+    let loaded = forge_delivery::module_runtime::load(&package, linked.area, None).unwrap();
+    let save = app.save_root(&fixture.user).unwrap();
+    let route = installed_modules::admit_linked_solo_route(
+        &loaded,
+        &save,
+        linked.area,
+        receipt.transport_manifest_sha256,
+    )
+    .unwrap();
+    let AdmittedSoloRoute::RoundTrip(route) = route else {
+        panic!("expected V2")
+    };
+    assert_eq!(route.arrivals[0].unwrap().position_mm, [0, 1000, 0]);
+    assert_eq!(route.arrivals[1].unwrap().position_mm, [1500, 1000, 0]);
+    assert!(
+        installed_modules::admit_linked_solo_start(
+            &loaded,
+            &save,
+            linked.area,
+            receipt.transport_manifest_sha256
+        )
+        .is_err()
+    );
+    let launch = installed_modules::plan(&installation, app.entry()).unwrap();
+    assert!(launch.arguments.windows(2).any(|args| args
+        == [
+            manifest::SOLO_PASSAGE_OPTION,
+            manifest::SOLO_ROUNDTRIP_RUNTIME_CONTRACT
+        ]));
+}
+
+fn reciprocal_fixture_with_arrivals(fixture: &fixture::Fixture) -> fixture::Game {
+    use forge_project::module_package::{
+        MODULE_PASSAGE_ARRIVAL_API_VERSION, ModulePackageManifest, PassageArrival,
+    };
+    let mut game = fixture.with_legacy_coop_passages(&fixture.first);
+    let source = fixture
+        .root()
+        .join(fixture.first.archive.file_stem().unwrap());
+    let manifest_path = source.join("module.json");
+    let mut module = ModulePackageManifest::from_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
+    module.compatibility.module_api_version = MODULE_PASSAGE_ARRIVAL_API_VERSION;
+    module.passages[0].arrival = Some(PassageArrival {
+        version: 1,
+        position_mm: [0, 1000, 0],
+        facing_millidegrees: 90_000,
+    });
+    module.passages[1].arrival = Some(PassageArrival {
+        version: 1,
+        position_mm: [1500, 1000, 0],
+        facing_millidegrees: 0,
+    });
+    fs::write(manifest_path, module.to_bytes().unwrap()).unwrap();
+    let (descriptor, _) = archive::inspect(&game.archive).unwrap();
+    let archive_path = fixture.root().join("v2-explicit-arrivals.orpmod");
+    let (_, revision) =
+        forge_delivery::orpmod::pack(&source, descriptor, &archive_path, false).unwrap();
+    game.archive = archive_path;
+    game.revision = revision;
+    game.cooperative = false;
+    game
 }

@@ -265,9 +265,18 @@ pub(super) fn LaunchGame(
     let launching = RwSignal::new(false);
     let launched = RwSignal::new(false);
     let status = RwSignal::new(String::new());
+    let trigger = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move |previous: Option<bool>| {
+        // Only this button's own launch can request focus on return.
+        let waiting = launching.get() || (launched.get() && paused());
+        if previous == Some(true) && !waiting {
+            super::authoring_controls::restore_button_focus(trigger);
+        }
+        waiting
+    });
     view! {
         <div class="authoring-native-game" role="group" aria-label="Jeu séparé">
-        <button class="authoring-launch-game" title="Jouer à la carte courante dans une fenêtre séparée"
+        <button node_ref=trigger class="authoring-launch-game" title="Jouer à la carte courante dans une fenêtre séparée"
             disabled=move || paused() || busy.get() || launching.get() || preview.get().is_some() || state.with(|s| s.as_ref().is_none_or(|s| s.zone_head.is_none()))
             on:click=move |_| {
                 launched.set(false);

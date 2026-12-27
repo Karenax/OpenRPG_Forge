@@ -42,6 +42,7 @@ fn document() -> GameplayDocument {
         })
         .unwrap()
         .with_cinematic_definition(CinematicDefinition {
+            finish_script: None,
             id: id("presentation/sequence"),
             name: "Arrival".into(),
             cues: vec![CinematicCue {
@@ -317,6 +318,178 @@ fn presentation_skip_and_interrupt_restore_real_camera_and_player_motion() {
                 .horizontal_velocity
                 .length()
                 > 0.0
+        );
+    }
+}
+
+#[test]
+fn presentation_camera_restores_between_cues() {
+    let mut source = document();
+    let sequence = &mut source.cinematics.as_mut().unwrap().sequences[0];
+    sequence.cues[0].duration_ms = 700;
+    sequence.cues.push(CinematicCue {
+        id: id("presentation/no-camera-cue"),
+        duration_ms: 700,
+        speaker: None,
+        text: Some("Continue".into()),
+        camera: None,
+    });
+    let mut live = app(source, ContentHash::from_bytes([0x93; 32]));
+    wait_for_player_saveable(&mut live);
+    let camera = camera(&mut live);
+    let original_fov = fov(&live, camera);
+    queue(
+        &mut live,
+        GameAction::StartCinematic {
+            sequence: id("presentation/sequence"),
+        },
+        "presentation/camera-cue-start",
+    );
+    for _ in 0..2 {
+        live.update();
+    }
+    assert_eq!(
+        live.world().get::<Transform>(camera).unwrap().translation,
+        Vec3::new(0.0, 3.0, 0.0)
+    );
+    assert!((fov(&live, camera) - 45.0_f32.to_radians()).abs() < 1.0e-6);
+    let mut reached_second = false;
+    for _ in 0..100 {
+        live.update();
+        let runtime = live.world().resource::<GameplayRuntime>();
+        let cue = runtime.session().cinematic_presentation().unwrap();
+        if cue.is_some_and(|view| view.cue == id("presentation/no-camera-cue")) {
+            reached_second = true;
+            assert!(runtime.session().cinematic_controls_player());
+            assert!(runtime.error().is_none());
+            break;
+        }
+    }
+    assert!(reached_second, "second cue was not reached");
+    assert!((fov(&live, camera) - original_fov).abs() < 1.0e-6);
+    assert_ne!(
+        live.world().get::<Transform>(camera).unwrap().translation,
+        Vec3::new(0.0, 3.0, 0.0)
+    );
+    for _ in 0..100 {
+        live.update();
+        if !live
+            .world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .cinematic_controls_player()
+        {
+            break;
+        }
+    }
+    let runtime = live.world().resource::<GameplayRuntime>();
+    assert!(runtime.error().is_none());
+    assert!(!runtime.session().cinematic_controls_player());
+    assert!(
+        runtime
+            .session()
+            .cinematic_presentation()
+            .unwrap()
+            .is_none()
+    );
+    assert!((fov(&live, camera) - original_fov).abs() < 1.0e-6);
+}
+
+#[test]
+fn presentation_bound_finale_restores_camera_and_replays_neither_message_nor_flag() {
+    for skip in [true, false] {
+        let source = document();
+        let mut scene = source
+            .cinematic_definition(id("presentation/sequence"))
+            .unwrap()
+            .clone();
+        scene.finish_script = Some(id("presentation/script"));
+        let source = source.with_cinematic_definition(scene).unwrap();
+        let hash = ContentHash::from_bytes([0x96; 32]);
+        let mut live = app(source.clone(), hash);
+        wait_for_player_saveable(&mut live);
+        let camera_entity = camera(&mut live);
+        let original = fov(&live, camera_entity);
+        queue(
+            &mut live,
+            GameAction::StartCinematic {
+                sequence: id("presentation/sequence"),
+            },
+            "presentation/bound-start",
+        );
+        for _ in 0..2 {
+            live.update();
+        }
+        assert!((fov(&live, camera_entity) - 45_f32.to_radians()).abs() < 1.0e-6);
+        let save = live
+            .world()
+            .resource::<GameplayRuntime>()
+            .save_bytes()
+            .unwrap();
+        let mut live = app_with_save(source.clone(), hash, Some(&save));
+        wait_for_player_saveable(&mut live);
+        let camera_entity = camera(&mut live);
+        if skip {
+            queue(
+                &mut live,
+                GameAction::SkipCinematic,
+                "presentation/bound-skip",
+            );
+        } else {
+            for _ in 0..180 {
+                live.update();
+                if !live
+                    .world()
+                    .resource::<GameplayRuntime>()
+                    .session()
+                    .cinematic_controls_player()
+                {
+                    break;
+                }
+            }
+        }
+        let runtime = live.world().resource::<GameplayRuntime>();
+        assert!(runtime.error().is_none(), "{:?}", runtime.error());
+        assert!(!runtime.session().cinematic_controls_player());
+        assert!((fov(&live, camera_entity) - original).abs() < 1.0e-6);
+        assert_eq!(
+            runtime
+                .session()
+                .state()
+                .narrative
+                .as_ref()
+                .unwrap()
+                .variables[&id("presentation/flag")],
+            NarrativeValue::Boolean(true)
+        );
+        assert_eq!(
+            runtime
+                .last_events()
+                .iter()
+                .filter(|e| matches!(e, GameplayEvent::ScriptMessage { .. }))
+                .count(),
+            1
+        );
+        let completed = runtime.save_bytes().unwrap();
+        let mut reopened = app_with_save(source, hash, Some(&completed));
+        wait_for_player_saveable(&mut reopened);
+        let after = reopened.world().resource::<GameplayRuntime>();
+        assert!(!after.session().cinematic_controls_player());
+        assert_eq!(
+            after
+                .session()
+                .state()
+                .receipts
+                .iter()
+                .filter(|r| matches!(r.request.action, GameAction::RunScript { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            !after
+                .last_events()
+                .iter()
+                .any(|e| matches!(e, GameplayEvent::ScriptMessage { .. }))
         );
     }
 }

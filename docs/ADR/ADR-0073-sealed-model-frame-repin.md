@@ -1,0 +1,15 @@
+# ADR-0073 — Révision scellée du repère d’un modèle attesté
+
+**Statut** — adopté par le propriétaire le 16 décembre 2026 pour SM_Mountain_C, Haunted Village HDRP.
+
+Le LOD0 actif a été refusé par Studio car le GLB ne contenait pas le repère objet source. La correction ajoute `extras.source_frame_binding`. Elle change le SHA-256 du GLB et impose donc une nouvelle attestation de textures liée au nouveau hash. La fiche active conserve son identifiant, sa licence et ses références de provenance.
+
+`scripts/assets/publish_assets.py` reconnaît le stage v2 qui porte `merge.frame_repin`. Le stage original autorise aussi `--frame-repin-rollback`. Le pilote utilise `frame_repin_route.py` et l’importeur canonique du skill `openrpg-import-assets`. Le vérificateur scellé exige des octets BIN identiques et préserve le JSON en dehors du repère. Il reconstruit les changements attendus des profils, de la fiche et du catalogue, épingle le rapport Khronos du modèle révisé et conserve les autres lignes de validation. Le domaine de révision séparé permet de placer le sidecar au sein du snapshot actif tout en gardant les deux fichiers canoniques dans `entry.files`.
+
+Le journal `operation: apply` et le registre restent écrits par l’importeur. Le registre bascule après installation et vérification des octets épinglés. Le bail OS, le verrou de stockage et le verrou d’import empêchent des écritures concurrentes. Les événements déterministes permettent la reprise de la publication ou du retour arrière autour de ce basculement. Une reprise exige des preuves cohérentes. Le retour arrière relit également le hash du modèle historique avant de restaurer le pointeur.
+
+Cette route est bornée aux GLB bruts, aux fiches déjà attestées et à un catalogue de conversion mono-modèle. La conservation brute maintient la vérification reproductible et le stage initial doit rester disponible pour le retour arrière. Une publication déclenche la mise à jour de l’index sémantique du catalogue actif entier. La qualification Studio, le LOD secondaire et les collisions gardent leurs propres preuves. Les hashes admis par le vérificateur global et les gardes de changement de pipeline ne sont pas modifiés.
+
+L’essai Studio du LOD0 repéré a révélé un refus de montage faute d’état renderer original requis pour les ombres. Le pilote accepte une seconde transition uniquement pour l’identifiant Haunted Village HDRP exact, de `e0dd987ca0e32330a1652a9efb873696463c57ea08b1a5c67f2f3d784c9053a4` à `36535837b3131941d31b973d8f229f9750f606da7d56a3b3c45940c68dcb075d`. Cette paire fixe la projection du nœud racine et du renderer LOD0 d’origine attesté dans Unity. Le contrat exige le reçu Unity épinglé, le repère inchangé, le BIN identique, la préservation des lignes Khronos secondaires et la même révision scellée des liens. Les autres assets suivent la validation générique du repin. La publication ne déclare pas de groupe LOD ni de collision pour ce porteur.
+
+[Reçu des preuves préparatoires](../../Preuves-et-analyses/rapports/outputs/lot100-mountain-c-pilote-isole-et-index-20261216.v1.md)

@@ -31,6 +31,7 @@ pub(super) fn QuestDefinitionControls(
         })
     };
     let notice = super::draft::bind(
+        "editor.quest_definition_controls.1",
         move || {
             (
                 selected.get(),

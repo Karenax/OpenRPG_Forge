@@ -24,6 +24,15 @@ pub use source_imported_texture::{
     SourceGraphImportedMip, SourceGraphImportedTexture, SourceGraphImportedTextureFormat,
     SourceGraphImportedTextureMetadata, prepare_source_graph_imported_texture,
 };
+#[path = "source_graph_derived_texture.rs"]
+mod source_derived_texture;
+pub use source_derived_texture::{
+    SourceGraphDerivedMip, SourceGraphDerivedRecordAnchor, SourceGraphDerivedTexture,
+    SourceGraphDerivedTextureFormat, SourceGraphDerivedTextureMetadata,
+    SourceGraphSchema8SlotImage, SourceGraphSchema8SlotOrigin,
+    prepare_source_graph_derived_mask_texture, prepare_source_graph_derived_normal_pair_texture,
+    prepare_source_graph_derived_texture, prepare_source_graph_schema8_slot_images,
+};
 #[path = "source_graph_shadow_raster.rs"]
 mod source_shadow_raster;
 pub use source_shadow_raster::SourceGraphShadowRasterState;

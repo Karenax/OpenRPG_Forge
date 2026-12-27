@@ -1,6 +1,8 @@
 //! Structured authoring through the zone's existing preview/apply/history boundary.
 use std::collections::BTreeSet;
 
+use super::navigation::{GameplayNavigation, gameplay_source};
+use crate::authoring_documents::{DocumentKind, DocumentNavigation};
 use forge_core::{CommandId, EntityId, Vec3};
 use forge_gameplay::{
     ActorDefinition, ActorRole, Condition, DialogueChoice, DialogueDefinition, DialogueEffect,
@@ -12,6 +14,7 @@ use leptos::prelude::*;
 
 type Edit = Result<AuthoringRequest, String>;
 
+mod audio_controls;
 mod blueprint_controls;
 mod cinematic_controls;
 mod container_controls;
@@ -26,6 +29,7 @@ mod script_controls;
 mod temporal_controls;
 mod variable_controls;
 mod variable_value_field;
+mod village_controls;
 
 struct PhysicsFields {
     mass: String,
@@ -77,6 +81,42 @@ impl PhysicsFields {
 }
 
 #[component]
+pub(crate) fn GameplayDocumentLinks(state: RwSignal<Option<AuthoringState>>) -> impl IntoView {
+    let navigation = GameplayNavigation::context();
+    let documents = use_context::<DocumentNavigation>();
+    let document_kind =
+        move || documents.map_or(DocumentKind::Gameplay, |navigation| navigation.active.get());
+    let selected_actor = move || id(&navigation.selected.get()).ok();
+    view! {
+        <nav class="gameplay-document-links" aria-label="Retour au contexte">
+            <Show when=move || {
+                document_kind() != DocumentKind::Gameplay
+                    && selected_actor().is_some_and(|actor| state.with(|current| {
+                        gameplay_source(current.as_ref())
+                            .is_some_and(|document| document.actor(actor).is_some())
+                    }))
+            }>
+                <button type="button" on:click=move |_| {
+                    if let Ok(actor) = id(&navigation.selected.get_untracked()) {
+                        state.with_untracked(|current| {
+                            if let Some(source) = gameplay_source(current.as_ref()) {
+                                navigation.open_actor(source, actor);
+                            }
+                        });
+                    }
+                }>"Revenir au personnage"</button>
+            </Show>
+            <Show when=move || document_kind() == DocumentKind::Quest && navigation.can_return_reply()>
+                <button type="button" on:click=move |_| navigation.back_reply(state)>"Revenir à la réplique"</button>
+            </Show>
+            <Show when=move || document_kind() == DocumentKind::Gameplay && navigation.can_return_door_reply()>
+                <button type="button" on:click=move |_| navigation.back_reply(state)>"Revenir à la réplique"</button>
+            </Show>
+        </nav>
+    }
+}
+
+#[component]
 #[allow(
     clippy::too_many_lines,
     reason = "Structured fields share one preview callback and selection owner"
@@ -86,10 +126,26 @@ pub(crate) fn GameplayEditor(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
+    let navigation = GameplayNavigation::context();
+    provide_context(navigation);
+    let documents = use_context::<DocumentNavigation>();
+    let document_kind =
+        move || documents.map_or(DocumentKind::Gameplay, |navigation| navigation.active.get());
     provide_context(Signal::derive(move || {
         state
             .get()
             .and_then(|state| state.document.map(|document| document.area_id))
+    }));
+    provide_context(Signal::derive(move || {
+        state.with(|state| {
+            let state = state.as_ref()?;
+            let document = state.document.as_ref()?;
+            let base = match &state.zone_head {
+                Some(head) => head.content_hash().ok()?,
+                None => document.content_hash().ok()?,
+            };
+            Some((document.project_id, document.area_id, base, state.dirty))
+        })
     }));
     let field_error = RwSignal::new(String::new());
     let send = Callback::new(move |result: Edit| {
@@ -126,7 +182,15 @@ pub(crate) fn GameplayEditor(
     let x = RwSignal::new("0".to_owned());
     let z = RwSignal::new("0".to_owned());
     let y = RwSignal::new(String::new());
-    let selected = RwSignal::new(String::new());
+    let selected = navigation.selected;
+    let quest_door_target = RwSignal::new(String::new());
+    Effect::new(move |previous: Option<String>| {
+        let current = selected.get();
+        if previous.as_ref() != Some(&current) {
+            quest_door_target.set(String::new());
+        }
+        current
+    });
     let reply = RwSignal::new("Bonjour. Que puis-je faire pour vous ?".to_owned());
     let mass = RwSignal::new("10".to_owned());
     let width = RwSignal::new("1".to_owned());
@@ -165,12 +229,7 @@ pub(crate) fn GameplayEditor(
                 .get()
                 .is_none_or(|s| s.zone_head.is_none() || s.playtest_hash.is_some())
     };
-    let document = move || {
-        state
-            .get()
-            .and_then(|s| s.zone_head)
-            .and_then(|h| h.corrections.gameplay.map(|d| *d))
-    };
+    let document = move || state.with(|current| gameplay_source(current.as_ref()).cloned());
     let surface_visible = move |surface| document().is_some_and(|d| d.surface_visible(surface));
     Effect::new(move |_| {
         if let Some(document) = document()
@@ -182,7 +241,7 @@ pub(crate) fn GameplayEditor(
     Effect::new(move |previous: Option<Option<forge_core::AreaId>>| {
         let area = state.get().and_then(|s| s.document.map(|d| d.area_id));
         if previous != Some(area) {
-            selected.set(String::new());
+            navigation.reset();
             giver.set(String::new());
             required_item.set(String::new());
             child.set(String::new());
@@ -191,6 +250,7 @@ pub(crate) fn GameplayEditor(
         area
     });
     let draft_notice = draft::bind(
+        "editor.1",
         move || {
             let selection = selected.get();
             let source = draft::records(state, &selection);
@@ -303,7 +363,8 @@ pub(crate) fn GameplayEditor(
     let link_send = draft_notice.submitter_for(send, &[23]);
 
     view! {
-        <details class="authoring-gameplay-editor"><summary>"Personnages, objets et objectifs"</summary>
+        <section class="gameplay-document-content" data-gameplay-view=move ||document_kind().key()>
+        <section class="authoring-gameplay-editor"><h2 class="gameplay-instance-controls">"Personnages, objets et objectifs"</h2>
         <fieldset disabled=disabled on:input=move |event| {
             use wasm_bindgen::JsCast;
             if event.target().and_then(|target|target.dyn_into::<web_sys::Element>().ok())
@@ -316,20 +377,23 @@ pub(crate) fn GameplayEditor(
             <button on:click=move |_|send.run(initialize(state.get_untracked()))>"Activer les règles de jeu dans cette carte"</button>
         </Show>
         <Show when=move ||document().is_some()>
-            <creator_controls::CreatorControls state=state busy=busy send=send/>
+            <div class="gameplay-extra-controls"><creator_controls::CreatorControls state=state busy=busy send=send/></div>
             <For each=move ||state.get().and_then(|state|state.document.map(|document|document.area_id))
                 key=|area|*area children=move |_|view! {
-                    <item_controls::ItemControls state=state busy=busy send=send/>
+                    <div class="gameplay-extra-controls"><item_controls::ItemControls state=state busy=busy send=send/>
                     <blueprint_controls::BlueprintControls state=state busy=busy send=send selected=selected/>
                     <container_controls::ContainerControls state=state busy=busy send=send selected=selected/>
-                    <variable_controls::VariableControls state=state busy=busy send=send/>
+                    <variable_controls::VariableControls state=state busy=busy send=send/></div>
                     <dialogue_controls::DialogueControls state=state busy=busy send=send/>
                     <quest_flow_controls::QuestFlowControls state=state busy=busy send=send/>
-                    <faction_controls::FactionControls state=state busy=busy send=send/>
-                    <temporal_controls::TemporalControls state=state busy=busy send=send/>
+                    <div class="gameplay-extra-controls"><faction_controls::FactionControls state=state busy=busy send=send/>
+                    <village_controls::VillageControls state=state send=send/>
+                    <temporal_controls::TemporalControls state=state busy=busy send=send/></div>
                     <script_controls::ScriptControls state=state busy=busy send=send/>
-                    <cinematic_controls::CinematicControls state=state busy=busy send=send/>
+                    <div class="gameplay-extra-controls"><cinematic_controls::CinematicControls state=state busy=busy send=send/>
+                    <audio_controls::AudioControls state=state busy=busy send=send/></div>
                 }/>
+            <div class="gameplay-instance-controls">
             <label>"Type"<select prop:value=move ||kind.get() on:change=move |e|{
                 let value=event_target_value(&e);
                 if value=="door" {width.set("1.2".into());height.set("2".into());depth.set("0.2".into());mass.set("0".into());push.set(false);throwing.set(false);}
@@ -356,17 +420,94 @@ pub(crate) fn GameplayEditor(
                 <label>"Énergie de rupture (J, vide = solide)"<input type="number" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Énergie de rupture (J)").to_string() prop:value=move ||break_energy.get() on:input=move |e|break_energy.set(event_target_value(&e))/></label>
             </details></Show>
             <button on:click=move |_|add_send.run(add(state.get_untracked(),&kind.get_untracked(),&name.get_untracked(),(&x.get_untracked(),&y.get_untracked(),&z.get_untracked()),&reply.get_untracked(),&physics_fields()))>"Examiner l’ajout"</button>
-            <label>"Élément à retoucher"<select prop:value=move ||selected.get() on:change=move |e|selected.set(event_target_value(&e))>
+            <label>"Élément à retoucher"<select id="gameplay-instance-selection" prop:value=move ||selected.get() on:change=move |e| {
+                let value=event_target_value(&e);
+                if value.is_empty() {navigation.clear_instance();}
+                else if let (Ok(id),Some(source))=(id(&value),document()) {navigation.select_instance(&source,id);}
+            }>
                 <option value="">"Choisir"</option>
-                {move ||document().map(|d| {
-                    let actors=d.surface_visible(forge_gameplay::CreatorSurface::Actors);
-                    let objects=d.surface_visible(forge_gameplay::CreatorSurface::Objects);
-                    let places=d.surface_visible(forge_gameplay::CreatorSurface::Places);
-                    d.actors.into_iter().filter(move |_|actors).map(|a|(a.id,a.name)).chain(d.objects.into_iter().filter(move |_|objects).map(|o|(o.id,o.name))).chain(d.places.into_iter().filter(move |_|places).map(|p|(p.id,p.name))).map(|(id,label)|view!{<option value=id.to_string()>{label}</option>}).collect_view()
-                })}
+                {move ||document().map(|d| super::navigation::instance_options(&d).into_iter()
+                    .map(|(id,label)|view!{<option value=id.to_string()>{label}</option>}).collect_view())}
             </select></label>
+            {move ||document().and_then(|document| id(&selected.get()).ok().and_then(|id|document.actor(id).cloned()).map(|actor|(document,actor))).map(|(source,actor)| {
+                let id=actor.id;
+                let reason=match actor.dialogue {
+                    None=>Some("Ce personnage n’a pas de conversation liée."),
+                    Some(dialogue) if source.dialogue(dialogue).is_none()=>Some("La conversation liée est absente."),
+                    Some(_) if !source.surface_visible(forge_gameplay::CreatorSurface::Dialogues)=>Some("Les dialogues sont masqués par le profil du module."),
+                    Some(_)=>None,
+                };
+                view! {<div class="gameplay-instance-conversation"><p>{format!("{} · Cette instance",actor.name)}</p><button id="gameplay-open-conversation" type="button" disabled=reason.is_some() aria-describedby="gameplay-conversation-reason" on:click=move |_| {if let Some(document)=document(){navigation.open_actor_dialogue(&document,id);}}>"Ouvrir sa conversation"</button><p id="gameplay-conversation-reason" hidden=reason.is_none()>{reason.unwrap_or_default()}</p><blueprint_controls::OpenActorModel state=state actor=id/></div>}
+            })}
+            {move ||document().and_then(|source| {
+                let door=id(&selected.get()).ok()?;
+                matches!(source.object(door)?.kind, ObjectKind::Door { .. }).then_some((source,door))
+            }).map(|(source,door)| {
+                let replies=crate::authoring_gameplay_links::door_replies(&source,door);
+                let visible=source.surface_visible(forge_gameplay::CreatorSurface::Dialogues);
+                let uses=crate::authoring_gameplay_links::door_document_uses(&source,door);
+                view! {<section aria-label="Répliques liées à cette porte">
+                    <h3>"Répliques liées à cette porte"</h3>
+                    {if replies.is_empty() {Some(view!{<p>"Aucune réplique ne référence cette porte."</p>})} else {None}}
+                    {replies.into_iter().map(|(target,node,choice)| {
+                        let label=format!("{} · {node} · {choice}",super::navigation::dialogue_name(&source,target.dialogue));
+                        view!{<button type="button" disabled=!visible on:click=move |_|navigation.open_linked_reply(target,state)>{label}</button>}
+                    }).collect_view()}
+                    {(!visible).then_some(view!{<p>"Les dialogues sont masqués par le profil du module."</p>})}
+                    <h3>"Quêtes et scripts liés"</h3>
+                    {uses.is_empty().then_some(view!{<p>"Aucune quête ni aucun script ne référence cette porte."</p>})}
+                    <div>{uses.into_iter().map(|(target,context)| {
+                            use crate::authoring_gameplay_links::DoorUseTarget;
+                            let (name,visible)=match target {
+                                DoorUseTarget::Quest(id)=>(source.quest(id).map(|q|q.name.clone()),source.surface_visible(forge_gameplay::CreatorSurface::Quests)),
+                                DoorUseTarget::Script(id)=>(source.script_definition(id).map(|s|s.name.clone()),source.surface_visible(forge_gameplay::CreatorSurface::SandboxedScripts)),
+                            };
+                            let available=visible && name.is_some();
+                            let label=format!("{} · {context}",name.unwrap_or_else(||"Référence absente".into()));
+                            view!{<button type="button" disabled=!available on:click=move |_|state.with_untracked(|current| {
+                                if let Some(source)=gameplay_source(current.as_ref()) {
+                                    match target {
+                                        DoorUseTarget::Quest(id)=>navigation.open_quest(source,id,false),
+                                        DoorUseTarget::Script(id)=>navigation.open_script(source,id),
+                                    }
+                                }
+                            })>{label}</button>}
+                        }).collect_view()}</div>
+                </section>}
+            })}
             <button on:click=move |_|retouch_send.run(retouch(state.get_untracked(),&selected.get_untracked(),&name.get_untracked(),(&x.get_untracked(),&y.get_untracked(),&z.get_untracked()),&reply.get_untracked()))>"Examiner le nom, la position et la réplique"</button>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Objects)><button on:click=move |_|physics_send.run(retouch_physics(state.get_untracked(),&selected.get_untracked(),&physics_fields()))>"Examiner les propriétés physiques"</button></Show>
+            <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Quests)
+                && document().is_some_and(|d| id(&selected.get()).ok().is_some_and(|id| d.objects.iter().any(|o| o.id == id && matches!(o.kind, forge_gameplay::ObjectKind::Door { .. }))))>
+                <details><summary>"Remplacer la porte dans les conditions de quêtes"</summary>
+                    <p>"Seules les conditions des quêtes de cette carte seront mises à jour. La porte d’origine, les dialogues et les scripts restent inchangés."</p>
+                    <label>"Porte de destination"<select prop:value=move ||quest_door_target.get() on:change=move |e|quest_door_target.set(event_target_value(&e))>
+                        <option value="">"Choisir une porte destructible"</option>
+                        {move ||document().map(|d| d.objects.iter().filter(|o| o.id.to_string() != selected.get()
+                            && matches!(o.kind, forge_gameplay::ObjectKind::Door { .. }) && o.physics.break_energy_j.is_some())
+                            .filter_map(|o| crate::authoring_gameplay_links::door_label(&d,o.id).map(|label|view!{<option value=o.id.to_string()>{label}</option>})).collect_view())}
+                    </select></label>
+                    <button disabled=move ||quest_door_target.get().is_empty() on:click=move |_| {
+                        let from = id(&selected.get_untracked());
+                        let to = id(&quest_door_target.get_untracked());
+                        send.run(edit(state.get_untracked(), move |_, document| {
+                            let from = from?;
+                            let to = to?;
+                            *document = document.with_quest_door_retargeted(from, to).map_err(|error| {
+                                use forge_gameplay::GameplayError;
+                                match &error {
+                                    GameplayError::InvalidDocument(message) if message == "Choose a different door" => "Choisissez une autre porte de destination.".into(),
+                                    GameplayError::MissingReference(message) if message == "Both objects must be doors" => "La porte source ou la destination est introuvable. Sélectionnez deux portes.".into(),
+                                    GameplayError::InvalidDocument(message) if message == "The destination door must be destructible" => "Choisissez une porte de destination destructible.".into(),
+                                    GameplayError::MissingReference(message) if message == "No quest condition refers to this door" => "Aucune condition de quête ne référence cette porte.".into(),
+                                    _ => error.to_string(),
+                                }
+                            })?;
+                            Ok(())
+                        }));
+                    }>"Examiner le remplacement dans les quêtes"</button>
+                </details>
+            </Show>
             <button on:click=move |_|send.run(remove(state.get_untracked(),&selected.get_untracked()))>"Examiner la suppression de cet élément"</button>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Actors)><details><summary>"Statistiques du personnage sélectionné"</summary>
                 <label>"Vitalité maximale"<input type="number" min="1" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Vitalité").to_string() prop:value=move ||vitality.get() on:input=move |e|vitality.set(event_target_value(&e))/></label>
@@ -395,9 +536,11 @@ pub(crate) fn GameplayEditor(
                 <button on:click=move |_|link_send.run(link(state.get_untracked(),&selected.get_untracked(),&destination.get_untracked()))>"Examiner la liaison entre les lieux"</button>
                 <button on:click=move |_|link_send.run(remove_link(state.get_untracked(),&selected.get_untracked(),&destination.get_untracked()))>"Examiner le retrait de cette liaison"</button>
             </details></Show>
+            </div>
         </Show>
-        </fieldset></details>
-        <crate::authoring_gameplay_visuals::GameplayVisualControls state=state busy=busy send=send/>
+        </fieldset></section>
+        <div class="gameplay-extra-controls"><crate::authoring_gameplay_visuals::GameplayVisualControls state=state busy=busy send=send/></div>
+        </section>
     }
 }
 
@@ -424,6 +567,7 @@ fn initialize(state: Option<AuthoringState>) -> Edit {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: forge_gameplay::GAMEPLAY_SCHEMA.into(),
         version: forge_gameplay::GAMEPLAY_VERSION,
@@ -439,6 +583,7 @@ fn initialize(state: Option<AuthoringState>) -> Edit {
             max_stamina: 100,
             max_action_receipts: 4096,
             max_events_per_tick: 128,
+            environment: None,
         },
         player,
         actors: vec![ActorDefinition {
@@ -492,8 +637,11 @@ fn edit(
             .as_mut()
             .ok_or("Configuration Creator absente")?;
         let mut required: BTreeSet<_> = config.required_capabilities.iter().copied().collect();
+        let initial_count = required.len();
         required.extend(used);
-        config.required_capabilities = required.into_iter().collect();
+        if required.len() > initial_count {
+            config.required_capabilities = required.into_iter().collect();
+        }
     }
     preview(state, document)
 }
@@ -642,6 +790,7 @@ fn add(
                     "pickup" => {
                         let item = EntityId::deterministic(format!("{key}/item"));
                         document.items.push(ItemDefinition {
+                            rules: None,
                             id: item,
                             name: name.into(),
                             max_stack: 24,
@@ -853,7 +1002,7 @@ fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
             .any(|binding| binding.actor == target)
     }) {
         references
-            .push("un blueprint de personnage (détacher le personnage avant suppression)".into());
+            .push("un modèle de personnage (détacher le personnage avant suppression)".into());
     }
     for quest in &document.quests {
         if quest.giver == target {
@@ -866,6 +1015,41 @@ fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
         }
     }
     references.extend(required_item_references(document, target));
+    use crate::authoring_gameplay_links::entity_condition_uses;
+    if let Some(narrative) = &document.narrative {
+        for flow in &narrative.quests {
+            let name = document
+                .quest(flow.quest)
+                .map_or_else(|| flow.quest.to_string(), |quest| quest.name.clone());
+            for solution in &flow.solutions {
+                if entity_condition_uses(&solution.condition, target) {
+                    references.push(format!("Quête « {name} » · Solution · {}", solution.name));
+                }
+            }
+            if flow
+                .failure_condition
+                .as_ref()
+                .is_some_and(|condition| entity_condition_uses(condition, target))
+            {
+                references.push(format!("Quête « {name} » · Condition d’échec"));
+            }
+        }
+    }
+    if document
+        .object(target)
+        .is_some_and(|object| matches!(object.kind, ObjectKind::Door { .. }))
+    {
+        for (usage_target, usage) in
+            crate::authoring_gameplay_links::door_document_uses(document, target)
+        {
+            if let crate::authoring_gameplay_links::DoorUseTarget::Script(id) = usage_target {
+                let name = document
+                    .script_definition(id)
+                    .map_or_else(|| id.to_string(), |script| script.name.clone());
+                references.push(format!("Script « {name} » · {usage}"));
+            }
+        }
+    }
     for place in &document.places {
         if place.links.contains(&target) {
             references.push(format!("la liaison du lieu « {} »", place.name));
@@ -874,8 +1058,7 @@ fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
     for dialogue in &document.dialogues {
         for node in &dialogue.nodes {
             for choice in &node.choices {
-                let condition = matches!(choice.condition, Condition::ActorDefeated { actor } if actor == target)
-                    || matches!(choice.condition, Condition::ObjectDestroyed { object } if object == target);
+                let condition = entity_condition_uses(&choice.condition, target);
                 let effect = choice.effects.iter().any(|effect| matches!(effect, DialogueEffect::SetDoor { object, .. } if *object == target));
                 if condition || effect {
                     references.push(format!(
@@ -886,6 +1069,8 @@ fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
             }
         }
     }
+    let mut seen = BTreeSet::new();
+    references.retain(|reference| seen.insert(reference.clone()));
     references
 }
 

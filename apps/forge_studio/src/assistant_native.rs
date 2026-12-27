@@ -55,6 +55,11 @@ pub struct AssistantCoordinator {
 }
 
 impl AssistantCoordinator {
+    #[must_use]
+    pub fn connection_provider(&self) -> NativeProvider {
+        self.provider.clone()
+    }
+
     pub fn new(root: &Path, configuration: AssistantConfiguration) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let key = configuration
@@ -95,6 +100,7 @@ impl AssistantCoordinator {
         AssistantView {
             provider: ProviderDisclosure {
                 destination: self.provider.destination().into(),
+                models_destination: self.provider.models_destination().into(),
                 model: self.configuration.model.clone(),
                 reasoning: self.configuration.enable_reasoning,
                 maximum_request_seconds: NativeProvider::request_timeout_seconds(

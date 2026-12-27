@@ -1,4 +1,6 @@
 //! Generic installed-module entry point shared by every admitted adventure.
+mod audio;
+mod camera_diagnostic;
 mod companions;
 mod cooperative;
 mod environment;
@@ -10,13 +12,16 @@ pub mod input;
 mod lights;
 mod manual;
 mod output;
+mod player_preferences;
 #[cfg(feature = "qualification")]
 mod player_support_oracle;
 #[cfg(feature = "qualification")]
 mod player_support_walk;
 #[cfg(feature = "qualification")]
 mod player_walk;
+mod rivers;
 mod scene;
+mod solo;
 mod source_terrain;
 mod species;
 mod streamed;
@@ -25,6 +30,29 @@ mod water;
 
 use forge_project::workspace::launcher::PlayerMovement;
 use std::{error::Error, ffi::OsString};
+
+fn initial_player_preferences() -> Result<forge_core::player_preferences::PlayerPreferences, String>
+{
+    let mut initial = forge_core::player_preferences::PlayerPreferences::default();
+    let Some(value) = std::env::var_os(forge_delivery::installed_modules::GAME_PLAYER_DEFAULTS_ENV)
+    else {
+        return Ok(initial);
+    };
+    let value = value
+        .to_str()
+        .ok_or("Réglages initiaux du joueur illisibles.")?;
+    if value.len() > 4096 {
+        return Err("Réglages initiaux du joueur trop volumineux.".into());
+    }
+    let authored: forge_project::workspace::launcher::PlayerDefaults =
+        serde_json::from_str(value).map_err(|_| "Réglages initiaux du joueur invalides.")?;
+    initial.audio.master = authored.master_volume;
+    initial.audio.music = authored.music_volume;
+    initial.subtitles = authored.subtitles;
+    initial.reduce_motion = authored.reduce_motion;
+    initial.validate()?;
+    Ok(initial)
+}
 
 fn configured_movement() -> Result<PlayerMovement, String> {
     static MOVEMENT: std::sync::OnceLock<Result<PlayerMovement, String>> =
@@ -72,6 +100,30 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn 
     run_inner(arguments, false, false)
 }
 
+/// One fresh renderer for the already committed destination. No invitation,
+/// network role or transition command is accepted by this entry point.
+pub fn run_solo_zone_worker(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let revision = solo::worker::receive()?;
+    let mut admitted = preflight(arguments, false, false)?;
+    if admitted.options.solo_roundtrip {
+        let rules =
+            solo::rules_v2(&admitted)?.ok_or("Passage solo non disponible dans ce module.")?;
+        let launch = solo::prepare_v2(&mut admitted, rules, Some(revision))?;
+        let destination = launch.destination();
+        launch.render(admitted)?;
+        if let Some(next) = destination.get() {
+            println!("{}{}", solo::worker::NEXT_MARKER, next);
+        }
+        return Ok(());
+    }
+    let rules = solo::rules(&admitted)?.ok_or("Passage solo non disponible dans ce module.")?;
+    let launch = solo::prepare(&mut admitted, rules, Some(revision))?;
+    launch.render(admitted)?;
+    Ok(())
+}
+
 pub fn run_cooperative(
     server: bool,
     config: OsString,
@@ -109,6 +161,9 @@ fn cooperative_preflight(
 ) -> Result<PreparedModuleStart, Box<dyn Error>> {
     configured_movement()?;
     let admitted = preflight(arguments, false, false)?;
+    if admitted.options.solo_passage {
+        return Err("Un passage solo ne peut pas lancer une partie coopérative.".into());
+    }
     if admitted.options.expected_zone.is_none()
         || admitted.options.expected_package_manifest.is_none()
     {
@@ -130,6 +185,7 @@ fn run_cooperative_scene(
         false,
         admitted.default_display_mode,
         Some(client),
+        None,
     )?;
     Ok(())
 }
@@ -193,13 +249,42 @@ fn run_inner(
     water_qualification: bool,
     source_graph_qualification: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let admitted = preflight(arguments, water_qualification, source_graph_qualification)?;
+    let arguments: Vec<_> = arguments.into_iter().collect();
+    let mut admitted = preflight(
+        arguments.iter().cloned(),
+        water_qualification,
+        source_graph_qualification,
+    )?;
+    if !water_qualification && !source_graph_qualification && admitted.options.solo_roundtrip {
+        let rules =
+            solo::rules_v2(&admitted)?.ok_or("Passage solo non disponible dans ce module.")?;
+        let launch = solo::prepare_v2(&mut admitted, rules, None)?;
+        let destination = launch.destination();
+        launch.render(admitted)?;
+        if let Some(revision) = destination.get() {
+            solo::worker::run_roundtrip(&arguments, *revision)?;
+        }
+        return Ok(());
+    }
+    if !water_qualification
+        && !source_graph_qualification
+        && let Some(rules) = solo::rules(&admitted)?
+    {
+        let launch = solo::prepare(&mut admitted, rules, None)?;
+        let destination = launch.destination();
+        launch.render(admitted)?;
+        if let Some(revision) = destination.get() {
+            solo::worker::run(&arguments, *revision)?;
+        }
+        return Ok(());
+    }
     scene::run(
         admitted.options,
         admitted.loaded,
         water_qualification,
         source_graph_qualification,
         admitted.default_display_mode,
+        None,
         None,
     )
     .map_err(Into::into)

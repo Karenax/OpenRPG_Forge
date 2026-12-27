@@ -1,6 +1,9 @@
 //! Reuse zone commands and codecs; only archive references are workspace edits.
 use super::FileWorkspaceSession;
 use crate::audit::AuditStamp;
+use crate::authoring::workspace::{
+    WorkspaceDoorSummary, WorkspaceMapSummary, WorkspaceQuestSummary,
+};
 use crate::{
     workspace::{
         ZoneReference,
@@ -39,6 +42,21 @@ impl FileWorkspaceSession {
     /// A changed reference invalidates its label; retained memory is bounded by
     /// the current head, independently of historical archives and managed tabs.
     pub fn zone_names(&mut self) -> Result<std::collections::BTreeMap<AreaId, String>, String> {
+        self.refresh_zone_labels()?;
+        Ok(self
+            .zone_label_cache
+            .values()
+            .map(|map| (map.area_id, map.name.clone()))
+            .collect())
+    }
+
+    pub(crate) fn zone_label(&self, reference: &ZoneReference) -> Option<WorkspaceMapSummary> {
+        let mut label = self.zone_label_cache.get(&reference.archive_hash)?.clone();
+        label.dirty = self.zone_is_dirty(reference.area_id);
+        Some(label)
+    }
+
+    pub(crate) fn refresh_zone_labels(&mut self) -> Result<(), String> {
         let references: Vec<_> = self
             .session
             .head()
@@ -56,30 +74,50 @@ impl FileWorkspaceSession {
             .iter()
             .map(|(_, reference)| reference.archive_hash)
             .collect();
-        self.zone_name_cache
+        self.zone_label_cache
             .retain(|hash, _| current.contains(hash));
-        let mut names = std::collections::BTreeMap::new();
         let mut remaining = 256 * 1024 * 1024;
         for (project, reference) in references {
-            let name = if let Some(name) = self.zone_name_cache.get(&reference.archive_hash) {
-                name.clone()
-            } else {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                self.zone_label_cache.entry(reference.archive_hash)
+            {
                 let bytes = self
                     .objects
                     .read_with_budget(project, &reference, remaining)?;
                 remaining -= bytes.len();
-                let name = ZoneEditSession::from_archive_bytes(&bytes)?
-                    .head()
-                    .effective()?
-                    .0
-                    .name;
-                self.zone_name_cache
-                    .insert(reference.archive_hash, name.clone());
-                name
-            };
-            names.insert(reference.area_id, name);
+                let zone = ZoneEditSession::from_archive_bytes(&bytes)?;
+                let gameplay = zone.head().corrections.gameplay.as_deref();
+                let player_start = gameplay
+                    .and_then(|document| document.actor(document.player))
+                    .map(|actor| actor.position);
+                let doors = gameplay
+                    .into_iter()
+                    .flat_map(|document| &document.objects)
+                    .filter(|object| matches!(object.kind, forge_gameplay::ObjectKind::Door { .. }))
+                    .map(|door| WorkspaceDoorSummary {
+                        id: door.id,
+                        name: door.name.clone(),
+                        position: door.position,
+                    })
+                    .collect();
+                slot.insert(WorkspaceMapSummary {
+                    area_id: reference.area_id,
+                    name: zone.head().effective()?.0.name,
+                    dirty: false,
+                    player_start,
+                    doors,
+                    quests: gameplay
+                        .into_iter()
+                        .flat_map(|document| &document.quests)
+                        .map(|quest| WorkspaceQuestSummary {
+                            id: quest.id,
+                            name: quest.name.clone(),
+                        })
+                        .collect(),
+                });
+            }
         }
-        Ok(names)
+        Ok(())
     }
 
     /// Produces both diffs without writing objects or changing either authority.
@@ -187,6 +225,20 @@ impl FileWorkspaceSession {
         let receipt = session.execute_with_audit(request, audit)?;
         let (_, module, _) = self.zone_reference(reference.area_id)?;
         self.validate_zone_creator(module, &session)?;
+        let passages = &self
+            .session
+            .head()
+            .projects
+            .iter()
+            .flat_map(|project| &project.modules)
+            .find(|entry| entry.id == module)
+            .ok_or("Managed module is absent")?
+            .passages;
+        crate::module_package::passages::validate_area(
+            passages,
+            reference.area_id,
+            session.head().corrections.gameplay.as_deref(),
+        )?;
         let bytes = session.archive_bytes()?;
         let object = ReviewedZone::from_bytes(&bytes, bytes_sha256(&bytes))?;
         Ok((object, receipt))

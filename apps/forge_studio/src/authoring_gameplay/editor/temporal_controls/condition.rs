@@ -16,6 +16,16 @@ pub(super) struct ConditionFields {
 }
 
 impl ConditionFields {
+    pub(super) fn track_trial_inputs(self) {
+        let _ = (
+            self.mode.get(),
+            self.variable.get(),
+            self.comparison.get(),
+            self.value.get(),
+            self.original.get(),
+        );
+    }
+
     pub(super) fn draft_fields(self) -> Vec<super::super::draft::Field> {
         vec![
             super::super::draft::Field::new(self.mode),

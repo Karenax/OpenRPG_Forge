@@ -115,6 +115,15 @@ impl AuthoringWaterState {
     }
 }
 
+/// CPU barrier for the exact full terrain or its synchronized streamed cells.
+#[must_use]
+pub fn terrain_accepted(world: &World, terrain_hash: ContentHash) -> bool {
+    world
+        .get_resource::<crate::TerrainRuntimeState>()
+        .is_some_and(|r| r.cache().source_document_hash == terrain_hash)
+        || crate::cell_streaming::source_is_synchronized(world, terrain_hash)
+}
+
 /// Caller must register the normal water/terrain material plugins and this state.
 /// Refuse stale batches before mutation; replace only after the matching terrain is accepted.
 pub fn replace(
@@ -126,10 +135,7 @@ pub fn replace(
         return Err("Stale authoring water head".into());
     }
     let terrain_hash = batch.terrain.content_hash().map_err(|e| e.to_string())?;
-    if world
-        .get_resource::<crate::TerrainRuntimeState>()
-        .is_none_or(|r| r.cache().source_document_hash != terrain_hash)
-    {
+    if !terrain_accepted(world, terrain_hash) {
         return Err("Authoring water awaits its exact terrain projection".into());
     }
     if !world.contains_resource::<AuthoringWaterState>()

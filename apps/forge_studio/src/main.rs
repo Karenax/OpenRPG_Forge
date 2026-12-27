@@ -8,12 +8,41 @@ use tauri::Manager;
 mod aurora_import;
 mod native_assistant;
 mod native_atelier;
+mod native_draft_recovery;
 mod native_game;
+mod native_local_quest_repair;
 mod native_mcp;
 mod native_module_resources;
 mod native_module_upload;
+mod native_recent_projects;
 mod native_reconciliation;
 mod native_webview;
+
+#[tauri::command]
+async fn manage_assistant_profiles(
+    request: String,
+    window: tauri::WebviewWindow,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "main" || request.len() > 32 * 1024 {
+        return Err(
+            "Profils IA réservés à la fenêtre principale ; requête limitée à 32 Kio.".into(),
+        );
+    }
+    let request: native_assistant::ProfileRequest =
+        serde_json::from_str(&request).map_err(|_| "Réglages du profil IA invalides.")?;
+    if matches!(
+        request,
+        native_assistant::ProfileRequest::Activate { .. }
+            | native_assistant::ProfileRequest::Test { .. }
+            | native_assistant::ProfileRequest::TestLocal { .. }
+    ) && native_game::native_game_running()?
+    {
+        return Err("Fermer le jeu séparé avant de changer de fournisseur.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || native_assistant::profiles(request))
+        .await
+        .map_err(|_| "Opération interrompue ; relire les profils avant de réessayer.".to_owned())?
+}
 
 static AUTHORING_HOST: OnceLock<
     Mutex<Result<forge_project::authoring::host::AuthoringHost, String>>,
@@ -142,11 +171,14 @@ async fn read_asset_library(request: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use forge_studio_frontend::asset_library_protocol::LibraryRequest;
         let request: LibraryRequest = serde_json::from_str(&request).map_err(|e| e.to_string())?;
-        if matches!(
-            request,
-            LibraryRequest::Model { .. } | LibraryRequest::ModelReference { .. }
-        ) {
-            return Err("Utiliser le transfert binaire des modèles".into());
+        match &request {
+            LibraryRequest::Model { .. } | LibraryRequest::ModelReference { .. } => {
+                return Err("Utiliser le transfert binaire des modèles".into());
+            }
+            LibraryRequest::Attestations { .. } => {
+                return Err("Utiliser la commande d’attestations".into());
+            }
+            _ => {}
         }
         let response = execute_library_request(request)?;
         serde_json::to_string(&response).map_err(|e| e.to_string())
@@ -225,6 +257,67 @@ async fn read_asset_particles(request: String) -> Result<tauri::ipc::Response, S
     })
     .await
     .map_err(|e| format!("Lecture d’effet interrompue : {e}"))?
+}
+
+/// Read-only projection of the pinned Vault attestation sidecar. The `WebView`
+/// supplies catalog identities and the displayed page revision, never a path,
+/// a registry SHA or a module hash.
+#[tauri::command]
+async fn read_asset_attestations(request: String) -> Result<String, String> {
+    if request.len() > 8192 {
+        return Err("Requête d’attestations trop volumineuse".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use forge_studio_frontend::asset_library_protocol::{
+            LibraryAttestationRequest, LibraryRequest,
+        };
+        let request: LibraryAttestationRequest =
+            serde_json::from_str(&request).map_err(|e| e.to_string())?;
+        if request.schema_version != 1 {
+            return Err("Version de requête d’attestations invalide".into());
+        }
+        let response = execute_library_request(LibraryRequest::Attestations {
+            pack: request.pack,
+            id: request.id,
+            revision: request.revision,
+        })?;
+        serde_json::to_string(&response).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Lecture d’attestations interrompue : {e}"))?
+}
+
+/// Reopen the exact attestation pins of a saved placement. The `WebView` never
+/// supplies a path, a registry SHA or a module hash; a changed pack, document,
+/// model or contract is refused by the native host.
+#[tauri::command]
+async fn read_asset_saved_attestations(request: String) -> Result<String, String> {
+    if request.len() > 8192 {
+        return Err("Requête d’attestations sauvegardées trop volumineuse".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use forge_studio_frontend::asset_library_protocol::{
+            LibraryRequest, LibrarySavedAttestationRequest,
+        };
+        let request: LibrarySavedAttestationRequest =
+            serde_json::from_str(&request).map_err(|e| e.to_string())?;
+        if request.schema_version != 1 {
+            return Err("Version de requête d’attestations sauvegardées invalide".into());
+        }
+        let response = execute_library_request(LibraryRequest::SavedAttestations {
+            asset_id: request.asset_id,
+            card_id: request.card_id,
+            pack: request.pack,
+            pack_revision: request.pack_revision,
+            model_sha256: request.model_sha256,
+            details_sha256: request.details_sha256,
+            sidecar_sha256: request.sidecar_sha256,
+            contract_revision: request.contract_revision,
+        })?;
+        serde_json::to_string(&response).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Lecture d’attestations sauvegardées interrompue : {e}"))?
 }
 
 /// Raw IPC avoids expanding a GLB into a JSON array of decimal bytes.
@@ -415,13 +508,15 @@ async fn import_module_package(
 #[tauri::command]
 async fn export_module(
     request: String,
+    operation: Option<u32>,
 ) -> Result<forge_studio_frontend::module_export_protocol::ModuleExportResult, String> {
     if request.len() > 64 * 1024 {
         return Err("Requête d’export trop volumineuse".into());
     }
+    let attempt = forge_studio_frontend::game_export_native::ExportAttempt::begin(operation)?;
     tauri::async_runtime::spawn_blocking(move || {
         let request = serde_json::from_str(&request).map_err(|e| e.to_string())?;
-        native_module_export::execute(request)
+        native_module_export::execute(request, attempt)
     })
     .await
     .map_err(|e| format!("Export interrompu : {e}"))?
@@ -430,16 +525,23 @@ async fn export_module(
 #[tauri::command]
 async fn export_game(
     request: String,
+    operation: Option<u32>,
 ) -> Result<forge_studio_frontend::game_export_protocol::GameExportResult, String> {
     if request.len() > 64 * 1024 {
         return Err("Requête d’export trop volumineuse".into());
     }
+    let attempt = forge_studio_frontend::game_export_native::ExportAttempt::begin(operation)?;
     tauri::async_runtime::spawn_blocking(move || {
         let request = serde_json::from_str(&request).map_err(|error| error.to_string())?;
-        native_game_export::execute(&request)
+        native_game_export::execute(&request, attempt)
     })
     .await
     .map_err(|error| format!("Export interrompu : {error}"))?
+}
+
+#[tauri::command]
+fn cancel_export(operation: u32) -> Result<bool, String> {
+    forge_studio_frontend::game_export_native::ExportAttempt::cancel(operation)
 }
 
 fn validate_studio_zone(
@@ -451,10 +553,37 @@ fn validate_studio_zone(
         .gameplay_visuals
         .as_deref()
         .unwrap_or_default();
-    if bindings.is_empty() {
+    let audio = head
+        .corrections
+        .gameplay
+        .as_deref()
+        .into_iter()
+        .flat_map(forge_gameplay::GameplayDocument::sound_pins)
+        .collect::<std::collections::BTreeSet<_>>();
+    if bindings.is_empty() && audio.is_empty() {
         return Ok(());
     }
     with_asset_imports(|store| {
+        let mut budget = forge_gameplay::MAX_ZONE_SOUND_BYTES;
+        let mut used = std::collections::BTreeSet::new();
+        for pin in &audio {
+            let file = store.read(
+                pin.asset_id,
+                pin.sha256,
+                forge_studio_frontend::asset_import_protocol::ImportReadRole::Payload,
+            )?;
+            if file.kind != forge_assets::governed_import::GovernedAssetKind::Audio {
+                return Err("La piste choisie ne correspond pas à un enregistrement audio.".into());
+            }
+            if file.upload.bytes.len() > forge_gameplay::MAX_SOUND_CLIP_BYTES {
+                return Err("La piste dépasse 32 Mio.".into());
+            }
+            if used.insert(pin.sha256) {
+                budget = budget
+                    .checked_sub(file.upload.bytes.len())
+                    .ok_or("Les pistes de la zone dépassent 128 Mio.")?;
+            }
+        }
         forge_studio_frontend::gameplay_visual_native::verify_models(bindings, |id, pin| {
             store.lookup_model(id, pin)
         })
@@ -615,6 +744,34 @@ async fn execute_studio_command(
 fn execute_studio_command_sync(command: StudioCommand) -> StudioResponse {
     let document = embedded_gate0_proof_document().expect("embedded Gate 0 JSON must remain valid");
     match command {
+        StudioCommand::ReviewAssetSubstitution {
+            selection,
+            original,
+            candidate,
+            minimum_width_m,
+            scale,
+        } => review_asset_substitution(selection, &original, &candidate, minimum_width_m, scale),
+        StudioCommand::LocalQuestRepair { request } => native_local_quest_repair::execute(*request)
+            .map_or_else(
+                |reason| StudioResponse::Rejected { reason },
+                |reply| StudioResponse::LocalQuestRepair {
+                    reply: Box::new(reply),
+                },
+            ),
+        StudioCommand::RecentProjects { request } => native_recent_projects::execute(*request)
+            .map_or_else(
+                |reason| StudioResponse::Rejected { reason },
+                |reply| StudioResponse::RecentProjects {
+                    reply: Box::new(reply),
+                },
+            ),
+        StudioCommand::DraftRecovery { request } => native_draft_recovery::execute(*request)
+            .map_or_else(
+                |reason| StudioResponse::Rejected { reason },
+                |reply| StudioResponse::DraftRecovery {
+                    reply: Box::new(reply),
+                },
+            ),
         StudioCommand::ModuleResources { request } => native_module_resources::execute(*request)
             .map_or_else(
                 |reason| StudioResponse::Rejected { reason },
@@ -663,22 +820,7 @@ fn execute_studio_command_sync(command: StudioCommand) -> StudioResponse {
                 },
             )
         }
-        StudioCommand::Workspace { request } => {
-            native_reconciliation::clear();
-            let result = if request.persists_audit_receipt() {
-                studio_human_audit().and_then(|audit| {
-                    with_authoring_host(|host| host.execute_workspace_with_audit(*request, audit))
-                })
-            } else {
-                with_authoring_host(|host| host.execute_workspace(*request))
-            };
-            match result {
-                Ok(state) => StudioResponse::Workspace {
-                    state: Box::new(state),
-                },
-                Err(reason) => StudioResponse::Rejected { reason },
-            }
-        }
+        StudioCommand::Workspace { request } => execute_workspace_command(request),
         StudioCommand::SelectEntity { entity_id }
             if document
                 .entities
@@ -697,6 +839,61 @@ fn execute_studio_command_sync(command: StudioCommand) -> StudioResponse {
                 .to_string(),
             entity_count: document.entities.len(),
         },
+    }
+}
+
+fn execute_workspace_command(
+    request: Box<forge_project::authoring::workspace::WorkspaceHostRequest>,
+) -> StudioResponse {
+    native_reconciliation::clear();
+    let result = if request.persists_audit_receipt() {
+        studio_human_audit().and_then(|audit| {
+            with_authoring_host(|host| host.execute_workspace_with_audit(*request, audit))
+        })
+    } else {
+        with_authoring_host(|host| host.execute_workspace(*request))
+    };
+    match result {
+        Ok(state) => StudioResponse::Workspace {
+            state: Box::new(state),
+        },
+        Err(reason) => StudioResponse::Rejected { reason },
+    }
+}
+
+fn review_asset_substitution(
+    mut selection: forge_studio_frontend::assistant_asset_protocol::AssetSelection,
+    original: &str,
+    candidate: &str,
+    minimum_width_m: f64,
+    scale: f64,
+) -> StudioResponse {
+    if original == candidate
+        || !selection.ids.iter().any(|id| id == original)
+        || !selection.ids.iter().any(|id| id == candidate)
+    {
+        StudioResponse::Rejected {
+            reason: "Choisissez deux modèles distincts dans la sélection.".into(),
+        }
+    } else {
+        selection.allow_placement = true;
+        with_asset_library(|library| {
+            let catalog =
+                forge_studio_frontend::assistant_assets_native::resolve(library, &selection)?;
+            catalog.catalog_for(&selection)?.review_substitution(
+                selection.revision,
+                forge_studio_frontend::asset_library_protocol::vault_asset_id(original),
+                forge_studio_frontend::asset_library_protocol::vault_asset_id(candidate),
+                minimum_width_m,
+                scale,
+            )
+        })
+        .map_or_else(
+            |reason| StudioResponse::Rejected { reason },
+            |review| StudioResponse::AssetSubstitution {
+                review: Box::new(review),
+            },
+        )
     }
 }
 
@@ -761,17 +958,21 @@ fn main() -> Result<(), String> {
             search_assistant_assets,
             execute_mcp,
             execute_assistant,
+            manage_assistant_profiles,
             execute_studio_command,
             read_module_resources,
             execute_asset_import,
             import_module_package,
             export_module,
             export_game,
+            cancel_export,
             aurora_import::run_aurora_gameplay,
             read_asset_library,
             read_asset_model,
             read_asset_physics,
             read_asset_particles,
+            read_asset_attestations,
+            read_asset_saved_attestations,
             native_game::launch_native_game,
             native_game::launch_exported_module,
             native_game::native_game_running,
@@ -1026,25 +1227,39 @@ mod tests {
         assert_eq!(
             identifiers,
             [
-                "allow-search-assistant-assets",
-                "allow-execute-mcp",
-                "allow-execute-assistant",
                 "allow-execute-studio-command",
                 "allow-read-module-resources",
                 "allow-execute-asset-import",
                 "allow-import-module-package",
                 "allow-export-module",
                 "allow-export-game",
+                "allow-cancel-export",
                 "allow-read-asset-library",
                 "allow-read-asset-model",
                 "allow-read-asset-physics",
                 "allow-read-asset-particles",
+                "allow-read-asset-attestations",
+                "allow-read-asset-saved-attestations",
                 "allow-launch-native-game",
                 "allow-launch-exported-module",
                 "allow-native-game-running",
                 "allow-native-game-diagnostics",
                 "core:window:deny-set-title"
             ]
+        );
+        let assistant: Value =
+            serde_json::from_str(include_str!("../capabilities/assistant.json")).unwrap();
+        assert_eq!(assistant["windows"], serde_json::json!(["main"]));
+        assert_eq!(assistant["local"], true);
+        assert!(assistant.get("remote").is_none());
+        assert_eq!(
+            assistant["permissions"],
+            serde_json::json!([
+                "allow-search-assistant-assets",
+                "allow-execute-mcp",
+                "allow-execute-assistant",
+                "allow-manage-assistant-profiles"
+            ])
         );
     }
 
@@ -1080,8 +1295,11 @@ mod tests {
             "import_module_package",
             "export_module",
             "export_game",
+            "cancel_export",
             "read_asset_physics",
             "read_asset_particles",
+            "read_asset_attestations",
+            "read_asset_saved_attestations",
         ] {
             for label in ["main", "atelier"] {
                 if acl.resolve_access(command, label, label, &local).is_none() {
@@ -1098,20 +1316,33 @@ mod tests {
                 errors.push(format!("{command}: foreign window accepted"));
             }
         }
-        let diagnostic = "run_aurora_gameplay";
-        assert!(
-            acl.resolve_access(diagnostic, "main", "main", &local)
-                .is_some()
-        );
-        assert!(
-            acl.resolve_access(diagnostic, "main", "main", &remote)
-                .is_none()
-        );
-        for label in ["atelier", "foreign"] {
+        for command in [
+            "run_aurora_gameplay",
+            "search_assistant_assets",
+            "execute_mcp",
+            "execute_assistant",
+            "manage_assistant_profiles",
+        ] {
             assert!(
-                acl.resolve_access(diagnostic, label, label, &local)
-                    .is_none()
+                acl.resolve_access(command, "main", "main", &local)
+                    .is_some(),
+                "{command}"
             );
+            assert!(
+                acl.resolve_access(command, "main", "main", &remote)
+                    .is_none(),
+                "{command}"
+            );
+            for label in ["atelier", "foreign"] {
+                assert!(
+                    acl.resolve_access(command, label, label, &local).is_none(),
+                    "{command}"
+                );
+                assert!(
+                    acl.resolve_access(command, label, label, &remote).is_none(),
+                    "{command}"
+                );
+            }
         }
         for command in ["preview_aurora_bundle", "import_aurora_bundle"] {
             for label in ["main", "atelier"] {

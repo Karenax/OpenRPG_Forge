@@ -5,6 +5,7 @@ use crate::{
     manifest::{self, Descriptor, Entry},
 };
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -376,6 +377,64 @@ fn copy_verified(input: &mut impl Read, output: &mut impl Write, entry: &Entry) 
     Ok(())
 }
 
+/// Verify the archive in one pass, staging only the declared damaged files.
+/// No installed file is changed until the entire payload has been checked.
+pub(crate) fn stage_repair_entries(
+    source: &Path,
+    revision: &str,
+    damaged: &BTreeSet<&str>,
+    stage: &Path,
+) -> Result<()> {
+    manifest::no_links(source)?;
+    manifest::safe_chain(stage)?;
+    let mut input = File::open(source).map_err(|e| e.to_string())?;
+    let (descriptor, actual) = header(&mut input)?;
+    if actual != revision {
+        return Err("Package archive differs from the installed revision".into());
+    }
+    let mut copied = 0;
+    let mut sink = std::io::sink();
+    for entry in &descriptor.files {
+        if !damaged.contains(entry.path.as_str()) {
+            copy_verified(&mut input, &mut sink, entry)?;
+            continue;
+        }
+        let staged = manifest::confined(stage, &entry.path)?;
+        fs::create_dir_all(staged.parent().ok_or("No repair parent")?)
+            .map_err(|e| e.to_string())?;
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&staged)
+            .map_err(|e| e.to_string())?;
+        copy_verified(&mut input, &mut output, entry)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = descriptor.requires_execution_permission(&entry.path);
+            output
+                .set_permissions(fs::Permissions::from_mode(if executable {
+                    0o755
+                } else {
+                    0o644
+                }))
+                .map_err(|e| e.to_string())?;
+        }
+        output.sync_all().map_err(|e| e.to_string())?;
+        drop(output);
+        if fs::metadata(&staged).map_err(|e| e.to_string())?.len() != entry.bytes
+            || file_hash(&staged)? != entry.sha256
+        {
+            return Err("Staged repair file integrity mismatch".into());
+        }
+        copied += 1;
+    }
+    if copied != damaged.len() {
+        return Err("Package archive lacks a damaged entry".into());
+    }
+    Ok(())
+}
+
 pub fn extract(path: &Path, destination: &Path, expected_manifest: &str) -> Result<Descriptor> {
     manifest::no_links(path)?;
     let mut file = File::open(path).map_err(|e| e.to_string())?;
@@ -421,20 +480,31 @@ pub fn extract(path: &Path, destination: &Path, expected_manifest: &str) -> Resu
     Ok(descriptor)
 }
 
-pub fn verify_directory(root: &Path, revision: &str) -> Result<Descriptor> {
+/// Read only the installed descriptor whose canonical bytes are already pinned.
+pub(crate) fn installed_descriptor(root: &Path, revision: &str) -> Result<Descriptor> {
     let descriptor: Descriptor =
         crate::read_json(&manifest::confined(root, "package-manifest.json")?)?;
     descriptor.validate()?;
     if hash(&json(&descriptor)?) != revision {
         return Err("Installed manifest integrity mismatch".into());
     }
-    let expected: std::collections::BTreeSet<_> = descriptor
+    Ok(descriptor)
+}
+
+/// Refuse unknown entries without requiring every declared payload file.
+pub(crate) fn audit_installed_layout(root: &Path, descriptor: &Descriptor) -> Result<()> {
+    let expected: BTreeSet<_> = descriptor
         .files
         .iter()
         .map(|f| f.path.as_str())
         .chain(std::iter::once("package-manifest.json"))
         .collect();
-    audit_layout(root, root, &expected)?;
+    audit_layout(root, root, &expected)
+}
+
+pub fn verify_directory(root: &Path, revision: &str) -> Result<Descriptor> {
+    let descriptor = installed_descriptor(root, revision)?;
+    audit_installed_layout(root, &descriptor)?;
     for entry in &descriptor.files {
         let path = manifest::confined(root, &entry.path)?;
         if fs::metadata(&path).map_err(|e| e.to_string())?.len() != entry.bytes
@@ -496,6 +566,51 @@ fn audit_layout(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn extraction_stops_when_the_destination_runs_out_of_space() {
+        struct BoundedWriter {
+            bytes: Vec<u8>,
+            limit: usize,
+        }
+
+        impl Write for BoundedWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                let available = self.limit - self.bytes.len();
+                if available == 0 {
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                let written = data.len().min(available);
+                self.bytes.extend_from_slice(&data[..written]);
+                Ok(written)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let payload = vec![0x5a; 65_538];
+        let entry = Entry {
+            path: "game.bin".into(),
+            bytes: payload.len() as u64,
+            sha256: hash(&payload),
+        };
+        let mut output = BoundedWriter {
+            bytes: Vec::new(),
+            limit: 32_768,
+        };
+        assert_eq!(
+            copy_verified(&mut payload.as_slice(), &mut output, &entry).unwrap_err(),
+            std::io::Error::from(std::io::ErrorKind::StorageFull).to_string()
+        );
+        assert_eq!(output.bytes, payload[..32_768]);
+    }
 }
 
 #[cfg(test)]

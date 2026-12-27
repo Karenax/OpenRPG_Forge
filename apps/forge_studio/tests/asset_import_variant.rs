@@ -203,3 +203,125 @@ fn reimport_of_variant_keeps_parent_and_id_and_cannot_reparent_or_escalate_publi
         bytes_sha256(&candidate("variant").payload.bytes)
     );
 }
+
+#[test]
+fn bib25_revision_keeps_identity_and_variant_undo_preserves_saved_scene() {
+    use forge_core::Transform;
+    use forge_project::{
+        authoring::new_terrain,
+        zone_authoring::{
+            placements::{ManualPlacement, PlacementEdit},
+            session::ZoneEditSession,
+        },
+    };
+
+    let f = Fixture::new();
+    let original = &f.parent.asset;
+    let mut scene = ZoneEditSession::from_initial_terrain(
+        new_terrain("bib25-synthetic", "zone", "Revision proof").unwrap(),
+    )
+    .unwrap();
+    let placement = ManualPlacement {
+        id: forge_core::EntityId::deterministic("bib25-placement"),
+        name: "Saved A".into(),
+        asset_id: original.id,
+        asset_hash: original.payload.sha256,
+        transform: Transform::IDENTITY,
+        physics: None,
+        particles: None,
+        local_lights: None,
+        locked: false,
+    };
+    let insert = scene
+        .head()
+        .prepare_placement(
+            CommandId::deterministic("bib25-insert"),
+            PlacementEdit::Insert {
+                placement: placement.clone(),
+            },
+        )
+        .unwrap();
+    scene.execute(&insert).unwrap();
+    let saved = scene.delta_archive_bytes().unwrap();
+
+    let mut revision = candidate("parent");
+    revision.command_id = CommandId::deterministic("bib25-revise");
+    revision.expected_revision = 1;
+    revision.expected_asset_sha256 = Some(original.payload.sha256);
+    revision.payload = candidate("parent-v2").payload;
+    let revised = f.store.prepare(&revision).unwrap();
+    assert_eq!(revised.asset.id, original.id);
+    assert_eq!(revised.asset.derived_from, None);
+    assert_ne!(revised.asset.payload.sha256, original.payload.sha256);
+    f.store
+        .apply(revised.command_id, revised.plan_sha256)
+        .unwrap();
+
+    let mut child = f.variant();
+    child.expected_revision = 2;
+    let variant = f.store.prepare(&child).unwrap();
+    assert_ne!(variant.asset.id, revised.asset.id);
+    assert_eq!(variant.asset.derived_from, Some(revised.asset.id));
+    f.store
+        .apply(variant.command_id, variant.plan_sha256)
+        .unwrap();
+    for asset in [original, &revised.asset] {
+        let file = f
+            .store
+            .read(asset.id, asset.payload.sha256, ImportReadRole::Payload)
+            .unwrap();
+        assert_eq!(file.sha256, asset.payload.sha256);
+    }
+    let reopened = ZoneEditSession::from_archive_bytes(&saved).unwrap();
+    reopened
+        .visit_current_model_placements(|p| {
+            assert_eq!(
+                (p.asset_id, p.asset_hash),
+                (original.id, original.payload.sha256)
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let undo = f
+        .store
+        .undo(CommandId::deterministic("bib25-undo-variant"), 3)
+        .unwrap();
+    assert!(undo.undo);
+    let state = f.store.state().unwrap();
+    let assets = state.catalog.unwrap().assets;
+    assert_eq!(assets, vec![revised.asset]);
+    assert_eq!(
+        f.store
+            .read(
+                original.id,
+                original.payload.sha256,
+                ImportReadRole::Payload
+            )
+            .unwrap()
+            .sha256,
+        original.payload.sha256
+    );
+}
+
+#[test]
+fn bib25_ambiguous_variant_name_is_refused_without_changing_parent() {
+    let f = Fixture::new();
+    let before = f.store.state().unwrap();
+    let mut child = f.variant();
+    child.name = "  ASSET   PARENT  ".into();
+    let error = f.store.prepare(&child).unwrap_err();
+    assert!(error.contains("name is ambiguous"), "{error}");
+    assert_eq!(f.store.state().unwrap(), before);
+    assert_eq!(
+        f.store
+            .read(
+                f.parent.asset.id,
+                f.parent.asset.payload.sha256,
+                ImportReadRole::Payload
+            )
+            .unwrap()
+            .sha256,
+        f.parent.asset.payload.sha256
+    );
+}

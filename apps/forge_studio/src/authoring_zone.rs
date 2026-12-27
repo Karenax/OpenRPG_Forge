@@ -40,6 +40,7 @@ pub(super) fn SourceControls(
         <section class="authoring-panel" data-authoring-tab="project" hidden=move || active_tab.get() != super::authoring_controls::AuthoringTab::Project>
             <MigrationControls state=state busy=busy on_command=on_command/>
             <super::authoring_wind::WindControls state=state busy=busy on_command=on_command/>
+            <super::authoring_scene_look::SceneLookControls state=state busy=busy on_command=on_command/>
             <super::authoring_physics::PhysicsControls state=state busy=busy on_command=on_command/>
         </section>
         <section class="authoring-panel" data-authoring-tab="nature" hidden=move || active_tab.get() != super::authoring_controls::AuthoringTab::Nature>
@@ -296,7 +297,7 @@ pub(super) fn VegetationControls(
         <Show when=move || state.get().is_some_and(|s| s.zone_head.is_some())>
             <details>
                 <summary>"Recette de végétation"</summary>
-                <p>"Initialiser une recette arbres/herbe, ou modifier uniquement sa seed. Les masques et verrous restent conservés. Appliquer l’aperçu puis sauvegarder. La végétation se reconstruit après synchronisation du terrain."</p>
+                <p>"Initialisez la végétation ou modifiez sa graine. Les masques et verrous sont conservés. Appliquez l’aperçu puis sauvegardez ; la végétation sera reconstruite après le terrain."</p>
                 <super::authoring_vegetation::ProjectionStatus/>
                 <output>{move || state.get().and_then(|s| s.zone_head).and_then(|h| h.base.vegetation).map_or_else(|| "Aucune recette acceptée".into(), |v| format!("Seed acceptée : {} · {} couches", v.seed, v.layers.len()))}</output>
                 <label>"Nouvelle seed de végétation"<input inputmode="numeric" prop:value=move || seed.get() on:input=move |ev| { seed.set(event_target_value(&ev)); super::authoring_shortcuts::cancel_preview(); }/></label>
@@ -336,7 +337,7 @@ pub(super) fn CompactionControls(
         <Show when=move || state.get().is_some_and(|s| s.zone_head.is_some())>
             <details>
                 <summary>"Taille du journal de zone"</summary>
-                <p>"Format compact v6 : évite de répéter les corrections inchangées et conserve commandes, Undo/Redo et retouches. Examiner puis convertir ; Sauvegarder reste nécessaire. Le changement de format ne fait pas partie d’Undo."</p>
+                <p>"La réduction conserve les commandes et les retouches. Examinez puis convertissez le journal avant de sauvegarder. La conversion ne peut pas être annulée."</p>
                 <button disabled=move || busy.get() on:click=move |_| on_command.run(Ok(AuthoringRequest::ReviewZoneCompaction))>"Examiner la réduction du journal"</button>
                 <output>{move || review.get().map(|r| format!("{} → {} octets · {} commandes conservées · aucune écriture", r.source_bytes, r.target_bytes, r.retained_commands))}</output>
                 <button disabled=move || busy.get() || review.get().is_none()
@@ -374,14 +375,16 @@ pub(super) fn MigrationControls(
         <details>
             <summary>"Source de zone et conservation des retouches"</summary>
             <Show when=move || state.get().is_some_and(|s| s.zone_head.is_some()) fallback=move || view! {
-                <p>"Conversion explicite : terrain accepté comme base, retouches séparées et archive historique conservée. Sauvegarder, examiner, puis convertir. La conversion ferme la session sauvegardée avant de la migrer. Undo repart de la conversion ; l’ancien journal reste archivé. Le playtest attend la concordance des projections et des collisions ; la recette de végétation se retouche dans son panneau."</p>
+                <p>"Sauvegardez et examinez la zone avant de la convertir. La conversion ferme la session et fait du terrain accepté la nouvelle base."</p>
+                <p>"L’ancien journal reste archivé. Vous pouvez annuler les retouches apportées après la conversion. Le test attend la mise à jour du rendu et des collisions."</p>
                 <button disabled=move || busy.get() || state.get().is_none_or(|s| s.document.is_none() || s.dirty || s.playtest_hash.is_some())
                     on:click=move |_| on_command.run(review_request(state.get_untracked()))>"Examiner la migration de zone"</button>
-                <output>{move || proposal.get().map(|p| format!("Proposition vérifiée · {} · révision {:?}. Aucun fichier modifié.", p.head().base.terrain.name, p.head().revision))}</output>
+                <output>{move || proposal.get().map(|p| format!("Proposition vérifiée · {} · révision {}. Aucun fichier modifié.", p.head().base.terrain.name, p.head().revision.get()))}</output>
                 <button disabled=move || busy.get() || proposal.get().is_none() || state.get().is_none_or(|s| s.dirty || s.playtest_hash.is_some())
                     on:click=move |_| begin_reviewed(proposal.get_untracked(), state, busy, on_command)>"Convertir la zone examinée (sans sauvegarder)"</button>
             }>
-                <p>"Source unifiée active. Les retouches terrain préservent les masques et verrous de végétation. Sauvegarde et Undo/Redo portent sur toute la zone. Le playtest attend la concordance des projections et des collisions avec la révision acceptée."</p>
+                <p>"Les masques et verrous de végétation sont préservés. Sauvegarde et annulation portent sur toute la zone."</p>
+                <p>"Le test attend la mise à jour du rendu et des collisions."</p>
             </Show>
         </details>
     }

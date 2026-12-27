@@ -58,6 +58,7 @@ fn document() -> (GameplayDocument, Ids) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -73,6 +74,7 @@ fn document() -> (GameplayDocument, Ids) {
             max_stamina: 100,
             max_action_receipts: 128,
             max_events_per_tick: 64,
+            environment: None,
         },
         player: ids.player,
         actors: vec![

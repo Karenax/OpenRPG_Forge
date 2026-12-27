@@ -64,6 +64,16 @@ pub(super) struct CaptureProgress {
     failed: bool,
 }
 
+/// A scenario requested a screenshot in this main-world frame.
+/// This marker does not establish GPU presentation or readback.
+#[derive(Clone, Debug, Resource)]
+pub struct ScenarioCaptureMarker {
+    pub frame: u32,
+    pub step: usize,
+    pub name: String,
+    pub scenario_hash: forge_core::ContentHash,
+}
+
 /// Frame on which the readiness gate issued the screenshot request.
 /// This does not assert GPU readback completion or correctness of the pixels.
 pub fn issued_capture_frame(world: &World) -> Option<u32> {

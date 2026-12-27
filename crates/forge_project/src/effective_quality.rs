@@ -135,6 +135,50 @@ pub enum QualitySubstitution {
     TerrainBanksFullResolution,
 }
 
+impl QualityCapability {
+    #[must_use]
+    pub const fn label_fr(self) -> &'static str {
+        match self {
+            Self::Terrain => "terrain",
+            Self::Vegetation => "végétation",
+            Self::Shadows => "ombres",
+            Self::Sky => "ciel",
+            Self::Rain => "pluie",
+            Self::PostProcess => "post-traitement",
+            Self::EnvironmentReflection => "reflets de l’environnement",
+            Self::ReflectionIntensity => "intensité des reflets",
+            Self::ScreenReflection => "reflets à l’écran",
+            Self::ReflectionDistance => "distance des reflets écran",
+            Self::SurfaceTint => "teinte de l'eau",
+            Self::ScreenRefraction => "réfraction à l’écran",
+            Self::VolumetricFog => "brouillard volumétrique",
+            Self::DistanceFog => "brouillard de distance",
+        }
+    }
+}
+
+impl QualitySubstitution {
+    /// Describe the limitation without reporting a successful GPU application.
+    #[must_use]
+    pub const fn explanation_fr(self) -> &'static str {
+        match self {
+            Self::ScreenRefractionToSurfaceTint => "Eau teintée faute de réfraction à l’écran.",
+            Self::VolumetricToAuthoredDistanceFog => {
+                "Brouillard de distance faute de brouillard volumétrique."
+            }
+            Self::ReflectionDistanceNotGuaranteed => {
+                "La distance maximale des reflets à l’écran ne peut pas être garantie."
+            }
+            Self::ReflectionIntensityNotApplied => {
+                "L’intensité choisie pour les reflets est conservée mais ne peut pas être appliquée."
+            }
+            Self::TerrainBanksFullResolution => {
+                "Les berges restent en pleine résolution pour préserver leur forme."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectiveWaterSettings {

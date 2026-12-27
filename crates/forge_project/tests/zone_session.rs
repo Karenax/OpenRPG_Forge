@@ -131,6 +131,43 @@ fn aggregate_commands_preview_retry_undo_redo_and_archive_are_consistent() {
 }
 
 #[test]
+fn retry_validates_audit_without_changing_the_original_receipt() {
+    use forge_project::audit::{AuditActor, AuditStamp};
+
+    let mut session = session();
+    let mut corrections = session.head().corrections.clone();
+    corrections.name = Some("Audited".into());
+    let command = request(&session, ZoneAction::edit(corrections));
+    let audit = AuditStamp::human("author", "2026-12-23T12:00:00Z").unwrap();
+    let preview = session.preview_with_audit(&command, audit.clone()).unwrap();
+    let receipt = session.execute_with_audit(&command, audit).unwrap();
+    assert_eq!(receipt, preview);
+    let committed = session.archive_bytes().unwrap();
+
+    let invalid = AuditStamp {
+        actor: AuditActor::Human {
+            subject: String::new(),
+        },
+        recorded_at_utc: None,
+    };
+    assert!(
+        session
+            .preview_with_audit(&command, invalid.clone())
+            .is_err()
+    );
+    assert!(session.execute_with_audit(&command, invalid).is_err());
+    assert_eq!(session.archive_bytes().unwrap(), committed);
+
+    let other = AuditStamp::ai("assistant", "2026-12-23T12:01:00Z").unwrap();
+    assert_eq!(
+        session.execute_with_audit(&command, other).unwrap(),
+        receipt
+    );
+    assert_eq!(session.archive_bytes().unwrap(), committed);
+    assert_eq!(session.audit().len(), 1);
+}
+
+#[test]
 fn invalid_stale_and_reused_commands_do_not_mutate() {
     let mut session = session();
     let initial = session.archive_bytes().unwrap();

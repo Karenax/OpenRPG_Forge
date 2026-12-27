@@ -3,6 +3,8 @@
 //! Engine-neutral primitives shared by Forge documents and tools.
 
 mod frame_distribution;
+pub mod localization;
+pub mod player_preferences;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod document_store;

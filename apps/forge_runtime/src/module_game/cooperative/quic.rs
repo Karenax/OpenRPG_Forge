@@ -44,6 +44,8 @@ const WINDOW: u32 = {
 };
 // Leave room for Quinn's per-datagram bookkeeping in addition to the wire payload.
 const MOTION_SEND_BUFFER: usize = MotionState::MAX_WIRE_LEN + 64;
+/// Bounded wait for the reliable writer to drain and finish at party close.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
 
 fn runtime() -> io::Result<Runtime> {
     Builder::new_current_thread().enable_all().build()
@@ -65,6 +67,24 @@ fn transport(allow_remote_stream: bool) -> Arc<TransportConfig> {
         .datagram_receive_buffer_size(motion_datagrams_enabled().then_some(4096))
         .datagram_send_buffer_size(MOTION_SEND_BUFFER);
     Arc::new(config)
+}
+
+/// The endpoint bind is the only QUIC setup step the launcher may classify as
+/// an address or network cause; certificate, runtime and thread errors stay
+/// generic.
+#[derive(Debug)]
+pub(super) struct BindFailure(pub(super) io::Error);
+
+impl std::fmt::Display for BindFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for BindFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 pub(super) struct Listener {
@@ -89,7 +109,7 @@ impl Listener {
         let runtime = runtime()?;
         let endpoint = {
             let _guard = runtime.enter();
-            Endpoint::server(config, address)?
+            Endpoint::server(config, address).map_err(BindFailure)?
         };
         let address = endpoint.local_addr()?;
         let (ready, incoming) = mpsc::channel(MAX_PENDING_ADMISSIONS);
@@ -322,12 +342,14 @@ async fn dial(address: SocketAddr, config: quinn::ClientConfig, ready: mpsc::Sen
 }
 
 pub(super) struct Link {
-    outgoing: mpsc::Sender<Vec<u8>>,
+    outgoing: Option<mpsc::Sender<Vec<u8>>>,
     incoming: mpsc::Receiver<Vec<u8>>,
     motion: watch::Receiver<Option<MotionDatagram>>,
     connection: Connection,
     split_motion: bool,
     admission: Option<oneshot::Sender<()>>,
+    closing: Option<watch::Sender<bool>>,
+    closed: Option<oneshot::Receiver<bool>>,
 }
 
 impl Link {
@@ -364,8 +386,40 @@ impl Link {
 
     pub(super) fn queue(&mut self, frame: Vec<u8>) -> io::Result<()> {
         self.outgoing
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Cooperative QUIC link closing"))?
             .try_send(frame)
             .map_err(|_| io::Error::other("Cooperative QUIC send queue unavailable"))
+    }
+
+    pub(super) fn begin_finish_notice(&mut self) {
+        self.outgoing = None;
+        if let Some(closing) = self.closing.take() {
+            let _ = closing.send(true);
+        }
+    }
+
+    /// Closes the reliable stream once the frames already queued are written.
+    /// Reports whether the writer finished before `deadline`; the bridge closes
+    /// the connection after that, so the listener can then be dropped safely.
+    pub(super) fn finish_notice(&mut self, deadline: std::time::Instant) -> bool {
+        self.begin_finish_notice();
+        let Some(mut closed) = self.closed.take() else {
+            return false;
+        };
+        loop {
+            match closed.try_recv() {
+                Ok(delivered) => return delivered,
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                }
+                Err(oneshot::error::TryRecvError::Closed) => return false,
+            }
+        }
     }
 
     pub(super) fn drain(&mut self) -> io::Result<Vec<Vec<u8>>> {
@@ -400,14 +454,18 @@ async fn bridge(
         .is_some_and(|size| motion_datagrams_enabled() && size >= MotionState::MAX_WIRE_LEN);
     let (admission, admitted) = oneshot::channel();
     let admission = pending.is_some().then_some(admission);
+    let (closing, close_requested) = watch::channel(false);
+    let (closed, closed_notice) = oneshot::channel();
     if ready
         .try_send(Link {
-            outgoing,
+            outgoing: Some(outgoing),
             incoming,
             motion,
             connection: connection.clone(),
             split_motion: split,
             admission,
+            closing: Some(closing),
+            closed: Some(closed_notice),
         })
         .is_ok()
     {
@@ -421,14 +479,36 @@ async fn bridge(
                 std::future::pending::<()>().await;
             }
         };
-        tokio::select! {
-            () = admission_deadline => {}
-            () = read_frames(recv, from_wire) => {}
-            () = write_frames(send, to_wire) => {}
-            () = read_motion(&connection, direction, motion_from_wire), if split => {}
+        let writer = write_frames(send, to_wire);
+        tokio::pin!(writer);
+        let close_requested = wait_close(close_requested);
+        tokio::pin!(close_requested);
+        let delivered = tokio::select! {
+            () = admission_deadline => false,
+            () = read_frames(recv, from_wire) => false,
+            delivered = writer.as_mut() => delivered,
+            () = read_motion(&connection, direction, motion_from_wire), if split => false,
+            () = close_requested => {
+                // Stop reading and let the reliable writer drain and finish.
+                timeout(CLOSE_GRACE, writer.as_mut()).await.unwrap_or(false)
+            }
+        };
+        connection.close(0u32.into(), b"Stream ended");
+        let _ = closed.send(delivered);
+    } else {
+        connection.close(0u32.into(), b"Stream ended");
+    }
+}
+
+async fn wait_close(mut closing: watch::Receiver<bool>) {
+    loop {
+        if *closing.borrow_and_update() {
+            return;
+        }
+        if closing.changed().await.is_err() {
+            return;
         }
     }
-    connection.close(0u32.into(), b"Stream ended");
 }
 
 async fn wait_for_admission(
@@ -490,18 +570,22 @@ async fn read_frames(mut stream: RecvStream, incoming: mpsc::Sender<Vec<u8>>) {
     }
 }
 
-async fn write_frames(mut stream: SendStream, mut outgoing: mpsc::Receiver<Vec<u8>>) {
+async fn write_frames(mut stream: SendStream, mut outgoing: mpsc::Receiver<Vec<u8>>) -> bool {
     while let Some(frame) = outgoing.recv().await {
         let Ok(length) = u32::try_from(frame.len()) else {
-            return;
+            return false;
         };
         if stream.write_u32(length).await.is_err() || stream.write_all(&frame).await.is_err() {
-            return;
+            return false;
         }
     }
-    if stream.finish().is_ok() {
-        let _ = timeout(Duration::from_millis(500), stream.stopped()).await;
+    if stream.finish().is_err() {
+        return false;
     }
+    matches!(
+        timeout(Duration::from_millis(500), stream.stopped()).await,
+        Ok(Ok(None))
+    )
 }
 
 #[cfg(test)]
@@ -684,6 +768,36 @@ mod tests {
             }),
             [b"resume".to_vec()]
         );
+    }
+
+    #[test]
+    fn final_notice_is_written_before_the_link_closes() {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let (mut server, certificate) = Listener::bind(address).unwrap();
+        let mut attempt = Client::new(&certificate)
+            .unwrap()
+            .connect(server.local_addr())
+            .unwrap();
+        let mut client = until(|| attempt.try_recv().ok());
+        client.queue(b"join".to_vec()).unwrap();
+        let mut peer = until(|| server.accept().unwrap());
+        assert_eq!(
+            until(|| {
+                let frames = peer.drain().unwrap();
+                (!frames.is_empty()).then_some(frames)
+            }),
+            [b"join".to_vec()]
+        );
+        peer.queue(b"closed".to_vec()).unwrap();
+        assert!(peer.finish_notice(Instant::now() + Duration::from_secs(2)));
+        assert_eq!(
+            until(|| {
+                let frames = client.drain().unwrap();
+                (!frames.is_empty()).then_some(frames)
+            }),
+            [b"closed".to_vec()]
+        );
+        assert!(!peer.finish_notice(Instant::now() + Duration::from_secs(1)));
     }
 
     #[test]

@@ -22,6 +22,53 @@ entry. The normal runtime still
 rejects declared ocean inputs until the shared water path is qualified; the
 candidate has not yet replaced the existing delivered game executable.
 
+### Installed solo passage (V1)
+
+The installed launcher selects the entry area and supplies its head, archive,
+transport-manifest revision and explicit start intent. The
+`--solo-passage-contract` option does not grant access by itself: the
+runtime verifies the active standalone installation, mode, entry, save
+namespace and package. Without this option, even a cooperative export with
+multiple links can still be played as a single area. A previously linked or
+unreadable slot is never downgraded. A single authored,
+one-way door can connect this entry to another area. A walk, a monozone
+save, an independently selected destination and a cooperative launch do not
+become solo campaigns. There is no implicit return door or guest player.
+
+Open the door, stand still in reach and line of sight, then choose **Franchir**
+in the **G** panel. Opening or closing a door alone never changes area. The
+target uses its authored player spawn; the runtime checks the player capsule
+against the terrain, active actors and solid gameplay objects. V1 withholds
+the action if the spawn is blocked, the map start disagrees, or additional
+manual placements or authored buildings cannot be cleared safely.
+
+The fixed step freezes the live state, validates the proposed passage without
+writing, checkpoints the actual origin, then commits and rereads the linked
+slot using compare-and-save. No successful arrival is inferred from that
+write. Winit allows only one event loop per process, so after scene A closes
+the game waits for a single child of the same executable. Its private input
+pipe carries the committed revision and the parent's lifetime, not a zone
+path. It must reopen that exact slot and re-admit the installed target.
+Its reports use a fresh `solo-arrival` subdirectory of the launch session.
+If hand-off fails after the commit, **Reprendre** in the launcher restores
+the resident destination without replaying the inventory transfer. F5/F9
+continue to refer to the entry slot, including after walking in the target.
+
+Headless regression (no graphical application or network listener):
+
+```text
+cargo test --locked --offline -p forge_runtime --no-default-features --features module-game --lib module_game::solo::
+```
+
+The default test exports its own two-area module. The opt-in
+`private_studio_pair` test also takes two Studio export descriptors named
+`blocked.json` and `clear.json` in a fresh `FORGE_SOLO_REPLAY` directory.
+The tests inject action observations and player poses. They exercise package
+loading, actual Rapier spawn intersections, linked saves and scene preparation.
+They check rejection of an uninstalled export; positive installation admission
+is a separate delivery test. They do not exercise a live input device, parent
+termination or the renderer.
+
 ## Placement collision walk qualification
 
 In a qualification build, `--walk-collisions <report.json>` drives the normal

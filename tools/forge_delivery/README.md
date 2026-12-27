@@ -216,8 +216,13 @@ refusé. Les nouveaux compagnons ne sont pas encore raccordés au rendu natif,
 à l'export Studio et à la restauration auteur/historique ; ces parcours ne sont
 pas qualifiés par les tests du transport. Les exports existants restent API 2.
 
-Les nouveaux exports `.orpmod` annoncent l'API de module 2 : la liste de sources
-de chaque zone couvre toute l'archive auteur, y compris les sources historiques
+Chaque export `.orpmod` annonce au moins l’API de module 2. Les documents
+qui utilisent les [extensions de jeu de l’API 19](../../docs/ADR/ADR-0088-compatibilite-archives-jeu.md)
+exigent un lecteur compatible, y compris après annulation d’une telle commande.
+Un ancien module sans ces réglages conserve ses besoins de lecture.
+
+Depuis l’API 2, la liste des sources de chaque zone couvre l’archive auteur,
+y compris les sources historiques
 nécessaires à undo/redo. Les blobs partagés sont dédupliqués par SHA-256. Le lecteur
 continue d'admettre l'API 1 selon son contrat initial, limité à la tête courante ;
 une API inconnue reste refusée. Le format de manifeste v2/v3 et les anciens

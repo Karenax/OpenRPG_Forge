@@ -101,6 +101,40 @@ struct State {
     latest_query: Option<(String, Vector)>,
 }
 
+impl State {
+    fn begin(&mut self, revision: &str, documents: &[(String, Key, String)]) {
+        if self.revision != revision {
+            self.latest_query = None;
+        }
+        revision.clone_into(&mut self.revision);
+        self.keys = documents
+            .iter()
+            .map(|(id, key, _)| (id.clone(), *key))
+            .collect();
+        self.vectors.clear();
+        self.running = true;
+        self.retry_at = None;
+    }
+
+    fn coverage<'a>(&self, revision: &str, ids: impl Iterator<Item = &'a str>) -> SearchCoverage {
+        let mut ids = ids.peekable();
+        if self.revision != revision || ids.peek().is_none() {
+            return SearchCoverage::LexicalOnly;
+        }
+        if ids.all(|id| {
+            self.keys
+                .get(id)
+                .is_some_and(|key| self.vectors.contains_key(key))
+        }) {
+            SearchCoverage::Hybrid
+        } else if self.running && self.retry_at.is_none() {
+            SearchCoverage::Indexing
+        } else {
+            SearchCoverage::LexicalOnly
+        }
+    }
+}
+
 pub(super) struct SemanticSearch {
     gateway: Gateway,
     cache: PathBuf,
@@ -116,6 +150,17 @@ impl std::fmt::Debug for SemanticSearch {
 }
 
 impl SemanticSearch {
+    #[cfg(test)]
+    pub(super) fn test_stub() -> Self {
+        Self {
+            gateway: Gateway {
+                client: Client::new(),
+                token: Arc::from("synthetic"),
+            },
+            cache: PathBuf::new(),
+            state: Arc::default(),
+        }
+    }
     pub(super) fn configured(cache: PathBuf) -> Option<Self> {
         let token = std::env::var(crate::launch_configuration::ASSET_EMBEDDING_TOKEN_ENV).ok()?;
         if token.is_empty() || token.len() > 4096 {
@@ -156,14 +201,7 @@ impl SemanticSearch {
             .into_iter()
             .map(|(id, text)| (id, <Key>::from(Sha256::digest(text.as_bytes())), text))
             .collect();
-        revision.clone_into(&mut state.revision);
-        state.keys = documents
-            .iter()
-            .map(|(id, key, _)| (id.clone(), *key))
-            .collect();
-        state.vectors.clear();
-        state.running = true;
-        state.retry_at = None;
+        state.begin(revision, &documents);
         let shared = Arc::clone(&self.state);
         let gateway = self.gateway.clone();
         let cache = self.cache.clone();
@@ -171,7 +209,9 @@ impl SemanticSearch {
         let started = std::thread::Builder::new()
             .name("forge-asset-embeddings".into())
             .spawn(move || {
-                let result = index(&cache, &shared, &revision, &gateway, &documents);
+                let result = index(&cache, &shared, &revision, &documents, |texts| {
+                    gateway.vectors(texts, "document")
+                });
                 if let Ok(mut state) = shared.lock()
                     && state.revision == revision
                 {
@@ -189,26 +229,38 @@ impl SemanticSearch {
 
     pub(super) fn scores<'a>(
         &self,
+        revision: &str,
         text: &str,
         ids: impl Iterator<Item = &'a str> + Clone,
+    ) -> (SearchCoverage, HashMap<&'a str, f32>) {
+        self.scores_with(revision, text, ids, || {
+            self.gateway.vectors(&[text], "query").ok()?.pop()
+        })
+    }
+
+    /// State of the whole admitted snapshot, independent of any search filter.
+    pub(super) fn catalogue_coverage<'a>(
+        &self,
+        revision: &str,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> SearchCoverage {
+        let Ok(state) = self.state.lock() else {
+            return SearchCoverage::LexicalOnly;
+        };
+        state.coverage(revision, ids)
+    }
+
+    fn scores_with<'a>(
+        &self,
+        revision: &str,
+        text: &str,
+        ids: impl Iterator<Item = &'a str> + Clone,
+        fetch: impl FnOnce() -> Option<Vector>,
     ) -> (SearchCoverage, HashMap<&'a str, f32>) {
         let Some((coverage, remembered)) = self.state.lock().ok().map(|state| {
             // A filtered search can use the index once every eligible card
             // has a vector, even while unrelated packs are being indexed.
-            let coverage = if ids.clone().all(|id| {
-                state
-                    .keys
-                    .get(id)
-                    .is_some_and(|key| state.vectors.contains_key(key))
-            }) {
-                SearchCoverage::Hybrid
-            } else if state.retry_at.is_some() {
-                SearchCoverage::LexicalOnly
-            } else if state.running {
-                SearchCoverage::Indexing
-            } else {
-                SearchCoverage::LexicalOnly
-            };
+            let coverage = state.coverage(revision, ids.clone());
             (
                 coverage,
                 state
@@ -224,14 +276,17 @@ impl SemanticSearch {
         if coverage != SearchCoverage::Hybrid {
             return (coverage, HashMap::new());
         }
-        let Some(vector) =
-            remembered.or_else(|| self.gateway.vectors(&[text], "query").ok()?.pop())
-        else {
+        let Some(vector) = remembered.or_else(fetch) else {
             return (SearchCoverage::LexicalOnly, HashMap::new());
         };
         let Ok(mut state) = self.state.lock() else {
             return (SearchCoverage::LexicalOnly, HashMap::new());
         };
+        // The gateway call releases the lock. Never label an old snapshot as
+        // hybrid after the catalogue or its complete vector set changed.
+        if state.coverage(revision, ids.clone()) != SearchCoverage::Hybrid {
+            return (SearchCoverage::LexicalOnly, HashMap::new());
+        }
         let scores = ids
             .filter_map(|id| {
                 relevant(state.vectors.get(state.keys.get(id)?)?, &vector).map(|score| (id, score))
@@ -246,8 +301,8 @@ fn index(
     cache: &Path,
     shared: &Mutex<State>,
     revision: &str,
-    gateway: &Gateway,
     documents: &[(String, Key, String)],
+    mut vectors_for: impl FnMut(&[&str]) -> Result<Vec<Vector>, ()>,
 ) -> Result<(), ()> {
     if std::fs::symlink_metadata(cache)
         .is_ok_and(|entry| !entry.is_file() || entry.file_type().is_symlink())
@@ -290,7 +345,10 @@ fn index(
             return Ok(());
         }
         let texts: Vec<_> = batch.iter().map(|(_, _, text)| text.as_str()).collect();
-        let reply = gateway.vectors(&texts, "document")?;
+        let reply = vectors_for(&texts)?;
+        if reply.len() != batch.len() || shared.lock().map_err(|_| ())?.revision != revision {
+            return Err(());
+        }
         for ((_, key, _), vector) in batch.iter().zip(&reply) {
             append(&mut file, key, vector)?;
         }
@@ -320,6 +378,19 @@ fn read_cache(
         file.write_all(CACHE_HEADER).map_err(|_| ())?;
         return Ok(HashMap::new());
     }
+    // A crash during first creation can leave a strict prefix of our header.
+    // This cache is derived; only the recognized prefix is safe to rebuild.
+    if size < CACHE_HEADER.len() as u64 {
+        let mut prefix = vec![0; usize::try_from(size).map_err(|_| ())?];
+        file.read_exact(&mut prefix).map_err(|_| ())?;
+        if !CACHE_HEADER.starts_with(&prefix) {
+            return Err(());
+        }
+        file.set_len(0).map_err(|_| ())?;
+        file.rewind().map_err(|_| ())?;
+        file.write_all(CACHE_HEADER).map_err(|_| ())?;
+        return Ok(HashMap::new());
+    }
     if size > MAX_CACHE_BYTES || file.read_exact(&mut header).is_err() || header != CACHE_HEADER {
         return Err(());
     }
@@ -346,7 +417,9 @@ fn read_cache(
         }
     }
     let end = CACHE_HEADER.len() as u64 + complete * RECORD_BYTES as u64;
-    file.set_len(end).map_err(|_| ())?;
+    if size != end {
+        file.set_len(end).map_err(|_| ())?;
+    }
     file.seek(SeekFrom::Start(end)).map_err(|_| ())?;
     Ok(loaded)
 }
@@ -364,6 +437,194 @@ fn append(file: &mut File, key: &Key, vector: &[f32]) -> Result<(), ()> {
 mod tests {
     use super::*;
 
+    fn descriptor(id: &str, body: &str) -> (String, Key, String) {
+        (
+            id.to_owned(),
+            Sha256::digest(body.as_bytes()).into(),
+            body.to_owned(),
+        )
+    }
+
+    fn unit_vector(dimension: usize) -> Vector {
+        let mut vector = vec![0.0; DIMENSIONS];
+        vector[dimension] = 1.0;
+        vector
+    }
+
+    #[test]
+    fn interrupted_index_reuses_complete_vectors_then_adds_updates_and_retires_cards() {
+        let path = std::env::temp_dir().join(format!("forge-eg2-retry-{}.bin", std::process::id()));
+        assert!(!path.exists());
+        let search = SemanticSearch::test_stub();
+        let mut first: Vec<_> = (0..17)
+            .map(|i| descriptor(&format!("item-{i}"), &format!("shape-{i}")))
+            .collect();
+        first.push(descriptor("alias", "shape-0"));
+        search.state.lock().unwrap().begin("a", &first);
+        let all = || first.iter().map(|(id, _, _)| id.as_str());
+        let index_a = |texts: &[&str]| {
+            assert_eq!(texts.len(), 16);
+            vec![unit_vector(0); texts.len()]
+        };
+        let mut batches = 0;
+        assert!(
+            index(&path, &search.state, "a", &first, |texts| {
+                batches += 1;
+                if batches == 2 {
+                    assert_eq!(texts, ["shape-16"]);
+                    return Err(());
+                }
+                Ok(index_a(texts))
+            })
+            .is_err()
+        );
+        assert_eq!(batches, 2);
+        assert_eq!(
+            search.catalogue_coverage("a", all()),
+            SearchCoverage::Indexing
+        );
+        search.state.lock().unwrap().running = false;
+        assert_eq!(
+            search.catalogue_coverage("a", all()),
+            SearchCoverage::LexicalOnly
+        );
+        assert_eq!(
+            search.catalogue_coverage("a", ["alias", "item-0"].into_iter()),
+            SearchCoverage::Hybrid
+        );
+        let resumed = SemanticSearch::test_stub();
+        resumed.state.lock().unwrap().begin("a", &first);
+        index(&path, &resumed.state, "a", &first, |texts| {
+            assert_eq!(texts, ["shape-16"]);
+            Ok(vec![unit_vector(1)])
+        })
+        .unwrap();
+        assert_eq!(
+            resumed.catalogue_coverage("a", all()),
+            SearchCoverage::Hybrid
+        );
+        let mut second = first[1..].to_vec();
+        second[0] = descriptor("item-1", "different");
+        second.push(descriptor("new", "added"));
+        resumed.state.lock().unwrap().begin("b", &second);
+        index(&path, &resumed.state, "b", &second, |texts| {
+            assert_eq!(texts, ["different", "added"]);
+            Ok(vec![unit_vector(1), unit_vector(1)])
+        })
+        .unwrap();
+        let current = || second.iter().map(|(id, _, _)| id.as_str());
+        assert_eq!(
+            resumed.catalogue_coverage("a", all()),
+            SearchCoverage::LexicalOnly
+        );
+        assert_eq!(
+            resumed.catalogue_coverage("b", current()),
+            SearchCoverage::Hybrid
+        );
+        let (coverage, matched) =
+            resumed.scores_with("b", "new", current(), || Some(unit_vector(1)));
+        assert_eq!(coverage, SearchCoverage::Hybrid);
+        assert_eq!(matched.len(), 3);
+        assert!(
+            ["item-1", "item-16", "new"]
+                .iter()
+                .all(|id| matched.contains_key(*id))
+        );
+        assert!(!matched.contains_key("item-0"));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            (CACHE_HEADER.len() + 19 * RECORD_BYTES) as u64
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn empty_selection_and_stale_index_reply_cannot_announce_hybrid_results() {
+        let path = std::env::temp_dir().join(format!("forge-eg2-race-{}.bin", std::process::id()));
+        assert!(!path.exists());
+        let search = SemanticSearch::test_stub();
+        let old = [descriptor("a", "old")];
+        search.state.lock().unwrap().begin("v1", &old);
+        assert_eq!(
+            search.catalogue_coverage("v1", std::iter::empty()),
+            SearchCoverage::LexicalOnly
+        );
+        let response =
+            search.scores_with("v1", "old", std::iter::empty(), || panic!("empty search"));
+        assert_eq!(response.0, SearchCoverage::LexicalOnly);
+        assert!(
+            index(&path, &search.state, "v1", &old, |_| {
+                search
+                    .state
+                    .lock()
+                    .unwrap()
+                    .begin("v2", &[descriptor("a", "new")]);
+                Ok(vec![unit_vector(0)])
+            })
+            .is_err()
+        );
+        assert_eq!(
+            search.catalogue_coverage("v2", ["a"].into_iter()),
+            SearchCoverage::Indexing
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            CACHE_HEADER.len() as u64
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn query_never_reports_hybrid_when_catalogue_changes_during_gateway_request() {
+        let search = SemanticSearch::test_stub();
+        let key = [7; 32];
+        let mut vector = vec![0.0; DIMENSIONS];
+        vector[0] = 1.0;
+        {
+            let mut state = search.state.lock().unwrap();
+            state.revision = "old".into();
+            state.keys.insert("object".into(), key);
+            state.vectors.insert(key, vector.clone());
+        }
+        assert_eq!(
+            search.catalogue_coverage("old", ["object", "missing"].into_iter()),
+            SearchCoverage::LexicalOnly
+        );
+        assert_eq!(
+            search.catalogue_coverage("old", ["object"].into_iter()),
+            SearchCoverage::Hybrid
+        );
+        assert_eq!(
+            search.catalogue_coverage("new", ["object"].into_iter()),
+            SearchCoverage::LexicalOnly
+        );
+        search.state.lock().unwrap().running = true;
+        assert_eq!(
+            search.catalogue_coverage("old", ["object", "missing"].into_iter()),
+            SearchCoverage::Indexing
+        );
+        search.state.lock().unwrap().running = false;
+        let ids = || std::iter::once("object");
+        let (coverage, scores) = search.scores_with("different", "arche", ids(), || {
+            panic!("stale revision must not contact the gateway")
+        });
+        assert_eq!(coverage, SearchCoverage::LexicalOnly);
+        assert!(scores.is_empty());
+        let (coverage, scores) = search.scores_with("old", "arche", ids(), || Some(vector.clone()));
+        assert_eq!(coverage, SearchCoverage::Hybrid);
+        assert_eq!(scores.get("object"), Some(&1.0));
+        search.state.lock().unwrap().latest_query = None;
+        let (coverage, scores) = search.scores_with("old", "arche", ids(), || {
+            let mut state = search.state.lock().unwrap();
+            state.revision = "new".into();
+            state.keys.clear();
+            state.vectors.clear();
+            Some(vector)
+        });
+        assert_eq!(coverage, SearchCoverage::LexicalOnly);
+        assert!(scores.is_empty());
+    }
+
     #[test]
     fn cosine_threshold_rejects_neighbors_below_cutoff() {
         let vector = |cosine: f32| {
@@ -377,6 +638,36 @@ mod tests {
         assert!(relevant(&vector(0.689), &query).is_none());
         assert_eq!(relevant(&vector(0.69), &query), Some(0.69));
         assert!(!valid(&vector(f32::NAN)));
+    }
+
+    #[test]
+    fn interrupted_cache_header_recovers_only_a_valid_prefix() {
+        let path =
+            std::env::temp_dir().join(format!("forge-eg2-header-test-{}.bin", std::process::id()));
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&CACHE_HEADER[..5]).unwrap();
+        file.rewind().unwrap();
+        assert!(read_cache(&mut file, &[]).unwrap().is_empty());
+        file.rewind().unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, CACHE_HEADER);
+        file.set_len(0).unwrap();
+        file.rewind().unwrap();
+        file.write_all(b"wrong").unwrap();
+        file.rewind().unwrap();
+        assert!(read_cache(&mut file, &[]).is_err());
+        file.rewind().unwrap();
+        bytes.clear();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"wrong");
+        drop(file);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

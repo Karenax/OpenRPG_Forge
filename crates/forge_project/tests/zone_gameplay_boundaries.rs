@@ -24,6 +24,7 @@ fn profile() -> RulesProfile {
         max_stamina: 100,
         max_action_receipts: 512,
         max_events_per_tick: 128,
+        environment: None,
     }
 }
 
@@ -59,11 +60,13 @@ fn actors(player: EntityId, villager: EntityId, dialogue: EntityId) -> Vec<Actor
 fn items(key: EntityId, reward: EntityId) -> Vec<ItemDefinition> {
     vec![
         ItemDefinition {
+            rules: None,
             id: key,
             name: "Key".into(),
             max_stack: 2,
         },
         ItemDefinition {
+            rules: None,
             id: reward,
             name: "Reward".into(),
             max_stack: 1,
@@ -144,6 +147,7 @@ fn gameplay(area_id: AreaId) -> GameplayDocument {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,

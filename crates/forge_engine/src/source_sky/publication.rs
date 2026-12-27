@@ -39,6 +39,17 @@ impl Clock {
         })
     }
 
+    /// Changing a reviewed zone setting must neither replace the acquired sky
+    /// nor advance the new pose before its first completed readback.
+    pub(crate) fn retarget(&mut self, target: solar::Settings) -> Result<(), String> {
+        solar::Clock::new(target)?;
+        if self.target != target {
+            self.target = target;
+            self.applied = self.source.settings() == target;
+        }
+        Ok(())
+    }
+
     pub fn advance(&mut self, delta: f64) -> Result<Step, String> {
         if !delta.is_finite() || delta < 0.0 {
             return Err("Invalid solar publication delta".into());
@@ -265,6 +276,45 @@ pub fn validate_camera_height(camera_y: f64) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{source_lighting::SceneLighting, visual_valley::VisualValleySun};
+
+    #[test]
+    fn retarget_waits_for_both_solar_readbacks_and_can_restore_the_initial_clock() {
+        let noon = solar::Settings {
+            hours: 12.0,
+            ..default()
+        };
+        let acquired = solar::Clock::new(noon).unwrap().frame().sun.as_vec3();
+        let mut clock = Clock::from_acquired(noon, noon, acquired).unwrap();
+        let night = solar::Settings { hours: 0.0, ..noon };
+        clock.retarget(night).unwrap();
+        assert!(!clock.ready());
+        assert_eq!(
+            clock.advance(0.1).unwrap().frame.hours.to_bits(),
+            12_f64.to_bits()
+        );
+        clock.acknowledge_readback();
+        let step = clock.advance(0.1).unwrap();
+        assert!(step.changed && step.frame.night > 0.9);
+        assert!(!clock.ready());
+        clock.acknowledge_readback();
+        assert!(clock.ready());
+        assert!(!clock.advance(0.1).unwrap().changed);
+        assert!(
+            clock
+                .retarget(solar::Settings {
+                    hours: f64::NAN,
+                    ..noon
+                })
+                .is_err()
+        );
+        assert!(clock.ready());
+        clock.retarget(noon).unwrap();
+        assert!(!clock.ready());
+        let again = clock.advance(0.1).unwrap();
+        assert!(again.changed && again.frame.night < 0.1);
+        clock.acknowledge_readback();
+        assert!(clock.ready());
+    }
 
     #[test]
     fn solar_sync_only_changes_its_sun_and_skips_identical_frames() {

@@ -35,6 +35,24 @@ pub struct RiverProjection {
     pub waters: Vec<(EntityId, WaterDocument)>,
 }
 
+/// Terrain and vegetation for runtime adapters, including authored river cuts.
+/// Preserve the exact legacy document when the zone contains no rivers.
+pub fn effective_terrain(
+    head: &ZoneAuthoringHead,
+) -> Result<(TerrainDocument, Option<forge_project::VegetationDocument>), String> {
+    let (terrain, vegetation) = head.effective()?;
+    if head
+        .corrections
+        .rivers
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return Ok((terrain, vegetation));
+    }
+    Ok((project(head)?.terrain, vegetation))
+}
+
 /// A conflicting manual height change rejects the entire projection. No source
 /// is changed, no partial output is returned, and no runtime readiness is implied.
 pub fn project(head: &ZoneAuthoringHead) -> Result<RiverProjection, String> {

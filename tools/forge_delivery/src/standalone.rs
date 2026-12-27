@@ -2,6 +2,7 @@
 use crate::{Result, archive, install, manifest, module_runtime, orpmod};
 pub use forge_core::ProjectId;
 use forge_core::{AreaId, ContentHash, ModuleId, bytes_sha256};
+use forge_gameplay::linked_solo;
 use forge_gameplay::native_storage::{self, GameStorage};
 use forge_project::{
     authoring::playtest::PlaytestSnapshot,
@@ -18,6 +19,7 @@ use std::{
 };
 
 pub struct VerifiedGameApplication {
+    root: PathBuf,
     descriptor: manifest::Descriptor,
     product: manifest::Product,
     game: DerivedGameManifest,
@@ -59,6 +61,9 @@ pub struct GameViewModule {
 pub struct GameViewZone {
     pub name: String,
     pub selection: crate::installed_modules::ModuleSelection,
+    /// A linked save stays anchored at selection; only the validated resident is displayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resident_area_id: Option<AreaId>,
     pub resume: ResumeAvailability,
     /// None means the pending request could not be inspected safely.
     pub pending_resume: Option<bool>,
@@ -109,6 +114,7 @@ impl VerifiedGameApplication {
         let presentation = crate::game_presentation::read(root, game.configuration(), &descriptor)?;
         let product = product.clone();
         Ok(Self {
+            root: root.to_owned(),
             descriptor,
             product,
             game,
@@ -140,6 +146,41 @@ impl VerifiedGameApplication {
             .files
             .iter()
             .any(|entry| entry.path == manifest::LOCAL_COOPERATIVE_MARKER && entry.sha256 == marker)
+    }
+
+    /// Returns the entry edge only for a single route or exactly reciprocal pair.
+    pub(crate) fn solo_entry_edge(
+        module: &ModulePackageManifest,
+        entry: AreaId,
+    ) -> Option<(forge_project::module_package::ModulePassage, bool)> {
+        match module.passages.as_slice() {
+            [one] if one.source == entry => Some((*one, false)),
+            [a, b]
+                if a.source == entry && b.source == a.destination && b.destination == a.source =>
+            {
+                Some((*a, true))
+            }
+            [a, b]
+                if b.source == entry && a.source == b.destination && a.destination == b.source =>
+            {
+                Some((*b, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Call only after verifying the installed closure. A coop game's cards
+    /// still open individually in solo, even if its authored route has links.
+    pub(crate) fn allows_linked_solo(
+        &self,
+        selection: crate::installed_modules::ModuleSelection,
+        module: &ModulePackageManifest,
+    ) -> bool {
+        !self.allows_local_cooperation()
+            && self.entry() == selection
+            && self.game().game_id() == module.project_id
+            && module.module_id == selection.module_id
+            && Self::solo_entry_edge(module, selection.area_id).is_some()
     }
 
     #[must_use]
@@ -178,8 +219,38 @@ impl VerifiedGameModule {
         self.module.module_id
     }
 
+    pub(crate) const fn module_manifest(&self) -> &ModulePackageManifest {
+        &self.module
+    }
+
     pub(crate) fn has_passages(&self) -> bool {
         !self.module.passages.is_empty()
+    }
+
+    /// Solo V1 admits a single directed door, in the entry module. In
+    /// particular a cycle or a second link must never turn into a no-op door.
+    pub(crate) fn require_solo_route(&self, game: &DerivedGameManifest) -> Result<()> {
+        if !self.has_passages() {
+            return Ok(());
+        }
+        let configuration = game.configuration();
+        let (link, _) =
+            VerifiedGameApplication::solo_entry_edge(&self.module, configuration.entry.area_id)
+                .ok_or(
+                    "Le passage solo doit relier le départ et, si présent, une porte de retour.",
+                )?;
+        if game.game_id() != self.module.project_id
+            || configuration.entry.module_id != self.module_id()
+            || configuration.entry.area_id != link.source
+            || !configuration.contents.iter().any(|content| {
+                content.module_id == self.module_id()
+                    && content.areas.contains(&link.source)
+                    && content.areas.contains(&link.destination)
+            })
+        {
+            return Err("Le passage solo doit relier le départ du jeu à une autre carte du même module sélectionné.".into());
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -215,7 +286,7 @@ pub fn verify_snapshot(
     verified_snapshot(root, snapshot).map(|(application, _)| application)
 }
 
-fn verified_snapshot(
+pub(crate) fn verified_snapshot(
     root: &Path,
     snapshot: &install::Snapshot,
 ) -> Result<(VerifiedGameApplication, Vec<VerifiedGameModule>)> {
@@ -594,14 +665,22 @@ pub fn game_view_for_profile(
             let mut zones = Vec::with_capacity(content.areas.len());
             for area_id in &content.areas {
                 let (name, zone) = module_runtime::admitted_zone(&root, &module.module, *area_id)?;
-                let (pending_resume, resume) =
-                    inspect_resume(&save_root, content.module_id, *area_id, &zone)?;
+                let selection = crate::installed_modules::ModuleSelection {
+                    module_id: content.module_id,
+                    area_id: *area_id,
+                };
+                let (pending_resume, resume, resident_area_id) = inspect_resume(
+                    &save_root,
+                    &root,
+                    module,
+                    *area_id,
+                    &zone,
+                    application.allows_linked_solo(selection, &module.module),
+                )?;
                 zones.push(GameViewZone {
                     name,
-                    selection: crate::installed_modules::ModuleSelection {
-                        module_id: content.module_id,
-                        area_id: *area_id,
-                    },
+                    selection,
+                    resident_area_id,
                     resume,
                     pending_resume,
                 });
@@ -627,10 +706,13 @@ pub fn game_view_for_profile(
 
 fn inspect_resume(
     save_root: &Path,
-    module: ModuleId,
+    package: &Path,
+    verified: &VerifiedGameModule,
     area: AreaId,
     zone: &ZoneEditSession,
-) -> Result<(Option<bool>, ResumeAvailability)> {
+    linked_allowed: bool,
+) -> Result<(Option<bool>, ResumeAvailability, Option<AreaId>)> {
+    let module = verified.module_id();
     let directory = save_root.join(module.to_string()).join(area.to_string());
     if let Err(error) = manifest::safe_chain(&directory) {
         eprintln!("Cannot inspect saved-game directory: {error}");
@@ -639,6 +721,7 @@ fn inspect_resume(
             ResumeAvailability::Unavailable {
                 reason: "Impossible de vérifier les sauvegardes de cette carte.".into(),
             },
+            None,
         ));
     }
     let pending = match native_storage::has_pending_resume(save_root, module, area) {
@@ -650,31 +733,77 @@ fn inspect_resume(
                 ResumeAvailability::Unavailable {
                     reason: "Impossible de vérifier la demande de reprise.".into(),
                 },
+                None,
             ));
         }
     };
-    let source = zone.head().content_hash()?;
-    let snapshot = PlaytestSnapshot::from_zone(zone.head(), source)?;
-    let Some(document) = snapshot.gameplay() else {
-        return Ok((pending, ResumeAvailability::Absent));
-    };
-    let checked = (|| {
-        let Some(storage) = GameStorage::open_existing(save_root, document)? else {
+    let checked = (|| -> Result<_> {
+        let Some(linked) = linked_solo::is_linked_slot(save_root, module, area)? else {
+            // An orphaned request still blocks a fresh start through pending_resume.
             return Ok(None);
         };
-        storage.resume_candidate(document, source, false)
+        if linked {
+            if !linked_allowed {
+                return Err(
+                    "Ce jeu installé ne propose plus le passage de cette sauvegarde.".into(),
+                );
+            }
+            let route = crate::installed_modules::linked::from_admitted_route(
+                package,
+                &verified.module,
+                save_root,
+                area,
+                verified.transport_revision(),
+            )?
+            .ok_or("Le passage de cette sauvegarde n’existe plus.")?;
+            let (hash, resident) = match route {
+                crate::installed_modules::linked::AdmittedSoloRoute::OneWay(rules) => {
+                    let storage = linked_solo::Storage::open_existing(save_root, &rules)?
+                        .ok_or("Cette sauvegarde n’est plus disponible.")?;
+                    (
+                        storage.hash().ok_or("Sauvegarde sans empreinte.")?,
+                        storage.resident()?.document().area_id,
+                    )
+                }
+                crate::installed_modules::linked::AdmittedSoloRoute::RoundTrip(rules) => {
+                    let storage = forge_gameplay::linked_solo_v2::StorageV2::open_existing(
+                        save_root, &rules,
+                    )?
+                    .ok_or("Cette sauvegarde n’est plus disponible.")?;
+                    (
+                        storage.hash().ok_or("Sauvegarde sans empreinte.")?,
+                        storage.resident()?.document().area_id,
+                    )
+                }
+            };
+            return Ok(Some((hash, Some(resident))));
+        }
+        let source = zone.head().content_hash()?;
+        let snapshot = PlaytestSnapshot::from_zone(zone.head(), source)?;
+        let document = snapshot
+            .gameplay()
+            .ok_or("Cette carte ne contient plus de partie à reprendre.")?;
+        let storage = GameStorage::open_existing(save_root, document)?
+            .ok_or("Cette sauvegarde n’est plus disponible.")?;
+        let hash = storage
+            .resume_candidate(document, source, false)?
+            .ok_or("Cette sauvegarde n’est plus disponible.")?;
+        Ok(Some((hash, None)))
     })();
-    let resume = match checked {
-        Ok(Some(saved_hash)) => ResumeAvailability::Ready { saved_hash },
-        Ok(None) => ResumeAvailability::Absent,
+    let (resume, resident) = match checked {
+        Ok(Some((saved_hash, resident))) => (ResumeAvailability::Ready { saved_hash }, resident),
+        Ok(None) => (ResumeAvailability::Absent, None),
         Err(error) => {
             eprintln!("Cannot validate saved game: {error}");
-            ResumeAvailability::Unavailable {
-                reason: "Impossible de vérifier la sauvegarde.".into(),
-            }
+            (
+                ResumeAvailability::Unavailable {
+                    reason: "Impossible de vérifier la sauvegarde.".into(),
+                },
+                None,
+            )
         }
     };
-    Ok((pending, resume))
+    Ok((pending, resume, resident))
 }
 
 /// Import one committed save from an installed v1 module into its exported game.
@@ -949,6 +1078,29 @@ pub fn validate_game_closure(
         let selected_areas: BTreeSet<_> = selected.areas.iter().copied().collect();
         if actual.len() != module.zones.len() || actual != selected_areas {
             return Err("Selected and delivered module areas differ".into());
+        }
+        if verified.has_passages() && !application.allows_local_cooperation() {
+            verified.require_solo_route(&application.game)?;
+            let executable = |key: &str| {
+                application
+                    .product
+                    .apps
+                    .get(key)
+                    .map(|launch| launch.executable.as_str())
+                    .ok_or("Missing solo passage application")
+            };
+            crate::game_builder::require_solo_passage_kit(
+                &application.root,
+                executable("launcher")?,
+                executable("module-game")?,
+            )?;
+            if verified.module.passages.len() == 2 {
+                crate::game_builder::require_solo_roundtrip_kit(
+                    &application.root,
+                    executable("launcher")?,
+                    executable("module-game")?,
+                )?;
+            }
         }
     }
     Ok(())

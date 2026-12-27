@@ -136,6 +136,42 @@ fn loads_the_proving_grounds_bundle_in_read_only_mode() {
 }
 
 #[test]
+fn external_tileset_is_listed_without_claiming_a_playable_import() {
+    let fixture = committed_fixture_bundle();
+    let before = tree_hashes(&fixture);
+    let imported = load_bundle(&fixture).unwrap();
+    let diagnostic = imported
+        .diagnostics
+        .iter()
+        .find(|item| item["code"] == "MODULE_TILESET_EXTERNAL")
+        .expect("external tileset must be reported");
+    assert_eq!(diagnostic["resource"], "tno01.set");
+    assert_eq!(diagnostic["status"], "manual");
+    assert!(!imported.report.complete);
+    assert!(!imported.report.playable);
+    assert_eq!(tree_hashes(&fixture), before);
+}
+
+#[test]
+fn unsupported_bundle_version_is_reported_without_changing_the_copy() {
+    let destination = unique_temp_dir();
+    copy_directory(&committed_fixture_bundle(), &destination);
+    let manifest = destination.join("manifest.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value["schemaVersion"] = "module-migration-bundle@unsupported".into();
+    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = tree_hashes(&destination);
+    let error = load_bundle(&destination).unwrap_err();
+    assert!(
+        matches!(error, forge_aurora_bridge::BridgeError::UnsupportedVersion(ref version)
+        if version == "module-migration-bundle@unsupported")
+    );
+    assert_eq!(tree_hashes(&destination), before);
+    fs::remove_dir_all(destination).unwrap();
+}
+
+#[test]
 fn validated_bundle_matches_the_contract_lock() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lock_path = root.join("docs/aurora-bridge/CONTRACT.lock.json");

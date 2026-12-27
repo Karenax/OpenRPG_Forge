@@ -117,11 +117,13 @@ fn add_quest(doc: &mut GameplayDocument) {
     let reward = id("reward");
     doc.items.extend([
         ItemDefinition {
+            rules: None,
             id: lantern,
             name: "Lanterne du port".into(),
             max_stack: 1,
         },
         ItemDefinition {
+            rules: None,
             id: reward,
             name: "Insigne des veilleurs".into(),
             max_stack: 1,
@@ -306,6 +308,7 @@ fn stage(
                 "parameters_sha256": bytes_sha256(b"Idle/first_key/default_node_trs") }]
         }));
         bindings.push(GameplayVisualBinding {
+            animation: None,
             area_id: zone.area_id,
             entity_id: id(name),
             asset: VisualAssetPin {
@@ -316,6 +319,7 @@ fn stage(
         });
     }
     bindings.push(GameplayVisualBinding {
+        animation: None,
         area_id: zone.area_id,
         entity_id: id("pickup"),
         asset: VisualAssetPin {

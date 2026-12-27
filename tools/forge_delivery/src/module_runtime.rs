@@ -12,6 +12,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// Validate the current co-op entry and derive the same two-player session
@@ -99,6 +100,25 @@ pub fn prepare_cooperative_party(
     Ok((session, roster))
 }
 
+/// Observed source of an admitted module, independent from its editable data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleLoadOrigin {
+    InstalledDirectory,
+    ExtractedArchive,
+    CachedArchive,
+    ConcurrentExtraction,
+}
+
+/// Monotonic native timings. These observations never enter a save or a source hash.
+#[derive(Clone, Copy, Debug)]
+pub struct ModuleAdmission {
+    pub origin: ModuleLoadOrigin,
+    pub started: Instant,
+    pub package: Duration,
+    pub zone: Duration,
+    pub source_blobs: Duration,
+}
+
 /// Canonical input and verified source blobs; renderer state is never persisted here.
 pub struct LoadedModuleZone {
     pub package_root: PathBuf,
@@ -106,6 +126,7 @@ pub struct LoadedModuleZone {
     pub archive: Vec<u8>,
     pub zone: ZoneEditSession,
     pub source_blobs: BTreeMap<ContentHash, Vec<u8>>,
+    pub admission: ModuleAdmission,
 }
 
 impl LoadedModuleZone {
@@ -293,6 +314,7 @@ pub fn load(
     area_id: AreaId,
     cache_root: Option<&Path>,
 ) -> Result<LoadedModuleZone> {
+    let started = Instant::now();
     let input = step(
         package_or_directory,
         "resolve absolute input",
@@ -304,10 +326,10 @@ pub fn load(
         manifest::safe_chain(&input),
     )?;
     let input = step(&input, "canonicalize input", fs::canonicalize(&input))?;
-    let (root, module) = if input.is_dir() {
+    let (root, module, origin) = if input.is_dir() {
         let module = step(&input, "admit module directory", admitted_directory(&input))?;
         require_zone(&module, area_id)?;
-        (input, module)
+        (input, module, ModuleLoadOrigin::InstalledDirectory)
     } else {
         cached_archive(
             &input,
@@ -321,14 +343,23 @@ pub fn load(
             )
         })?
     };
+    let package_ready = Instant::now();
     let (archive, zone) = read_zone(&root, &module, area_id)?;
     let selected = module
         .zones
         .iter()
         .find(|zone| zone.area_id == area_id)
         .ok_or("Requested area is absent from this module")?;
+    let zone_ready = Instant::now();
     let source_blobs = read_sources(&root, &module.files, &selected.source_blobs)?;
     Ok(LoadedModuleZone {
+        admission: ModuleAdmission {
+            origin,
+            started,
+            package: package_ready.duration_since(started),
+            zone: zone_ready.duration_since(package_ready),
+            source_blobs: zone_ready.elapsed(),
+        },
         package_root: root,
         manifest: module,
         archive,
@@ -339,7 +370,7 @@ pub fn load(
 
 /// Read only a pinned zone archive from an already admitted module. Callers
 /// must first validate the containing package and its revision.
-fn read_zone(
+pub(crate) fn read_zone(
     root: &Path,
     module: &ModulePackageManifest,
     area_id: AreaId,
@@ -361,15 +392,10 @@ fn read_zone(
         archive_file.sha256,
         forge_project::zone_authoring::MAX_ZONE_HEAD_BYTES,
     )?;
-    step(
-        &root.join(&archive_file.path),
-        "validate selected zone archive",
-        module.validate_zone_archive(area_id, &archive),
-    )?;
     let zone = step(
         &root.join(&archive_file.path),
-        "decode selected zone archive",
-        ZoneEditSession::from_archive_bytes(&archive),
+        "validate selected zone archive",
+        module.open_zone_archive(area_id, &archive),
     )?;
     Ok((archive, zone))
 }
@@ -501,7 +527,7 @@ fn cached_archive(
     input: &Path,
     area: AreaId,
     cache: &Path,
-) -> Result<(PathBuf, ModulePackageManifest)> {
+) -> Result<(PathBuf, ModulePackageManifest, ModuleLoadOrigin)> {
     if !input
         .extension()
         .and_then(|extension| extension.to_str())
@@ -546,7 +572,7 @@ fn cached_archive(
         if actual != expected {
             return Err("Cached module manifest differs from archive".into());
         }
-        return Ok((destination, actual));
+        return Ok((destination, actual, ModuleLoadOrigin::CachedArchive));
     }
     step(
         &parent,
@@ -591,8 +617,13 @@ fn cached_archive(
         if admitted_directory(&destination)? != expected {
             return Err("Concurrent module cache revision differs".into());
         }
+        return Ok((
+            destination,
+            expected,
+            ModuleLoadOrigin::ConcurrentExtraction,
+        ));
     }
-    Ok((destination, expected))
+    Ok((destination, expected, ModuleLoadOrigin::ExtractedArchive))
 }
 
 fn read_pinned(

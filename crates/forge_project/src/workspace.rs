@@ -12,6 +12,7 @@ pub use atomic_publish::publish as publish_no_replace;
 pub mod creator;
 #[cfg(not(target_arch = "wasm32"))]
 mod creator_objects;
+pub mod draft_recovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod export;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,6 +24,8 @@ pub use creator::ModuleCreatorReview;
 pub mod objects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ownership;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recent_projects;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod source_blobs;

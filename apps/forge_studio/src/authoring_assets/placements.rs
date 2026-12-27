@@ -10,13 +10,17 @@ use bevy::{
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 use forge_engine::authoring_buildings::ProjectionRapierColliderHandle;
-use forge_project::{authoring::AuthoringState, zone_authoring::placements::ManualPlacement};
+use forge_project::{
+    authoring::AuthoringState,
+    zone_authoring::placements::{DerivedTexturePlacementPin, ManualPlacement},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
 };
 
 type AssetKey = (forge_core::AssetId, forge_core::ContentHash);
+type DerivedPins = BTreeMap<forge_core::EntityId, DerivedTexturePlacementPin>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CarrierKind {
     Ordinary,
@@ -50,11 +54,16 @@ type DiagnosticNodes<'world, 'state> = Query<
 pub(crate) mod gizmo;
 mod physics_status;
 pub(crate) mod selection;
+pub(super) use physics_status::imported as report_imported_collisions;
 struct Prepared {
     placements: Vec<ManualPlacement>,
     assets: PreparedAssets,
     physics: BTreeMap<forge_core::EntityId, super::source_graph_physics::SourcePhysicsPayload>,
     particles: BTreeMap<forge_core::EntityId, super::source_graph_particles::SourceParticlePayload>,
+    derived: BTreeMap<
+        forge_core::EntityId,
+        forge_engine::source_graph_placement::SourceDerivedAnchorsPayload,
+    >,
 }
 enum Request {
     Clear,
@@ -69,6 +78,7 @@ thread_local! {
     static OBSERVED_SOURCE: Cell<Option<crate::module_resources_acquisition::SourceToken>> = const { Cell::new(None) };
     static ACCEPTED: RefCell<Vec<ManualPlacement>> = const { RefCell::new(Vec::new()) };
     static DESIRED: RefCell<Vec<ManualPlacement>> = const { RefCell::new(Vec::new()) };
+    static DESIRED_PINS: RefCell<DerivedPins> = const { RefCell::new(BTreeMap::new()) };
     static EPOCH: Cell<u64> = const { Cell::new(0) };
     static RESIDENT: RefCell<BTreeMap<AssetKey, (usize, CarrierKind)>> = const { RefCell::new(BTreeMap::new()) };
     static READY: Cell<bool> = const { Cell::new(true) };
@@ -122,7 +132,10 @@ pub(crate) fn ProjectionStatus() -> impl leptos::prelude::IntoView {
     on_cleanup(|| {
         OUTPUT.with(|slot| slot.replace(None));
     });
-    leptos::view! { <output aria-live="polite">{move || status.get()}</output> }
+    leptos::view! {
+        <physics_status::CollisionStatus/>
+        <output aria-live="polite">{move || status.get()}</output>
+    }
 }
 
 pub(super) fn report(message: impl Into<String>) {
@@ -139,7 +152,17 @@ fn current(epoch: u64) -> bool {
     EPOCH.with(Cell::get) == epoch
 }
 
+fn derived_pins(head: Option<&forge_project::zone_authoring::ZoneAuthoringHead>) -> DerivedPins {
+    head.and_then(|head| head.corrections.derived_texture_pins.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .cloned()
+        .map(|pin| (pin.placement, pin))
+        .collect()
+}
+
 pub(crate) fn observe(state: &AuthoringState) {
+    super::scene_wind::observe_look(state.zone_head.as_ref());
     super::scene_wind::observe(
         state
             .zone_head
@@ -191,12 +214,14 @@ pub(crate) fn observe(state: &AuthoringState) {
         .unwrap_or_default();
     ACCEPTED.with(|slot| slot.replace(placements.clone()));
     selection::reconcile(&placements);
-    show_inner(placements, restart);
+    let pins = derived_pins(state.zone_head.as_ref());
+    show_inner(placements, pins, restart);
 }
 
 pub(crate) fn restore() {
     PREVIEW_ACTIVE.with(|slot| slot.set(false));
-    show(ACCEPTED.with(|s| s.borrow().clone()));
+    let pins = ACCEPTED_HEAD.with(|head| derived_pins(head.borrow().as_ref()));
+    show(ACCEPTED.with(|s| s.borrow().clone()), pins);
 }
 
 pub(super) fn desired_imports() -> Vec<ManualPlacement> {
@@ -298,8 +323,9 @@ pub(super) fn desired_fish_props() -> Vec<ManualPlacement> {
 pub(super) fn retry_library() {
     gizmo::cancel();
     let desired = DESIRED.with(|slot| slot.borrow().clone());
+    let pins = ACCEPTED_HEAD.with(|head| derived_pins(head.borrow().as_ref()));
     FAILED.with(|slot| slot.set(true)); // Force repartition after an explicit library replacement.
-    show(desired);
+    show(desired, pins);
 }
 
 /// Current requested placement projection, including a non-applied proposal.
@@ -332,6 +358,19 @@ pub(crate) fn accepted_hash() -> Option<forge_core::ContentHash> {
     ACCEPTED_HASH.with(Cell::get)
 }
 
+pub(crate) fn derived_pin(
+    head: &forge_project::zone_authoring::ZoneAuthoringHead,
+    id: forge_core::EntityId,
+) -> Option<DerivedTexturePlacementPin> {
+    head.corrections
+        .derived_texture_pins
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|pin| pin.placement == id)
+        .cloned()
+}
+
 pub(super) fn preview_active() -> bool {
     PREVIEW_ACTIVE.with(Cell::get)
         || !DESIRED
@@ -353,19 +392,25 @@ pub(crate) fn proposal(
     candidate.version = candidate.corrections.schema_version();
     let objects = super::objects::list(&candidate)?;
     PREVIEW_ACTIVE.with(|slot| slot.set(true));
-    show(objects);
+    let pins = derived_pins(Some(&candidate));
+    show(objects, pins);
     Ok(())
 }
 
-fn show(placements: Vec<ManualPlacement>) {
-    show_inner(placements, false);
+fn show(placements: Vec<ManualPlacement>, pins: DerivedPins) {
+    show_inner(placements, pins, false);
 }
 
-fn show_inner(placements: Vec<ManualPlacement>, force: bool) {
-    if !force && DESIRED.with(|slot| *slot.borrow() == placements) && !FAILED.with(Cell::get) {
+fn show_inner(placements: Vec<ManualPlacement>, pins: DerivedPins, force: bool) {
+    if !force
+        && DESIRED.with(|slot| *slot.borrow() == placements)
+        && DESIRED_PINS.with(|slot| *slot.borrow() == pins)
+        && !FAILED.with(Cell::get)
+    {
         return;
     }
     DESIRED.with(|slot| slot.replace(placements.clone()));
+    DESIRED_PINS.with(|slot| slot.replace(pins.clone()));
     let epoch = EPOCH.with(|slot| {
         let next = slot.get().wrapping_add(1);
         slot.set(next);
@@ -381,7 +426,7 @@ fn show_inner(placements: Vec<ManualPlacement>, force: bool) {
     }
     report("Placements : résolution et vérification du kit local…");
     wasm_bindgen_futures::spawn_local(async move {
-        match prepare(placements, epoch).await {
+        match prepare(placements, pins, epoch).await {
             Ok(prepared) if current(epoch) => {
                 let request = if prepared.placements.is_empty() {
                     Request::Clear
@@ -413,7 +458,11 @@ fn ensure_preparation(
     Ok(())
 }
 
-async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepared, String> {
+async fn prepare(
+    placements: Vec<ManualPlacement>,
+    pins: DerivedPins,
+    epoch: u64,
+) -> Result<Prepared, String> {
     let module_head = if crate::authoring_module_resources::owns_source() {
         Some(accepted_head().ok_or("Aucune carte ouverte")?)
     } else {
@@ -454,15 +503,43 @@ async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepare
                 )
         })
         .collect();
+    if pins
+        .keys()
+        .any(|id| !placements.iter().any(|placement| placement.id == *id))
+    {
+        return Err(
+            "Un placement attesté n’est pas projetable dans ce contexte ; aucune ancre n’est ignorée"
+                .into(),
+        );
+    }
     let (assets, source_keys, mut total) = prepare_geometry(&placements, epoch).await?;
     ensure_preparation(epoch, module_scope)?;
     let budget = placement_budget_bytes();
     let mut physics = BTreeMap::new();
     let mut particles = BTreeMap::new();
+    let mut derived = BTreeMap::new();
     let mut physics_cache = BTreeMap::new();
     let mut particle_cache = BTreeMap::new();
     for placement in &placements {
         ensure_preparation(epoch, module_scope)?;
+        if let Some(pin) = pins.get(&placement.id) {
+            if pin.asset_id != placement.asset_id
+                || pin.reference.model_sha256 != placement.asset_hash
+            {
+                return Err("Ancres attestées différentes du placement sauvegardé".into());
+            }
+            if !source_keys.contains(&(placement.asset_id, placement.asset_hash)) {
+                return Err(
+                    "Les ancres attestées exigent un modèle source ; un modèle ordinaire est refusé"
+                        .into(),
+                );
+            }
+            let payload = super::vault::saved_derived_for_placement(pin)
+                .await
+                .map_err(|error| format!("Ancres attestées refusées : {error}"))?;
+            ensure_preparation(epoch, module_scope)?;
+            derived.insert(placement.id, payload);
+        }
         if let Some(pin) = &placement.physics {
             if !source_keys.contains(&(placement.asset_id, placement.asset_hash)) {
                 return Err("Le paquet physique sauvegardé exige son host source ; aucun remplacement par collision GLB ordinaire.".into());
@@ -510,6 +587,7 @@ async fn prepare(placements: Vec<ManualPlacement>, epoch: u64) -> Result<Prepare
         assets,
         physics,
         particles,
+        derived,
     })
 }
 
@@ -661,6 +739,7 @@ struct Object {
     layout: super::preview::SceneLayout,
     frame: Option<(Vec3, f32)>,
     parts: Vec<Entity>,
+    derived: Option<Box<forge_project::zone_authoring::placements::DerivedTextureReference>>,
 }
 
 #[derive(Component)]
@@ -712,15 +791,35 @@ impl Projection {
     fn retain_reusable(
         &mut self,
         placements: &[ManualPlacement],
+        derived: &BTreeMap<
+            forge_core::EntityId,
+            forge_engine::source_graph_placement::SourceDerivedAnchorsPayload,
+        >,
         commands: &mut Commands,
     ) -> BTreeSet<forge_core::EntityId> {
         let previous = self.objects.iter().map(|object| object.id).collect();
         let mut mutation = ProjectionMutation::default();
-        self.objects.retain(
-            |object| match crate::authoring_placement_reuse::reconciliation_decision(
+        self.objects.retain(|object| {
+            let same_pin = match (object.derived.as_deref(), derived.get(&object.id)) {
+                (None, None) => true,
+                (Some(saved), Some(payload)) => saved == payload.saved.reference.as_ref(),
+                _ => false,
+            };
+            let decision = crate::authoring_placement_reuse::reconciliation_decision(
                 &object.source,
                 placements,
-            ) {
+            );
+            let decision = if same_pin {
+                decision
+            } else {
+                match decision {
+                    crate::authoring_placement_reuse::ReconciliationDecision::Remove => {
+                        crate::authoring_placement_reuse::ReconciliationDecision::Remove
+                    }
+                    _ => crate::authoring_placement_reuse::ReconciliationDecision::Rebuild,
+                }
+            };
+            match decision {
                 crate::authoring_placement_reuse::ReconciliationDecision::Retain => {
                     mutation.retained.push(object.id);
                     true
@@ -735,8 +834,8 @@ impl Projection {
                     mutation.removed.push(object.id);
                     false
                 }
-            },
-        );
+            }
+        });
         let needed = placements
             .iter()
             .map(|p| (p.asset_id, p.asset_hash))
@@ -764,7 +863,7 @@ impl Projection {
             return Err("Cache remplacé pendant la préparation ; réexaminer la proposition");
         }
         self.epoch = EPOCH.with(Cell::get);
-        let previous = self.retain_reusable(&prepared.placements, commands);
+        let previous = self.retain_reusable(&prepared.placements, &prepared.derived, commands);
         self.adopt_assets(prepared.assets, server);
         RESIDENT.with(|slot| {
             slot.replace(
@@ -823,6 +922,10 @@ impl Projection {
             if let Some(handle) = &asset.handle {
                 commands.entity(root).insert(WorldAssetRoot(handle.clone()));
             }
+            let derived = prepared.derived.remove(&placement.id);
+            let derived_reference = derived
+                .as_ref()
+                .map(|payload| Box::new((*payload.saved.reference).clone()));
             if let Some(carrier) = &asset.source {
                 if asset.kind == CarrierKind::Decal {
                     commands
@@ -835,6 +938,7 @@ impl Projection {
                         carrier.clone(),
                         prepared.physics.remove(&placement.id),
                         prepared.particles.remove(&placement.id),
+                        derived,
                     );
                 }
             }
@@ -848,6 +952,7 @@ impl Projection {
                 source: placement,
                 frame: None,
                 parts: Vec::new(),
+                derived: derived_reference,
             });
         }
         self.ready = false;
@@ -889,10 +994,14 @@ fn refresh_sources() {
                 population_owner.filter(|owner| *owner == hash),
             )));
         });
-        if ACCEPTED.with(|slot| *slot.borrow() != objects) || FAILED.with(Cell::get) {
+        if ACCEPTED.with(|slot| *slot.borrow() != objects)
+            || DESIRED_PINS.with(|slot| *slot.borrow() != derived_pins(Some(&head)))
+            || FAILED.with(Cell::get)
+        {
             ACCEPTED.with(|slot| slot.replace(objects.clone()));
             selection::reconcile(&objects);
-            show(objects);
+            let pins = derived_pins(Some(&head));
+            show(objects, pins);
         }
         // Choices include edited batched instances once their population arrives.
         // Their readiness can change while static placements remain identical.
@@ -1012,10 +1121,14 @@ fn update(
             }
             state.ready = true;
             READY.with(|slot| slot.set(current(state.epoch)));
-            report(format!(
+            physics_status::preparing(format!(
                 "{} placements projetés · préparation des collisions demandée ; Jouer attend leur synchronisation.",
                 state.objects.len()
             ));
+            if STATUS.with(|slot| slot.borrow().as_str() == "Placements : chargement 3D en cours…")
+            {
+                report("Modèles de la zone chargés.");
+            }
         }
         Ok(false)
             if time.elapsed_secs_f64() - state.started <= 30.0
@@ -1175,7 +1288,7 @@ fn qualify(
         }
         // A failed source collision declaration must be retried/refused, never
         // skipped next frame because visual framing alone was already cached.
-        object.frame = frame;
+        object.frame = frame.map(|frame| (frame.pivot, frame.distance));
     }
     Ok(state.objects.iter().all(|o| o.frame.is_some()))
 }

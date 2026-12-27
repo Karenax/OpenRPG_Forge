@@ -11,12 +11,14 @@ const MAX_SAVE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy)]
 enum SaveKind {
     Solo,
+    LinkedSolo,
     Cooperative,
 }
 
 impl SaveKind {
     const fn schema(self) -> &'static str {
         match self {
+            Self::LinkedSolo => "forge.solo-linked.zone",
             Self::Solo => "forge.game-save",
             Self::Cooperative => "forge.cooperative-game-save",
         }
@@ -44,7 +46,7 @@ impl GameplayDocument {
 
     fn functional_hash_for(&self, kind: SaveKind) -> Result<ContentHash, GameplayError> {
         match kind {
-            SaveKind::Solo => self.validate()?,
+            SaveKind::Solo | SaveKind::LinkedSolo => self.validate()?,
             SaveKind::Cooperative => {
                 let players = self
                     .actors
@@ -62,6 +64,8 @@ impl GameplayDocument {
         let mut functional = self.clone();
         // Authoring surface visibility never changes the meaning of a saved game.
         functional.creator = None;
+        // VO, translations and mix do not mutate inventory, chronology or quest state.
+        functional.audio = None;
         functional.version = crate::GAMEPLAY_VERSION;
         if let Some(scripting) = &mut functional.scripting {
             for script in &mut scripting.scripts {
@@ -74,6 +78,14 @@ impl GameplayDocument {
             }
         }
         if let Some(simulation) = &mut functional.simulation {
+            if let Some(village) = &mut simulation.village {
+                for resident in village.residents.values_mut() {
+                    resident.protected_line = None;
+                    if let Some(job) = &mut resident.work {
+                        job.occupation.clear();
+                    }
+                }
+            }
             for ability in &mut simulation.abilities {
                 ability.name.clear();
             }
@@ -136,7 +148,32 @@ impl GameplayDocument {
     }
 
     fn save_version(&self) -> u32 {
-        if self.scripting.is_some() || self.cinematics.is_some() {
+        if self
+            .simulation
+            .as_ref()
+            .is_some_and(|simulation| !simulation.door_gestures.is_empty())
+        {
+            return 12;
+        }
+        if self.profile.environment.is_some() {
+            return 11;
+        }
+        if self.village().is_some() {
+            return 10;
+        }
+        if self.cinematics.as_ref().is_some_and(|c| c.version == 2) {
+            return 9;
+        }
+        if self.items.iter().any(|item| item.rules.is_some()) {
+            return 8;
+        }
+        if self
+            .simulation
+            .as_ref()
+            .is_some_and(|simulation| simulation.party_combat.is_some())
+        {
+            7
+        } else if self.scripting.is_some() || self.cinematics.is_some() {
             6
         } else if self.simulation.is_some() {
             5
@@ -267,10 +304,13 @@ impl GameSession {
                 "state integrity mismatch".into(),
             ));
         }
+        let zone_presence = crate::EncounterPresence::authored(&document);
         let mut session = Self {
+            finale_error: None,
             document,
             source_hash: save.source_hash,
             state: save.state,
+            zone_presence,
         };
         session.validate_state()?;
         if source_hash != session.source_hash {
@@ -312,6 +352,7 @@ impl GameSession {
             if state.vitality > definition.max_vitality
                 || state.stamina > self.document.profile.max_stamina
                 || (state.fleeing && !definition.flees_danger)
+                || (state.experience != 0 && definition.role != ActorRole::Player)
             {
                 return Err(invalid("actor resources invalid"));
             }
@@ -393,6 +434,7 @@ impl GameSession {
         self.validate_inventory_ledger()?;
         self.validate_narrative_state()?;
         self.validate_faction_state()?;
+        self.validate_village_witnesses()?;
         self.validate_simulation_state()?;
         self.validate_script_output_authority()?;
         self.validate_door_projection()?;
@@ -460,6 +502,32 @@ impl GameSession {
                 ));
             }
         }
+        if let Some(narrative) = &self.state.narrative {
+            for (actor, speakers) in &narrative.dialogue_cursors {
+                if !self.state.actors.contains_key(actor) {
+                    return Err(GameplayError::IncompatibleSave(
+                        "personal dialogue cursor names an absent actor".into(),
+                    ));
+                }
+                for (speaker, node) in speakers {
+                    let dialogue = self
+                        .document
+                        .actor(*speaker)
+                        .and_then(|actor| actor.dialogue)
+                        .and_then(|id| self.document.dialogue(id));
+                    if dialogue.is_none_or(|dialogue| {
+                        !dialogue.nodes.iter().any(|candidate| candidate.id == *node)
+                    }) {
+                        return Err(GameplayError::IncompatibleSave(
+                            "personal dialogue cursor invalid".into(),
+                        ));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
+
+pub mod linked_solo;
+pub mod linked_solo_v2;

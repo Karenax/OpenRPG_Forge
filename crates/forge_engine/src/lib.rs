@@ -25,7 +25,8 @@ pub use bridge_crossing_probe::{
 };
 mod capture_readiness;
 pub use capture_readiness::{
-    CaptureReadinessPlugin, RenderReadiness, issued_capture_frame, observe_render_readiness,
+    CaptureReadinessPlugin, RenderReadiness, ScenarioCaptureMarker, issued_capture_frame,
+    observe_render_readiness,
 };
 pub mod amphibious_locomotion;
 #[cfg(feature = "physics-rapier")]
@@ -34,6 +35,7 @@ pub mod amphibious_player;
 #[cfg(feature = "physics-rapier")]
 pub mod cell_streaming;
 pub mod finite_perspective;
+pub mod locomotion_animation;
 mod manual_placement_identity;
 pub mod material_composition;
 #[cfg(any(test, feature = "physics-rapier"))]
@@ -43,6 +45,7 @@ pub mod native_display;
 pub mod render_inventory;
 pub mod sampled_terrain_corrections;
 pub mod scene_camera;
+pub mod scene_look;
 pub mod source_air_haze;
 pub mod source_atmosphere;
 #[cfg(feature = "physics-rapier")]
@@ -165,6 +168,8 @@ pub mod runtime_buildings;
 pub mod runtime_static_admission;
 #[cfg(feature = "physics-rapier")]
 pub mod sampled_terrain_physics;
+#[cfg(feature = "physics-rapier")]
+pub mod scene_geometry_diagnostics;
 #[cfg(feature = "physics-rapier")]
 mod streamed_terrain;
 #[cfg(feature = "physics-rapier")]

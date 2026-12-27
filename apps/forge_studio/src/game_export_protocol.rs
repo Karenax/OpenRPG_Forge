@@ -2,6 +2,41 @@
 use forge_core::{ContentHash, ProjectId};
 use serde::{Deserialize, Serialize};
 
+pub const EXPORT_CANCELLED: &str = "Export annulé. Le dernier paquet valide reste disponible.";
+
+#[must_use]
+pub fn cancellation_message(error: &str) -> Option<&str> {
+    let message = error
+        .strip_prefix("Commande Tauri échouée : ")
+        .unwrap_or(error);
+    (message == EXPORT_CANCELLED).then_some(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_is_distinct_from_a_transport_or_cleanup_failure() {
+        assert_eq!(
+            cancellation_message(EXPORT_CANCELLED),
+            Some(EXPORT_CANCELLED)
+        );
+        assert_eq!(
+            cancellation_message(&format!("Commande Tauri échouée : {EXPORT_CANCELLED}")),
+            Some(EXPORT_CANCELLED)
+        );
+        assert_eq!(
+            cancellation_message("Commande Tauri échouée : permission refusée"),
+            None
+        );
+        assert_eq!(
+            cancellation_message(&format!("{EXPORT_CANCELLED} Nettoyage impossible.")),
+            None
+        );
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameExportRequest {

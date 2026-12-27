@@ -39,7 +39,7 @@ pub fn prepare(module: &LoadedModuleZone) -> Result<Option<Prepared>, String> {
         return Ok(None);
     };
     let head = module.zone.head();
-    let (terrain, vegetation) = head.effective()?;
+    let (terrain, vegetation) = forge_world::river_projection::effective_terrain(head)?;
     let vegetation = vegetation.ok_or("Species require an authored vegetation document")?;
     let imported = vegetation.imported_source.is_some();
     let population_source_hash = if imported {

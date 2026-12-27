@@ -38,7 +38,16 @@ impl AuthoringHost {
         if self.gameplay_module_id() != Some(document.module_id) {
             return Err("Game save module differs from the zone owner".into());
         }
-        let directory = game_directory(&self.root, document.module_id, document.area_id)?;
+        // Validate the payload before creating any storage directories.
+        if let GameSaveRequest::Save { save_json, .. } = &request {
+            GameSession::resume(document.clone(), source, save_json.as_bytes(), false)
+                .map_err(|e| e.to_string())?;
+        }
+        let Some(directory) =
+            game_directory(&self.root, document.module_id, document.area_id, saving)?
+        else {
+            return Ok(GameSaveResponse { saved: None });
+        };
         let store = DocumentStore::open(&directory).map_err(|e| e.to_string())?;
         match request {
             GameSaveRequest::Load { .. } => {
@@ -63,8 +72,6 @@ impl AuthoringHost {
                 save_json,
                 ..
             } => {
-                GameSession::resume(document.clone(), source, save_json.as_bytes(), false)
-                    .map_err(|e| e.to_string())?;
                 let stored_hash = store
                     .save(expected_stored, save_json.as_bytes())
                     .map_err(|e| e.to_string())?;
@@ -84,7 +91,8 @@ fn game_directory(
     root: &Path,
     module: forge_core::ModuleId,
     area: forge_core::AreaId,
-) -> Result<PathBuf, String> {
+    create: bool,
+) -> Result<Option<PathBuf>, String> {
     let mut parent = root.to_path_buf();
     // All components are fixed or validated Forge identities; the frontend supplies no path or slot.
     for component in [
@@ -93,15 +101,32 @@ fn game_directory(
         area.to_string(),
     ] {
         let child = parent.join(component);
-        match fs::create_dir(&child) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        match fs::symlink_metadata(&child) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
+                match fs::create_dir(&child) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
             Err(error) => return Err(error.to_string()),
         }
         let metadata = fs::symlink_metadata(&child).map_err(|e| e.to_string())?;
         let resolved = child.canonicalize().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let is_reparse = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse = false;
         if !metadata.file_type().is_dir()
             || metadata.file_type().is_symlink()
+            || is_reparse
             || resolved.parent() != Some(parent.as_path())
         {
             return Err(
@@ -110,5 +135,5 @@ fn game_directory(
         }
         parent = resolved;
     }
-    Ok(parent)
+    Ok(Some(parent))
 }

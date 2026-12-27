@@ -4349,6 +4349,8 @@ la campagne persistante et le point d’extension LLM. Le
 
 # Gate 9 — Tidewater reproductible par les capacités communes
 
+Le 26 décembre 2026, le propriétaire autorise la [préparation technique des dix fiches REF](ACTIONS_FORGE.md#arbitrages-32). La Gate 9 reste planifiée, sans ouverture ni qualification.
+
 **Planifiée le 7 novembre 2026, non ouverte.** Cette gate suit la numérotation existante ;
 elle ne modifie ni l'ordre ou les critères des gates précédentes, ni l'état courant de
 Gate 7. Son ouverture et son exécution ne sont pas implicites dans cette décision.

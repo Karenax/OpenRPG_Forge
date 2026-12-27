@@ -15,6 +15,24 @@ pub use forge_navigation::{AgentProfile, AreaVolume, PROVIDER_SOURCE_SHA256, Til
 pub(crate) use runtime::{guard, refresh};
 use std::collections::BTreeMap;
 
+/// Editor-only host for the ordinary navigation publication pipeline without gameplay actors.
+/// Install only in a viewport that does not install `GameplayPlugin`.
+pub struct EditorNavigationInspectionPlugin;
+impl Plugin for EditorNavigationInspectionPlugin {
+    fn build(&self, app: &mut App) {
+        use bevy_rapier3d::prelude::PhysicsSet;
+        fn refresh_editor(world: &mut World) {
+            let navigation = world.resource::<NavigationRuntime>();
+            if navigation.inspection.is_some() || !navigation.tiles.is_empty() {
+                refresh(world);
+            }
+        }
+        app.init_resource::<NavigationRuntime>()
+            .init_resource::<NavigationPolicy>()
+            .add_systems(FixedUpdate, refresh_editor.after(PhysicsSet::Writeback));
+    }
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, SystemSet)]
 pub enum NavigationSet {
     Guard,

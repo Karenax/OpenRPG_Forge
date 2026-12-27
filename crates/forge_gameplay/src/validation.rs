@@ -174,6 +174,9 @@ impl GameplayDocument {
     }
 
     fn validate_presentations(&self, ids: &mut BTreeSet<EntityId>) -> Result<(), GameplayError> {
+        if let Some(audio) = &self.audio {
+            audio.validate(self)?;
+        }
         if (self.scripting.is_some() || self.cinematics.is_some()) && self.creator.is_none() {
             return Err(invalid(
                 "presentation requires explicit Creator v2 capabilities",
@@ -218,6 +221,7 @@ impl GameplayDocument {
     fn validate_items(&self) -> Result<(), GameplayError> {
         for item in &self.items {
             text(&item.name, 256)?;
+            item.validate_rules(self)?;
             if item.max_stack == 0 || item.max_stack > 10_000 {
                 return Err(invalid("invalid item stack"));
             }

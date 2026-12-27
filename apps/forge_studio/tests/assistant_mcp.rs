@@ -528,3 +528,196 @@ fn native_validator_and_bounded_inbox_refuse_without_changing_sources() {
     );
     cleanup(&root, host, inbox);
 }
+
+#[test]
+fn controller_read_stage_revoke_and_explicit_approval_preserve_revisions() {
+    use forge_studio_frontend::{
+        assistant_mcp::ToolCall,
+        assistant_mcp_controller::Controller,
+        mcp_protocol::{McpRequest, ScopeRequest},
+    };
+
+    let (root, mut host, inbox) = fixture("controller-revoke");
+    drop(inbox);
+    let original = host.execute(A::Inspect).unwrap().zone_head.unwrap();
+    let before = original.content_hash().unwrap();
+    let scope = ScopeRequest {
+        expected_head: before,
+        selection: Selection {
+            zone_properties: true,
+            ..Selection::default()
+        },
+        region: Region {
+            minimum: Vec3::new(-5.0, -5.0, -5.0),
+            maximum: Vec3::new(5.0, 5.0, 5.0),
+        },
+        assets: None,
+        allow_asset_search: false,
+    };
+    let mut controller = Controller::default();
+    controller.set_transport_open(true);
+    let preview = controller
+        .ui(
+            &mut host,
+            McpRequest::Preview {
+                scope: scope.clone(),
+            },
+        )
+        .unwrap();
+    assert!(!preview.authorized);
+    let hash = preview.context_hash.unwrap();
+    assert!(
+        controller
+            .tool(&mut host, UTC, ToolCall::InspectSelection)
+            .is_err()
+    );
+    controller
+        .ui(
+            &mut host,
+            McpRequest::Authorize {
+                scope: scope.clone(),
+                expected_context_hash: hash,
+            },
+        )
+        .unwrap();
+    let context = controller
+        .tool(&mut host, UTC, ToolCall::InspectSelection)
+        .unwrap();
+    let plan = proposal(&context, "Reviewed");
+    controller
+        .tool(
+            &mut host,
+            UTC,
+            ToolCall::ProposeEdits(Box::new(plan.clone())),
+        )
+        .unwrap();
+    let review = controller.status().unwrap().proposals.remove(0);
+    let unchanged = host.execute(A::Inspect).unwrap().zone_head.unwrap();
+    assert_eq!(unchanged.content_hash().unwrap(), before);
+    assert_eq!(unchanged.revision, original.revision);
+    assert_controller_revoked(
+        &mut controller,
+        &mut host,
+        review.command_id,
+        review.review_hash,
+        before,
+    );
+    let applied = apply_reapproved(
+        &mut controller,
+        &mut host,
+        scope,
+        plan,
+        review.command_id,
+        review.review_hash,
+    );
+    assert_eq!(applied.effective().unwrap().0.name, "Reviewed");
+    assert_ne!(applied.revision, original.revision);
+    assert_eq!(applied.base.terrain, original.base.terrain);
+    drop(controller);
+    drop(host);
+    let absolute = root.canonicalize().unwrap();
+    assert_eq!(
+        absolute.parent(),
+        Some(std::env::temp_dir().canonicalize().unwrap().as_path())
+    );
+    assert!(
+        absolute
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("forge-mcp-")
+    );
+    std::fs::remove_dir_all(absolute).unwrap();
+}
+
+fn assert_controller_revoked(
+    controller: &mut forge_studio_frontend::assistant_mcp_controller::Controller,
+    host: &mut forge_project::authoring::host::AuthoringHost,
+    command_id: forge_core::CommandId,
+    review_hash: forge_core::ContentHash,
+    before: forge_core::ContentHash,
+) {
+    use forge_studio_frontend::{assistant_mcp::ToolCall, mcp_protocol::McpRequest};
+    controller.ui(host, McpRequest::Revoke).unwrap();
+    let denied = controller
+        .ui(
+            host,
+            McpRequest::Apply {
+                command_id,
+                review_hash,
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(denied.contains("révoquée"));
+    assert!(
+        controller
+            .tool(host, UTC, ToolCall::InspectSelection)
+            .is_err()
+    );
+    assert_eq!(
+        host.execute(A::Inspect)
+            .unwrap()
+            .zone_head
+            .unwrap()
+            .content_hash()
+            .unwrap(),
+        before
+    );
+}
+
+fn apply_reapproved(
+    controller: &mut forge_studio_frontend::assistant_mcp_controller::Controller,
+    host: &mut forge_project::authoring::host::AuthoringHost,
+    scope: forge_studio_frontend::mcp_protocol::ScopeRequest,
+    plan: forge_project::assistant::planning::PlanProposal,
+    command_id: forge_core::CommandId,
+    review_hash: forge_core::ContentHash,
+) -> forge_project::zone_authoring::ZoneAuthoringHead {
+    use forge_studio_frontend::{assistant_mcp::ToolCall, mcp_protocol::McpRequest};
+    let preview = controller
+        .ui(
+            host,
+            McpRequest::Preview {
+                scope: scope.clone(),
+            },
+        )
+        .unwrap();
+    controller
+        .ui(
+            host,
+            McpRequest::Authorize {
+                scope,
+                expected_context_hash: preview.context_hash.unwrap(),
+            },
+        )
+        .unwrap();
+    controller
+        .tool(host, UTC, ToolCall::ProposeEdits(Box::new(plan)))
+        .unwrap();
+    let fresh = controller.status().unwrap().proposals.remove(0);
+    assert!(
+        controller
+            .ui(
+                host,
+                McpRequest::Apply {
+                    command_id,
+                    review_hash,
+                }
+            )
+            .is_err()
+    );
+    controller
+        .ui(
+            host,
+            McpRequest::Apply {
+                command_id: fresh.command_id,
+                review_hash: fresh.review_hash,
+            },
+        )
+        .unwrap()
+        .authoring
+        .unwrap()
+        .zone_head
+        .unwrap()
+}

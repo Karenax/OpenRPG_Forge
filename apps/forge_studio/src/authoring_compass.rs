@@ -51,7 +51,7 @@ pub(super) fn CompassHud() -> impl IntoView {
                 <strong>"Repère du terrain"</strong>
                 <span>{move || format!("Vue {:.0}°", heading.get())}</span>
                 <output aria-live="off">{move || match hit.get() {
-                    Some([x, y, z]) => format!("X {x:.1} · Y {y:.1} · Z {z:.1} m"),
+                    Some([x, y, z]) => format!("X {x:.1} · Y {y:.1} · Z {z:.1} m").replace('.', ","),
                     None => "Survolez le terrain pour lire X · Y · Z".into(),
                 }}</output>
             </div>

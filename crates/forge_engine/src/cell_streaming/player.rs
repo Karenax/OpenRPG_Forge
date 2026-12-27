@@ -14,6 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod boundary;
 
+/// Reuse the exact physical limits installed by the single-player host in any
+/// authoritative world that streams the same finite grid.
+#[must_use]
+pub fn physical_boundary_colliders(policy: &CellStreamingPolicy) -> [(Collider, Transform); 4] {
+    boundary::colliders(policy)
+}
+
 #[cfg(test)]
 mod tests;
 

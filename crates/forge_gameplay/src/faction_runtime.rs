@@ -24,6 +24,35 @@ impl GameplayDocument {
 }
 
 impl GameSession {
+    /// Retained reactions in action and event order, paired with the exact
+    /// originating receipt and its recorded local witness. No current
+    /// visibility or inferred knowledge is substituted for the observation.
+    pub fn faction_reaction_explanations(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &crate::GameReceipt,
+            &FactionConsequence,
+            &FactionWitnessReceipt,
+        ),
+    > {
+        self.state.receipts.iter().flat_map(|receipt| {
+            receipt.events.iter().filter_map(move |event| {
+                let GameplayEvent::FactionReaction { change } = event else {
+                    return None;
+                };
+                if change.cause != receipt.request.command_id {
+                    return None;
+                }
+                let witness = receipt
+                    .faction_witnesses
+                    .iter()
+                    .find(|witness| witness.observer == change.observer)?;
+                Some((receipt, change, witness))
+            })
+        })
+    }
+
     #[must_use]
     pub fn personal_relation(&self, observer: EntityId, subject: EntityId) -> Option<i16> {
         self.relation_for_state(&self.state, observer, subject)

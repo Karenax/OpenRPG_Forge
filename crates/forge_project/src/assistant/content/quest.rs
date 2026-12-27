@@ -237,11 +237,13 @@ impl FetchQuestDraft {
             actors: vec![actor(giver, &self.giver, identity("dialogue/giver"))],
             items: vec![
                 ItemDefinition {
+                    rules: None,
                     id: proof,
                     name: self.collection.item_name.clone(),
                     max_stack: self.collection.quantity,
                 },
                 ItemDefinition {
+                    rules: None,
                     id: reward,
                     name: self.reward_name.clone(),
                     max_stack: self.reward_quantity,
@@ -272,6 +274,7 @@ impl FetchQuestDraft {
         };
         let flow = QuestFlow {
             quest,
+            scope: forge_gameplay::QuestScope::Group,
             prerequisites: vec![],
             solutions: vec![QuestSolution {
                 id: identity("solution/collection"),

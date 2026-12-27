@@ -96,6 +96,8 @@ pub(super) struct TileRecord {
     pub stamp: Option<u64>,
     pub observation: NavigationTileObservation,
     pub island: Option<IslandId>,
+    /// Read-only projection of the validated polygon mesh installed in this island.
+    pub diagnostic_triangles: Vec<[[f32; 3]; 3]>,
 }
 pub(super) struct Route {
     pub agent: AgentId,
@@ -131,6 +133,7 @@ pub struct NavigationRuntime {
     pub(super) applied_costs: BTreeSet<u8>,
     pub(super) routes: BTreeMap<EntityId, Route>,
     pub(super) tiles: BTreeMap<TileKey, TileRecord>,
+    pub(super) inspection: Option<TileKey>,
     pub(super) pending: VecDeque<TileInput>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) jobs: Vec<NativeJob>,
@@ -143,7 +146,12 @@ pub struct NavigationRuntime {
 }
 impl Default for NavigationRuntime {
     fn default() -> Self {
-        let profile = AgentProfile::default();
+        Self::with_profile(AgentProfile::default())
+    }
+}
+impl NavigationRuntime {
+    /// Create an empty cache for one validated, immutable zone profile.
+    pub(crate) fn with_profile(profile: AgentProfile) -> Self {
         let mut options =
             ArchipelagoOptions::<ForgeCoordinates>::from_agent_radius(profile.radius_m);
         options.point_sample_distance = PointSampleDistance3d {
@@ -165,6 +173,7 @@ impl Default for NavigationRuntime {
             applied_costs: BTreeSet::new(),
             routes: BTreeMap::new(),
             tiles: BTreeMap::new(),
+            inspection: None,
             pending: VecDeque::new(),
             #[cfg(not(target_arch = "wasm32"))]
             jobs: Vec::new(),
@@ -271,6 +280,50 @@ impl NavigationRuntime {
             .values()
             .map(|tile| tile.observation.clone())
             .collect()
+    }
+
+    /// Only published, current islands contribute geometry. No source geometry is substituted.
+    pub fn diagnostic_triangles(&self) -> impl Iterator<Item = (TileKey, &str, &[[f32; 3]; 3])> {
+        self.tiles
+            .iter()
+            .filter(|(key, tile)| {
+                tile.island.is_some() && self.inspection.is_none_or(|selected| selected == **key)
+            })
+            .flat_map(|(key, tile)| {
+                tile.diagnostic_triangles
+                    .iter()
+                    .map(move |triangle| (*key, tile.observation.source_hash.as_str(), triangle))
+            })
+    }
+
+    /// Reset an actor-free inspection cache when its zone profile changes.
+    pub fn set_inspection_profile(&mut self, profile: AgentProfile) -> Result<(), String> {
+        profile.validate()?;
+        if self.profile != profile {
+            if !self.routes.is_empty() {
+                return Err("cannot replace a live navigation profile".into());
+            }
+            *self = Self::with_profile(profile);
+        }
+        Ok(())
+    }
+
+    /// Request one ordinary runtime tile for the editor camera, using the same agent profile.
+    /// Moving within a tile does not invalidate or regenerate it.
+    pub fn inspect_at(&mut self, point: Option<Vec3>) {
+        self.inspection = point
+            .filter(|point| point.is_finite() && point.abs().max_element() <= 100_000.0)
+            .map(|point| TileKey::at(point.to_array(), self.profile));
+    }
+
+    pub fn inspection_status(&self) -> Option<NavigationStatus> {
+        self.inspection.map(|key| {
+            self.tiles
+                .get(&key)
+                .map_or(NavigationStatus::WaitingForSource, |tile| {
+                    tile.observation.status
+                })
+        })
     }
     #[must_use]
     pub const fn rejected_stale_results(&self) -> u64 {
@@ -497,6 +550,7 @@ impl NavigationRuntime {
         self.routes
             .values()
             .flat_map(|route| route.observation.required_tiles.iter().copied())
+            .chain(self.inspection)
             .collect()
     }
     pub(super) fn invalidate(&mut self, key: TileKey, error: Option<String>) {
@@ -527,6 +581,7 @@ impl NavigationRuntime {
                 self.archipelago.remove_island(island);
             }
             tile.stamp = None;
+            tile.diagnostic_triangles.clear();
             tile.observation.status = NavigationStatus::Stale;
             tile.observation.retained_bytes = 0;
             tile.observation.error = error;
@@ -575,7 +630,8 @@ impl NavigationRuntime {
             let bytes = serde_json::to_vec(&built)
                 .map_err(|error| error.to_string())?
                 .len()
-                .saturating_mul(4);
+                .saturating_mul(4)
+                .saturating_add(built.polygon.polygon_count().saturating_mul(36));
             if retained.saturating_add(bytes) > MAX_CACHE_BYTES {
                 return Err("navigation retained cache byte budget exceeded".into());
             }
@@ -585,6 +641,20 @@ impl NavigationRuntime {
         tile.observation.build_ms = build_ms;
         match prepared {
             Ok((built, valid, bytes)) => {
+                let mesh = &built.polygon;
+                let scale = bevy::math::Vec3::new(mesh.cell_size, mesh.cell_height, mesh.cell_size);
+                tile.diagnostic_triangles = mesh
+                    .polygons
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|indices| {
+                        indices.map(|index| {
+                            (mesh.aabb.min + mesh.vertices[usize::from(index)].as_vec3() * scale)
+                                .to_array()
+                        })
+                    })
+                    .collect();
                 tile.observation.polygons = built.polygon.polygon_count();
                 tile.observation.source_triangles = built.source_triangles;
                 tile.observation.retained_bytes = bytes;

@@ -2,7 +2,8 @@
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { layoutVerdict, secondaryVerdict } from './studio-gold-layout-contract.mjs';
+import { layoutVerdict, secondaryVerdict, documentNavigationVerdict, modelPaletteVerdict, measureNpcMarkerIntersections,
+  measureClosedPaletteTriggerOverlaps, observeNpcMarkerLayout, npcMarkersVerdict } from './studio-gold-layout-contract.mjs';
 import { fullyVisible, presented } from './studio-gold-visibility.mjs';
 import { captureDimensions } from './studio-gold-capture.mjs';
 const [port = '9237', output, label = 'layout', surface = 'main'] = process.argv.slice(2);
@@ -39,7 +40,7 @@ function call(method, params = {}) {
 }
 try {
   const stylesheet = surface === 'library' ? 'asset_library.css' : 'authoring_gold.css';
-  const themeReply = await call('Runtime.evaluate', {
+  const [themeReply, markerReply] = await Promise.all([call('Runtime.evaluate', {
     awaitPromise: true,
     returnByValue: true,
     expression: `(async () => {
@@ -56,8 +57,32 @@ try {
         element.sheet && element.textContent.includes('.forge-workspaces button'));
       return inline ? {source:'inline', text:inline.textContent} : {source:'absent', text:''};
     })()`,
-  });
+  }), surface === 'main' && call('Runtime.evaluate', {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(() => {
+      const presented = ${presented.toString()};
+      const intersections = ${measureNpcMarkerIntersections.toString()};
+      return (${observeNpcMarkerLayout.toString()})(() => {
+        const canvas = document.querySelector('#forge-authoring-canvas');
+        if (!canvas || !presented(canvas)) return {visibleCount: 0, intersections: []};
+        const bounds = canvas.getBoundingClientRect();
+        const clip = {left: Math.max(0, bounds.left), top: Math.max(0, bounds.top),
+          right: Math.min(innerWidth, bounds.right), bottom: Math.min(innerHeight, bounds.bottom)};
+        const markers = [...document.querySelectorAll('.map-npc-markers .map-npc-marker')]
+          .filter(presented)
+          .map(marker => {
+            const rect = marker.getBoundingClientRect();
+            return {id: marker.id, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom};
+          });
+        return {...intersections(markers, clip), viewport: [innerWidth, innerHeight]};
+      });
+    })()`,
+  })]);
   if(themeReply.exceptionDetails) throw new Error('Cannot read rendered theme');
+  if (surface === 'main' && (markerReply.exceptionDetails || markerReply.result?.value === undefined)) {
+    throw new Error('Cannot measure map NPC markers');
+  }
   const theme = themeReply.result.value;
   const sourceTheme = await readFile(new URL('../apps/forge_studio/src/' + stylesheet,import.meta.url),'utf8');
   const hash = value => createHash('sha256').update(value.replace(/\r\n/g,'\n')).digest('hex');
@@ -94,7 +119,7 @@ try {
         pageActions: [...(page?.querySelectorAll('button') ?? [])].map(button => ({
           label: button.textContent, focused: button === focused, blocked: button.getAttribute('aria-disabled') === 'true'
         })),
-        selectedCard: results?.querySelector('.asset-result-card[aria-pressed="true"] .asset-variant')?.textContent,
+        selectedCard: results?.querySelector('.asset-result-card[aria-pressed="true"] strong')?.textContent,
         horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
       };
     }
@@ -112,32 +137,135 @@ try {
     const topicWindow=box('.forge-topic-window');
     const dualScreen=document.querySelector('.authoring-shell')?.dataset.dualScreen==='true';
     const mapOnly=document.querySelector('.authoring-shell')?.dataset.mapOnly==='true';
+    const shell=document.querySelector('.authoring-shell');
+    const documentTabs=document.querySelector('.forge-document-tabs');
+    const returnLinks=document.querySelector('.gameplay-document-links');
+    const backToMap=document.querySelector('.forge-document-heading > button');
+    const returnActions=[...(returnLinks?.querySelectorAll('button,a')??[])].filter(presented);
+    const inFlow=e=>!!e&&!['absolute','fixed'].includes(getComputedStyle(e).position)&&getComputedStyle(e).transform==='none';
+    const tabEvidence=e=>{
+      const r=e.getBoundingClientRect(), container=documentTabs?.getBoundingClientRect();
+      const overflow=documentTabs&&getComputedStyle(documentTabs).overflowX;
+      const contentX=container?r.left-container.left+documentTabs.scrollLeft-documentTabs.clientLeft:0;
+      const horizontallyClipped=!!container&&(r.left<container.left||r.right>container.right);
+      const reachableByHorizontalScroll=presented(e)&&horizontallyClipped&&['auto','scroll'].includes(overflow)
+        &&documentTabs.scrollWidth>documentTabs.clientWidth&&r.width<=documentTabs.clientWidth
+        &&contentX>=-1&&contentX+r.width<=documentTabs.scrollWidth+1
+        &&r.top>=container.top&&r.bottom<=container.bottom;
+      return {key:e.dataset.documentTab,label:e.textContent,current:e.getAttribute('aria-current')==='page',presented:presented(e),fullyVisible:visible(e),reachableByHorizontalScroll,
+        rectangle:{x:r.x,y:r.y,width:r.width,height:r.height}};
+    };
+    const documentNavigation={supported:!!shell?.hasAttribute('data-authoring-document'),zoneOpen:document.documentElement.dataset.forgeZoneOpen==='true',documentKind:shell?.dataset.authoringDocument,
+      tabsPresented:!!documentTabs&&presented(documentTabs),tabsInFlow:inFlow(documentTabs),tabsContainerVisible:!!documentTabs&&visible(documentTabs),
+      tabs:[...document.querySelectorAll('.forge-document-tabs [data-document-tab]')].map(tabEvidence),
+      tabsScroll:documentTabs?{width:documentTabs.clientWidth,scrollWidth:documentTabs.scrollWidth,left:documentTabs.scrollLeft,overflow:getComputedStyle(documentTabs).overflowX}:null,
+      backToMapVisible:!!backToMap&&visible(backToMap),
+      returnLinksExpected:!!returnLinks?.querySelectorAll('button,a').length,
+      returnLinksPresented:!!returnLinks&&presented(returnLinks),returnLinksInFlow:inFlow(returnLinks),
+      returnLinks:returnActions.map(e=>({label:e.textContent,fullyVisible:visible(e)}))};
+    if (documentNavigation.documentKind==='dialogue') {
+      const content=document.querySelector('.forge-content-document');
+      const choices=[...(content?.querySelectorAll('.dialogue-outline ul button[aria-controls="gameplay-dialogue-properties"]')??[])];
+      const firstChoice=choices[0];
+      const centerY=e=>{const r=e.getBoundingClientRect();return r.top+r.height/2;};
+      documentNavigation.dialogueLayout={
+        measuredAtDesktopWidth:innerWidth>=1100,
+        documentScrollTop:content?.scrollTop??null,
+        returnsOnSameRow:!!backToMap&&returnActions.every(e=>Math.abs(centerY(e)-centerY(backToMap))<=2),
+        choiceCount:choices.length,
+        firstChoiceVisible:firstChoice?presented(firstChoice)&&visible(firstChoice):null,
+        firstChoiceEnabled:firstChoice?!firstChoice.matches(':disabled'):null,
+      };
+    }
     const docking=document.querySelector('.forge-topic-window')?.dataset.dock;
     const collapsed=document.querySelector('.forge-topic-window')?.dataset.collapsed==='true';
     const canvasClearOfPanel=!!canvas&&!!topicWindow&&(collapsed||docking==='floating'||canvas.bottom<=topicWindow.y+1||canvas.right<=topicWindow.x+1||canvas.x>=topicWindow.right-1);
     const axisHud=box('.forge-axis-hud'), library=box('.gold-library');
+    const palette=document.querySelector('#studio-model-palette');
+    const libraryOpen=palette ? presented(palette) && palette.open
+      : !!document.querySelector('[data-authoring-tab="objects"]:not([hidden]) .gold-library[open]');
+    const modelPalette=palette ? (() => {
+      const rect=palette.getBoundingClientRect();
+      const isVisible=selector=>{
+        const element=palette.querySelector(selector);
+        return !!element && presented(element) && visible(element);
+      };
+      const filterText=(element,text,isDefault,isSelect=false)=>{
+        if (!element || !presented(element)) return null;
+        const style=getComputedStyle(element);
+        const textStyle=isSelect ? style : getComputedStyle(element,'::placeholder');
+        const context=document.createElement('canvas').getContext('2d');
+        if (!context) return {text,isDefault};
+        context.font=textStyle.font || [textStyle.fontStyle,textStyle.fontWeight,textStyle.fontSize,textStyle.fontFamily].join(' ');
+        const number=css=>Number.parseFloat(css)||0;
+        const textWidth=context.measureText(text).width + [...text].length * number(textStyle.letterSpacing);
+        // A native select keeps space for its arrow in addition to its CSS padding.
+        const indicatorWidth=isSelect && style.appearance!=='none' ? Math.max(16,number(style.fontSize)*1.25) : 0;
+        return {text,isDefault,textWidth,indicatorWidth,
+          availableWidth:element.clientWidth-number(style.paddingLeft)-number(style.paddingRight)-indicatorWidth};
+      };
+      const search=palette.querySelector('input[type="search"]');
+      const category=palette.querySelector('select');
+      const existing=palette.querySelector('.gold-library-tabs button:nth-of-type(2)')?.getAttribute('aria-pressed')==='true';
+      const controls = 'button,input,select,textarea,summary,a[href],[role="button"],[role="slider"]';
+      const regions = [
+        ['world-tools', '.forge-topic-window'],
+        ['tool-band', '.authoring-main-tabs'],
+        ['action-console', '.forge-event-console'],
+      ];
+      const closedTriggerOverlaps = presented(palette) && !libraryOpen
+        ? (${measureClosedPaletteTriggerOverlaps.toString()})(palette.querySelector(':scope > summary'),
+          regions.flatMap(([region, selector]) => [...(document.querySelector(selector)?.querySelectorAll(controls) ?? [])]
+            .map(element => ({ element, region }))),
+          {
+            viewport: { left:0, top:0, right:innerWidth, bottom:innerHeight },
+            presented, style:element => getComputedStyle(element), stackAt:(x,y) => document.elementsFromPoint(x,y),
+          })
+        : null;
+      return {
+        presented:presented(palette),
+        open:libraryOpen,
+        compact:palette.dataset.compact==='true',
+        triggerVisible:isVisible(':scope > summary'),
+        closedTriggerOverlaps,
+        searchVisible:libraryOpen && isVisible('input[type="search"]'),
+        categoryVisible:libraryOpen && isVisible('select'),
+        placeVisible:libraryOpen && isVisible('.gold-library-actions .authoring-primary'),
+        existing,
+        libraryLinkVisible:libraryOpen && isVisible('.asset-library-launch'),
+        filterText:libraryOpen ? {
+          search:filterText(search,search?.placeholder??'',search?.value===''),
+          category:filterText(category,category?.selectedOptions[0]?.textContent.trim()??'',category?.value==='',true),
+        } : null,
+        fullyInsideViewport:rect.left>=0 && rect.top>=0 && rect.right<=innerWidth+1 && rect.bottom<=innerHeight+1,
+        canvasClear:!!canvas&&(canvas.bottom<=rect.y+1||canvas.y>=rect.bottom-1||canvas.right<=rect.x+1||canvas.x>=rect.right-1),
+      };
+    })() : undefined;
+    const eventConsole=box('.forge-event-console');
+    const consoleClearOfCanvas=!!canvas&&!!eventConsole&&canvas.width>0&&eventConsole.height>0
+      &&(canvas.bottom<=eventConsole.y+1||canvas.y>=eventConsole.bottom-1||canvas.right<=eventConsole.x+1||canvas.x>=eventConsole.right-1);
     const axisHudClearOfLibrary=!!axisHud&&(!library?.width||axisHud.bottom<=library.y+1||axisHud.y>=library.bottom-1||axisHud.right<=library.x+1||axisHud.x>=library.right-1);
     const rose = document.querySelector('.forge-compass-cardinals');
     const compass = rose ? {
       heading: document.querySelector('.forge-compass-readout > span')?.textContent,
       transform: getComputedStyle(rose).transform,
     } : null;
-    return {resolution:[innerWidth,innerHeight],devicePixelRatio,screenMetrics,active,tabCount:tabs.length,navigationVisible:tabs.every(visible),panel,canvas,canvasClearOfPanel,docking,dualScreen,mapOnly,
+    return {resolution:[innerWidth,innerHeight],devicePixelRatio,screenMetrics,active,tabCount:tabs.length,navigationVisible:tabs.every(visible),documentNavigation,panel,canvas,canvasClearOfPanel,docking,dualScreen,mapOnly,
       mapModeAction:!!document.querySelector('.forge-map-mode')&&visible(document.querySelector('.forge-map-mode')),
       dockHidden:!document.querySelector('.authoring-main-tabs')?.getClientRects().length,
       panelsHidden:!document.querySelector('.authoring-scene-tree')?.getClientRects().length&&!document.querySelector('.forge-topic-window')?.getClientRects().length,
       viewportShare:canvas?.width/innerWidth,
-      consolePresent:!!box('.forge-event-console')?.height,
+      consolePresent:!!eventConsole?.height,eventConsole,consoleClearOfCanvas,
       compassPresent:!!box('.forge-compass')?.height,
       compass,
       axisHudPresent:!!axisHud?.height,axisHudClearOfLibrary,
-      libraryGeometry:['.gold-library > summary','.gold-library-filters','.atelier-library-results','.gold-asset-cards','.gold-asset-cards button'].map(selector=>{const e=document.querySelector(selector);if(!e)return {selector};const s=getComputedStyle(e);return {selector,...box(selector),margin:s.margin,padding:s.padding,minHeight:s.minHeight,cssHeight:s.height};}),
+      libraryGeometry:['.gold-library > summary','.gold-library-filters','.atelier-library-results','.gold-asset-cards','.gold-asset-cards button','.gold-library-actions'].map(selector=>{const e=document.querySelector(selector);if(!e)return {selector};const s=getComputedStyle(e);return {selector,...box(selector),margin:s.margin,padding:s.padding,minHeight:s.minHeight,cssHeight:s.height};}),
       dock:box('.authoring-main-tabs'),topicWindow:box('.forge-topic-window'),
       dockAncestors:(()=>{let e=document.querySelector('.authoring-main-tabs');const a=[];while(e){const s=getComputedStyle(e);a.push({tag:e.tagName,cls:e.className,position:s.position,top:s.top,bottom:s.bottom,overflow:s.overflow,display:s.display});e=e.parentElement;}return a;})(),
       scene:box('.authoring-scene-tree'),library:box('.gold-library'),
-      libraryOpen:!!document.querySelector('[data-authoring-tab="objects"]:not([hidden]) .gold-library[open]'),
+      libraryOpen,modelPalette,
       horizontalOverflow:document.documentElement.scrollWidth>innerWidth,
-      panelFits:panel.scrollHeight<=panel.clientHeight,
+      panelFits:!presented(document.querySelector('.authoring-panel-scroll')) || panel.scrollHeight<=panel.clientHeight,
       libraryCards:[...document.querySelectorAll('.gold-asset-cards button')].map(e=>({label:e.textContent,fullyVisible:visible(e)})),
       pointEditors:[...document.querySelectorAll('.gold-point-editor')].filter(visible).length,
       primaryActions:[...document.querySelectorAll('[data-primary-action],.forge-workspace-welcome button,.authoring-command-bar button,.atelier-object-workspaces button,.atelier-transform-inspector fieldset > button,.atelier-transform-inspector > button,.atelier-building-controls button')].filter(presented).map(e=>({label:e.textContent,fullyVisible:visible(e)})),
@@ -152,6 +280,12 @@ try {
   })()` });
   if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
   const result = response.result.value;
+  if (surface === 'main') {
+    result.documentNavigationPassed = documentNavigationVerdict(result);
+    result.modelPalettePassed = modelPaletteVerdict(result);
+    result.npcMarkerLayout = markerReply.result.value;
+    result.npcMarkersPassed = npcMarkersVerdict(result);
+  }
   if (surface === 'library' && result.surface !== 'library') throw new Error('Expected the standalone library view');
   if (result.canvas) {
     const {root} = await call('DOM.getDocument', {depth:0});

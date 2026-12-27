@@ -1,5 +1,5 @@
 //! Local desktop configuration, independent from the launching shell and working directory.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs::File,
@@ -17,6 +17,7 @@ const GAME_ENV_NAMES: [&str; 3] = [
     "FORGE_NATIVE_GAME_SESSION_ROOT",
 ];
 static CONFIGURATION: OnceLock<Result<Option<Configuration>, String>> = OnceLock::new();
+static RECENT_AUTHORING_ROOT: OnceLock<Result<Option<PathBuf>, String>> = OnceLock::new();
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +31,7 @@ struct Configuration {
     assistant: Option<AssistantConfiguration>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssistantConfiguration {
     pub base_url: String,
@@ -49,11 +50,34 @@ pub fn assistant() -> Result<AssistantConfiguration, String> {
         return serde_json::from_str(&json)
             .map_err(|_| "Configuration native d'assistant invalide.".into());
     }
-    configuration()?
-        .and_then(|configuration| configuration.assistant.clone())
-        .ok_or_else(|| {
-            "Configurer assistant dans forge-studio.local.json pour utiliser un fournisseur.".into()
-        })
+    let legacy = legacy_assistant()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(directory) = assistant_profiles_directory()?
+        && let (Some(profiles), _) =
+            crate::assistant_profiles_native::read(&directory, legacy.clone())?
+        && let Some(profile) = profiles
+            .profiles
+            .into_iter()
+            .find(|profile| profile.name == profiles.active)
+    {
+        return Ok(profile.configuration);
+    }
+    legacy.ok_or_else(|| {
+        "Configurer assistant dans forge-studio.local.json pour utiliser un fournisseur.".into()
+    })
+}
+
+pub fn legacy_assistant() -> Result<Option<AssistantConfiguration>, String> {
+    Ok(configuration()?.and_then(|configuration| configuration.assistant.clone()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn assistant_profiles_directory() -> Result<Option<PathBuf>, String> {
+    let Some(root) = authoring_root()? else {
+        return Ok(None);
+    };
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    Ok(Some(root.join(".forge").join("assistant-profiles")))
 }
 
 #[derive(Clone, Deserialize)]
@@ -65,16 +89,83 @@ pub struct GameConfiguration {
 }
 
 pub fn game() -> Result<GameConfiguration, String> {
-    if let Some(game) = parse_game_override(
+    let game = if let Some(game) = parse_game_override(
         std::env::var_os(GAME_ENV_NAMES[0]),
         std::env::var_os(GAME_ENV_NAMES[1]),
         std::env::var_os(GAME_ENV_NAMES[2]),
     )? {
-        return Ok(game);
+        game
+    } else {
+        configuration()?
+            .and_then(|c| c.game.clone())
+            .ok_or("Le jeu séparé n’est pas configuré près du Studio.")?
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let author = authoring_root()?.ok_or("Configurer l’espace auteur avant de jouer.")?;
+        validate_game_session_root(&author, &game.session_root)?;
     }
-    configuration()?
-        .and_then(|c| c.game.clone())
-        .ok_or_else(|| "Le jeu séparé n’est pas configuré près du Studio.".into())
+    Ok(game)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_game_session_root(author: &Path, sessions: &Path) -> Result<(), String> {
+    let author = author.canonicalize().map_err(|e| e.to_string())?;
+    if !author.is_dir() {
+        return Err("L’espace auteur doit être un dossier existant.".into());
+    }
+    let sessions = prospective_directory(sessions)?;
+    // Session snapshots and logs live under sessions, and saves under sessions/saves.
+    if path_contains(&author, &sessions) || path_contains(&sessions, &author) {
+        return Err("Les dossiers de l’espace auteur et des sessions de jeu doivent être distincts et ne peuvent pas se contenir.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prospective_directory(path: &Path) -> Result<PathBuf, String> {
+    forge_delivery::manifest::safe_chain(path)?;
+    let mut existing = path;
+    let mut suffix = Vec::new();
+    loop {
+        match std::fs::metadata(existing) {
+            Ok(metadata) if metadata.is_dir() => break,
+            Ok(_) => return Err("Le chemin des sessions doit désigner un dossier.".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                suffix.push(
+                    existing
+                        .file_name()
+                        .ok_or("Racine de sessions invalide.")?
+                        .to_owned(),
+                );
+                existing = existing.parent().ok_or("Racine de sessions invalide.")?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let mut resolved = existing.canonicalize().map_err(|e| e.to_string())?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn path_contains(parent: &Path, child: &Path) -> bool {
+    let mut child = child.components();
+    parent.components().all(|part| {
+        child.next().is_some_and(|other| {
+            #[cfg(windows)]
+            {
+                part.as_os_str().to_string_lossy().to_lowercase()
+                    == other.as_os_str().to_string_lossy().to_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                part == other
+            }
+        })
+    })
 }
 
 fn parse_game_override(
@@ -205,6 +296,13 @@ pub fn authoring_root() -> Result<Option<PathBuf>, String> {
     if let Some(root) = std::env::var_os("FORGE_AUTHORING_ROOT") {
         return Ok(Some(root.into()));
     }
+    if let Some(root) = RECENT_AUTHORING_ROOT
+        .get_or_init(crate::recent_projects_native::active_root)
+        .as_ref()
+        .map_err(Clone::clone)?
+    {
+        return Ok(Some(root.clone()));
+    }
     Ok(configuration()?.and_then(|c| c.authoring_root.clone()))
 }
 
@@ -302,6 +400,56 @@ pub fn module_inputs() -> Result<ModuleInputs, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn game_sessions_must_remain_separate_from_authoring() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "forge-session-roots-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let author = root.join("author");
+        std::fs::create_dir(&author).unwrap();
+        let sessions = root.join("future-sessions");
+        assert!(validate_game_session_root(&author, &sessions).is_ok());
+        assert!(validate_game_session_root(&author, &author).is_err());
+        assert!(validate_game_session_root(&author, &author.join("future")).is_err());
+        assert!(validate_game_session_root(&author, &root).is_err());
+        // A trial save would target the same module/area file as the author.
+        let module = forge_core::ModuleId::deterministic("save-boundaries/module");
+        let conflicting_author = sessions.join("saves").join(module.to_string());
+        std::fs::create_dir_all(&conflicting_author).unwrap();
+        assert!(validate_game_session_root(&conflicting_author, &sessions).is_err());
+        assert!(
+            !sessions
+                .join("saves")
+                .join(module.to_string())
+                .join("authoring.json")
+                .exists()
+        );
+        std::fs::remove_dir(&conflicting_author).unwrap();
+        std::fs::remove_dir(sessions.join("saves")).unwrap();
+        std::fs::remove_dir(&sessions).unwrap();
+        assert!(!sessions.exists());
+        assert!(!author.join("future").exists());
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&author, &alias).unwrap();
+            assert!(validate_game_session_root(&alias, &sessions).is_ok());
+            assert!(validate_game_session_root(&alias, &author).is_err());
+            assert!(validate_game_session_root(&alias, &author.join("future")).is_err());
+            assert!(validate_game_session_root(&author, &alias.join("future")).is_err());
+            std::fs::remove_file(alias).unwrap();
+        }
+        std::fs::remove_dir(author).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     fn absolute_game_paths() -> [PathBuf; 3] {
         let root = std::env::temp_dir().join("Forge installé · 世界");

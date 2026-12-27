@@ -1049,6 +1049,8 @@ mod tests {
             tier,
             pipelines: 12,
             elapsed_seconds: 1.0,
+            preparation_seconds: 1.0,
+            substitutions: Vec::new(),
         })
         .collect();
         assert!(world.run_system_once(viewport_render_prepared).unwrap());

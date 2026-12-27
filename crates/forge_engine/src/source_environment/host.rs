@@ -54,6 +54,7 @@ pub struct Status {
 struct Pending(Option<PreparedHost>);
 #[derive(Resource)]
 struct State {
+    solar_source: Option<ModuleSolarClock>,
     solar_clock: Option<source_sky::publication::Clock>,
     captured_lighting: Option<CapturedLighting>,
     owner: EntityId,
@@ -157,7 +158,8 @@ fn stage(world: &mut World, prepared: PreparedHost) -> Result<(), String> {
     )
     .map_err(|_| "Environment bootstrap frame count overflow")?;
     let resident = prepared.input.stage(world)?;
-    let solar_clock = prepare_solar(prepared.solar_clock, &resident)?;
+    let solar_settings = crate::scene_look::project_clock(world, prepared.solar_clock);
+    let solar_clock = prepare_solar(solar_settings, &resident)?;
     let captured_lighting = prepared
         .solar_clock
         .and_then(|clock| clock.diffuse_lighting)
@@ -168,8 +170,7 @@ fn stage(world: &mut World, prepared: PreparedHost) -> Result<(), String> {
                 publication_frame: None,
             },
         );
-    world.resource_mut::<Status>().solar_start_minutes =
-        prepared.solar_clock.map(|c| c.start_minutes);
+    world.resource_mut::<Status>().solar_start_minutes = solar_settings.map(|c| c.start_minutes);
     let sun = resident.atmosphere.params[3].truncate();
     let moon = Vec3::new(-sun.x, sun.y.abs() * 0.8 + 0.25, -sun.z).normalize();
     let base = source_sky::SkyMaterial {
@@ -221,6 +222,7 @@ fn stage(world: &mut World, prepared: PreparedHost) -> Result<(), String> {
     world.resource_mut::<Status>().bootstrap_steps = bootstrap_steps;
     world.insert_resource(resident);
     world.insert_resource(State {
+        solar_source: prepared.solar_clock,
         solar_clock,
         captured_lighting,
         owner: prepared.owner,
@@ -389,6 +391,16 @@ fn publish_frame(
     Ok(())
 }
 
+fn solar_target(settings: ModuleSolarClock) -> source_sky::solar::Settings {
+    source_sky::solar::Settings {
+        hours: f64::from(settings.start_minutes) / 60.0,
+        speed: settings
+            .day_length_seconds
+            .map_or(0.0, |s| 24.0 / f64::from(s)),
+        azimuth_degrees: f64::from(settings.azimuth_degrees),
+    }
+}
+
 fn prepare_solar(
     settings: Option<ModuleSolarClock>,
     environment: &ResidentEnvironment,
@@ -401,13 +413,7 @@ fn prepare_solar(
                 azimuth_degrees: f64::from(settings.azimuth_degrees),
                 speed: 0.0,
             };
-            let target = source_sky::solar::Settings {
-                hours: f64::from(settings.start_minutes) / 60.0,
-                speed: settings
-                    .day_length_seconds
-                    .map_or(0.0, |s| 24.0 / f64::from(s)),
-                ..initial
-            };
+            let target = solar_target(settings);
             source_sky::publication::Clock::from_acquired(
                 initial,
                 target,
@@ -431,6 +437,10 @@ fn advance_solar(
         return Ok(None);
     };
     source_sky::publication::validate_camera_height(camera_y)?;
+    if let Some(settings) = crate::scene_look::project_clock(world, state.solar_source) {
+        clock.retarget(solar_target(settings))?;
+        world.resource_mut::<Status>().solar_start_minutes = Some(settings.start_minutes);
+    }
     let step = clock.advance(delta)?;
     if step.changed {
         source_atmosphere::controller::cancel(world);
@@ -635,6 +645,7 @@ mod tests {
         let mut world = World::new();
         let entity = world.spawn_empty().id();
         let mut state = State {
+            solar_source: None,
             solar_clock: None,
             captured_lighting: None,
             owner: EntityId::deterministic("environment-test"),

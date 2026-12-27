@@ -9,6 +9,8 @@ use forge_project::{
 };
 use leptos::prelude::*;
 
+mod animation;
+
 type Edit = Result<AuthoringRequest, String>;
 
 pub(crate) fn preview_label(
@@ -29,7 +31,7 @@ pub(crate) fn GameplayVisualControls(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
-    let selected = RwSignal::new(String::new());
+    let selected = crate::authoring_gameplay::GameplayNavigation::context().selected;
     let model = RwSignal::new(String::new());
     let models = RwSignal::new(Vec::<GovernedImportAsset>::new());
     let loading = RwSignal::new(false);
@@ -62,8 +64,16 @@ pub(crate) fn GameplayVisualControls(
                 let player = d.player;
                 d.actors
                     .into_iter()
-                    .filter(move |a| a.id != player)
-                    .map(|a| (a.id, a.name))
+                    .map(move |a| {
+                        (
+                            a.id,
+                            if a.id == player {
+                                format!("{} (joueur)", a.name)
+                            } else {
+                                a.name
+                            },
+                        )
+                    })
                     .chain(d.objects.into_iter().map(|o| (o.id, o.name)))
                     .collect::<Vec<_>>()
             })
@@ -109,6 +119,7 @@ pub(crate) fn GameplayVisualControls(
                 <Show when=move ||current_binding.get().is_some()>
                     <VisualTransformControls draft=transform_draft on_preview=Callback::new(move |()|
                         send.run(prepare_transform(state.get_untracked(),&selected.get_untracked(),&transform_draft.get_untracked()))) />
+                    <animation::AnimationControls state=state selected=selected current=current_binding send=send/>
                 </Show>
             </fieldset>
             <output aria-live="polite">{move ||status.get()}</output>
@@ -349,6 +360,7 @@ fn prepare(
         bindings.retain(|binding| binding.entity_id != entity);
         if let Some(asset) = asset {
             bindings.push(GameplayVisualBinding {
+                animation: None,
                 area_id: head.base.terrain.area_id,
                 entity_id: entity,
                 asset,

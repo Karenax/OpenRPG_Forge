@@ -92,6 +92,28 @@ pub struct WorkspaceMapSummary {
     pub area_id: forge_core::AreaId,
     pub name: String,
     pub dirty: bool,
+    /// Advisory only: crossing always resolves the current destination player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_start: Option<forge_core::Vec3>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<WorkspaceDoorSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quests: Vec<WorkspaceQuestSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceQuestSummary {
+    pub id: forge_core::EntityId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDoorSummary {
+    pub id: forge_core::EntityId,
+    pub name: String,
+    pub position: forge_core::Vec3,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -8,6 +8,8 @@ use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
+mod preview;
+
 #[derive(Clone, Copy)]
 struct Fields {
     selected: RwSignal<String>,
@@ -45,40 +47,66 @@ impl Fields {
         fields
     }
 
+    fn track_trial_inputs(self) {
+        let _ = (
+            self.selected.get(),
+            self.name.get(),
+            self.target.get(),
+            self.range.get(),
+            self.stamina.get(),
+            self.costs.get(),
+            self.effects.get(),
+            self.item.get(),
+            self.quantity.get(),
+            self.effect_kind.get(),
+            self.points.get(),
+            self.timed_effect.get(),
+        );
+        self.condition.track_trial_inputs();
+    }
+
+    fn candidate(
+        self,
+        source: &forge_gameplay::GameplayDocument,
+        create: bool,
+    ) -> Result<forge_gameplay::GameplayDocument, String> {
+        let ability_id = identity(source, "ability", &self.selected.get_untracked(), create)?;
+        let previous = source
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.ability(ability_id));
+        if !create && previous.is_none() {
+            return Err("Choisir une capacité courante.".into());
+        }
+        let ability = AbilityDefinition {
+            id: ability_id,
+            name: self.name.get_untracked(),
+            target: match self.target.get_untracked().as_str() {
+                "self" => AbilityTarget::SelfOnly,
+                "living" => AbilityTarget::AnyLivingActor,
+                _ => return Err("Choisir une règle de cible courante.".into()),
+            },
+            range_m: self
+                .range
+                .get_untracked()
+                .trim()
+                .parse()
+                .map_err(|_| "Saisir une portée en mètres.".to_owned())?,
+            stamina_cost: integer(&self.stamina.get_untracked(), "Coût en endurance")?,
+            condition: self
+                .condition
+                .resolve(source, previous.map(|ability| &ability.condition))?,
+            item_costs: self.costs.get_untracked(),
+            effects: self.effects.get_untracked(),
+        };
+        source
+            .with_ability_definition(ability)
+            .map_err(|error| error.to_string())
+    }
+
     fn preview(self, state: Option<AuthoringState>, create: bool) -> Edit {
         edit(state, move |_, source| {
-            let ability_id = identity(source, "ability", &self.selected.get_untracked(), create)?;
-            let previous = source
-                .simulation
-                .as_ref()
-                .and_then(|simulation| simulation.ability(ability_id));
-            if !create && previous.is_none() {
-                return Err("Choisir une capacité courante.".into());
-            }
-            let ability = AbilityDefinition {
-                id: ability_id,
-                name: self.name.get_untracked(),
-                target: match self.target.get_untracked().as_str() {
-                    "self" => AbilityTarget::SelfOnly,
-                    "living" => AbilityTarget::AnyLivingActor,
-                    _ => return Err("Choisir une règle de cible courante.".into()),
-                },
-                range_m: self
-                    .range
-                    .get_untracked()
-                    .trim()
-                    .parse()
-                    .map_err(|_| "Saisir une portée en mètres.".to_owned())?,
-                stamina_cost: integer(&self.stamina.get_untracked(), "Coût en endurance")?,
-                condition: self
-                    .condition
-                    .resolve(source, previous.map(|ability| &ability.condition))?,
-                item_costs: self.costs.get_untracked(),
-                effects: self.effects.get_untracked(),
-            };
-            *source = source
-                .with_ability_definition(ability)
-                .map_err(|error| error.to_string())?;
+            *source = self.candidate(source, create)?;
             Ok(())
         })
     }
@@ -196,6 +224,7 @@ pub(super) fn AbilityControls(
         error: RwSignal::new(None),
     };
     let draft_notice_fields_selected = super::super::draft::bind(
+        "editor.temporal_controls.abilities.1",
         move || {
             let selected = fields.selected.get();
             let source = super::super::draft::records(state, &selected);
@@ -235,6 +264,7 @@ pub(super) fn AbilityControls(
         <CostControls fields=fields state=state/>
         <EffectListControls fields=fields state=state/>
         <p role="alert">{move ||fields.error.get()}</p>
+        <preview::AbilityTrial fields=fields state=state/>
         <button on:click=move |_|preview_send.run(fields.preview(state.get_untracked(),true))>"Examiner une nouvelle capacité"</button>
         <button on:click=move |_|preview_send.run(fields.preview(state.get_untracked(),false))>"Examiner la retouche de la capacité"</button>
         <button on:click=move |_|send.run(fields.remove(state.get_untracked()))>"Examiner la suppression de la capacité inutilisée"</button>
@@ -290,6 +320,7 @@ fn AssignmentControls(
     let actor = RwSignal::new(String::new());
     let acquired = RwSignal::new(BTreeSet::<EntityId>::new());
     let draft_notice_actor = super::super::draft::bind(
+        "editor.temporal_controls.abilities.2",
         move || {
             let selected = actor.get();
             let source = serde_json::to_value(

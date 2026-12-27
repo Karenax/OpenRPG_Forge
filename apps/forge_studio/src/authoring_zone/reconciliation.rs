@@ -10,6 +10,33 @@ type Scope = (
     Option<forge_core::EntityId>,
 );
 
+fn decimal(value: impl std::fmt::Display) -> String {
+    format!("{value:.1}").replace('.', ",")
+}
+
+fn distance_label(distance: Option<f64>) -> String {
+    distance.map_or_else(
+        || "distance indisponible".into(),
+        |value| format!("à {} m", decimal(value)),
+    )
+}
+
+fn coordinates_label(position: [f32; 3]) -> String {
+    format!(
+        "X {} · Y {} · Z {}",
+        decimal(position[0]),
+        decimal(position[1]),
+        decimal(position[2])
+    )
+}
+
+fn selection_count(count: usize) -> String {
+    match count {
+        1 => "1 correspondance choisie".into(),
+        _ => format!("{count} correspondances choisies"),
+    }
+}
+
 #[component]
 pub(crate) fn ReconciliationControls(
     state: RwSignal<Option<AuthoringState>>,
@@ -99,7 +126,7 @@ pub(crate) fn ReconciliationControls(
                 <CandidateButtons draft scope=request_scope selected status/>
                 <button disabled=move || page.get() == 0 on:click=move |_| load.run(((page.get_untracked() - 1) * 20, false))>"Arbres précédents"</button>
                 <button disabled=move || draft.get().is_none_or(|d| (page.get() + 1) * 20 >= d.total) on:click=move |_| load.run(((page.get_untracked() + 1) * 20, false))>"Arbres suivants"</button>
-                <output>{move || format!("Page {} · {} correspondances choisies", page.get() + 1, selected.get().len())}</output>
+                <output>{move || format!("Page {} · {}", page.get() + 1, selection_count(selected.get().len()))}</output>
                 <output>{move || selected.get().iter().map(|(object, tree)| format!("Objet {object} → origine {tree}")).collect::<Vec<_>>().join(" ; ")}</output>
                 <button disabled=move || draft.get().is_none() || selected.get().len() != origins.get().len() on:click=move |_| load.run((0, true))>"Examiner la réconciliation complète"</button>
             </fieldset>
@@ -119,8 +146,8 @@ fn CandidateButtons(
     move || {
         draft.get().map(|d| d.trees.iter().map(|tree| {
         let id = tree.id;
-        let distance = tree.distance_m.map_or_else(|| "distance indisponible".into(), |d| format!("à {d:.1} m"));
-        let label = format!("{distance} · {} · X {:.1}, Y {:.1}, Z {:.1} · {}", tree.layer, tree.position[0], tree.position[1], tree.position[2], id);
+        let distance = distance_label(tree.distance_m);
+        let label = format!("{distance} · {} · {} · {}", tree.layer, coordinates_label(tree.position), id);
         view! { <button
             disabled=move || selected.get().iter().any(|(object, tree)| *tree == id && Some(*object) != scope.get().2)
             aria-pressed=move || scope.get().2.is_some_and(|object| selected.get().get(&object) == Some(&id)).to_string()
@@ -129,9 +156,36 @@ fn CandidateButtons(
                 if selected.get_untracked().iter().any(|(other, tree)| *tree == id && *other != object) { return; }
                 crate::authoring_shortcuts::cancel_preview();
                 selected.update(|values| { values.insert(object, id); });
-                status.set(format!("{} correspondances choisies", selected.get_untracked().len()));
+                status.set(selection_count(selected.get_untracked().len()));
             }>{label}</button> }
     }).collect_view())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{coordinates_label, distance_label, selection_count};
+
+    #[test]
+    fn distance_distinguishes_zero_and_missing() {
+        assert_eq!(distance_label(Some(1.26)), "à 1,3 m");
+        assert_eq!(distance_label(Some(0.0)), "à 0,0 m");
+        assert_eq!(distance_label(None), "distance indisponible");
+    }
+
+    #[test]
+    fn coordinates_keep_axis_order_and_french_decimals() {
+        assert_eq!(
+            coordinates_label([1.26, 0.0, -2.34]),
+            "X 1,3 · Y 0,0 · Z -2,3"
+        );
+    }
+
+    #[test]
+    fn selections_agree_in_number() {
+        assert_eq!(selection_count(0), "0 correspondances choisies");
+        assert_eq!(selection_count(1), "1 correspondance choisie");
+        assert_eq!(selection_count(2), "2 correspondances choisies");
     }
 }
 

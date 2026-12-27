@@ -22,9 +22,10 @@ pub fn allowed(label: &str, request: &Request) -> bool {
     match request {
         Request::Open | Request::Publish { .. } => label == "main",
         Request::Submit { .. } => label == LABEL,
-        Request::Read | Request::Repatriate | Request::SaveDraft { .. } => {
-            label == "main" || label == LABEL
-        }
+        Request::Read
+        | Request::Repatriate
+        | Request::SaveDraft { .. }
+        | Request::Recovery { .. } => label == "main" || label == LABEL,
     }
 }
 
@@ -117,6 +118,44 @@ fn repatriate(window: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_recovery(
+    scope: &forge_studio_frontend::atelier_drafts::DraftScope,
+    request: &forge_studio_frontend::draft_recovery_protocol::Request,
+) -> Result<(), String> {
+    use forge_studio_frontend::{
+        atelier_drafts::DraftScope, atelier_transform::TransformFields,
+        draft_recovery_protocol::Request as Recovery,
+    };
+    let identity = match request {
+        Recovery::Inspect { identity }
+        | Recovery::ReviewPending { identity }
+        | Recovery::ResolvePending { identity, .. } => identity,
+        Recovery::Save { draft, .. } => &draft.identity,
+    };
+    if identity.form != "atelier.transform"
+        || identity.project.to_string() != scope.project
+        || identity.area.to_string() != scope.area
+        || identity.object != scope.object
+    {
+        return Err("Ce brouillon ne correspond pas à l’objet sélectionné".into());
+    }
+    if let Recovery::Save { draft, .. } = request {
+        let source: DraftScope = serde_json::from_value(draft.source.clone())
+            .map_err(|_| "Identité de brouillon invalide")?;
+        if source.project != scope.project
+            || source.area != scope.area
+            || source.object != scope.object
+            || !source.valid()
+            || draft.base.to_string() != scope.base_hash
+            || !matches!(serde_json::from_value::<TransformFields>(draft.fields.clone()), Ok(fields) if fields.bounded())
+            || !matches!(serde_json::from_value::<TransformFields>(draft.baseline.clone()), Ok(fields) if fields.bounded())
+        {
+            return Err("Brouillon de transformation invalide ou carte modifiée".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(window: &tauri::WebviewWindow, request: Request) -> Result<StudioResponse, String> {
     if !allowed(window.label(), &request) {
         return Err("Action non autorisée pour cette fenêtre".into());
@@ -174,6 +213,20 @@ pub fn execute(window: &tauri::WebviewWindow, request: Request) -> Result<Studio
                 .map_err(|_| "Atelier indisponible")?
                 .set_open(true);
         }
+        Request::Recovery { request } => {
+            let snapshot = relay()
+                .lock()
+                .map_err(|_| "Atelier indisponible")?
+                .read(false)
+                .snapshot;
+            let inspector = snapshot
+                .inspector
+                .ok_or("Sélectionnez un objet dans la carte")?;
+            validate_recovery(&inspector.scope, &request)?;
+            return Ok(StudioResponse::DraftRecovery {
+                reply: Box::new(crate::native_draft_recovery::execute(*request)?),
+            });
+        }
         Request::Repatriate => repatriate(window)?,
         Request::Publish { snapshot } => relay()
             .lock()
@@ -225,6 +278,65 @@ mod tests {
         assert!(title_reachable((-1920, 0), 1920, &[(-1920, 0, 1920, 1080)]));
         assert!(!title_reachable((i32::MAX, 0), u32::MAX, &main));
     }
+    #[test]
+    fn recovery_is_limited_to_selected_project_object_and_valid_transform() {
+        use forge_core::{AreaId, ContentHash, ProjectId, Transform};
+        use forge_project::workspace::draft_recovery::{DraftIdentity, FormDraft};
+        use forge_studio_frontend::{
+            atelier_drafts::DraftScope, atelier_transform::TransformFields,
+            draft_recovery_protocol::Request as Recovery,
+        };
+        let project = ProjectId::deterministic("project");
+        let area = AreaId::deterministic("area");
+        let base = ContentHash::from_bytes([4; 32]);
+        let scope = DraftScope {
+            project: project.to_string(),
+            area: area.to_string(),
+            object: "object-a".into(),
+            base_hash: base.to_string(),
+        };
+        let identity = DraftIdentity {
+            project,
+            area,
+            form: "atelier.transform".into(),
+            object: scope.object.clone(),
+        };
+        let fields =
+            serde_json::to_value(TransformFields::from_transform(Transform::IDENTITY)).unwrap();
+        let draft = FormDraft {
+            schema_version: 1,
+            identity: identity.clone(),
+            base,
+            source: serde_json::to_value(&scope).unwrap(),
+            baseline: fields.clone(),
+            fields,
+        };
+        let mut request = Recovery::Save {
+            expected: None,
+            draft: Box::new(draft),
+        };
+        assert!(validate_recovery(&scope, &request).is_ok());
+        if let Recovery::Save { draft, .. } = &mut request {
+            draft.identity.project = ProjectId::deterministic("other");
+        }
+        assert!(validate_recovery(&scope, &request).is_err());
+        if let Recovery::Save { draft, .. } = &mut request {
+            draft.identity = identity.clone();
+            draft.identity.form = "other".into();
+        }
+        assert!(validate_recovery(&scope, &request).is_err());
+        if let Recovery::Save { draft, .. } = &mut request {
+            draft.identity = identity;
+            draft.fields = serde_json::json!({"invalid": true});
+        }
+        assert!(validate_recovery(&scope, &request).is_err());
+        if let Recovery::Save { draft, .. } = &mut request {
+            draft.fields = draft.baseline.clone();
+            draft.base = ContentHash::from_bytes([9; 32]);
+        }
+        assert!(validate_recovery(&scope, &request).is_err());
+    }
+
     #[test]
     fn secondary_cannot_publish_or_open_windows() {
         assert!(!allowed(LABEL, &Request::Open));

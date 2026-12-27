@@ -14,7 +14,10 @@ pub fn expected(loaded: &LoadedModuleZone) -> Result<Option<EnvironmentIdentity>
         .map(|binding| {
             let ModuleEnvironmentSource::SourceProfile { programs, .. } = &binding.source;
             Ok(EnvironmentIdentity {
-                solar_clock: binding.solar_clock,
+                solar_clock: forge_engine::scene_look::expected_clock(
+                    loaded.zone.head(),
+                    binding.solar_clock,
+                ),
                 identity: canonical_json_sha256(binding).map_err(|e| e.to_string())?,
                 live_programs: programs.is_some(),
             })

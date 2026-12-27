@@ -78,7 +78,7 @@ pub fn install(
     default_quality: Option<VisualQualityTier>,
     procedural_streaming: bool,
 ) -> Result<(), String> {
-    let terrain = loaded.zone.head().effective()?.0;
+    let terrain = forge_world::river_projection::effective_terrain(loaded.zone.head())?.0;
     let policy = if procedural_streaming {
         Policy::with_procedural_streaming(&terrain, true)?
     } else {

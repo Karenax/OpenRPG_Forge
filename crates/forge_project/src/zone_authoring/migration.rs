@@ -33,6 +33,7 @@ impl ZoneMigrationProposal {
         // v3 must never downgrade an already validated imported source.
         base.schema_version = base.schema_version.max(3);
         let corrections = ZoneCorrections {
+            scene_look: None,
             wind: None,
             gameplay_visuals: None,
             physics: None,
@@ -54,6 +55,7 @@ impl ZoneMigrationProposal {
                 .then(|| source.material_overrides.clone()),
             density: Vec::new(),
             placements: None,
+            derived_texture_pins: None,
             paths: None,
             rivers: None,
             buildings: None,

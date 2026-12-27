@@ -1,5 +1,5 @@
 //! Bounded authored narrative data. Runtime values belong to `GameState` only.
-use crate::{Condition, GameplayDocument, GameplayError};
+use crate::{Condition, GameplayDocument, GameplayError, QuestStatus};
 use forge_core::EntityId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,10 +91,30 @@ pub struct QuestSolution {
     pub consume: Vec<QuestConsumption>,
 }
 
+/// Authored ownership of a quest's progress. Group stays implicit in JSON and
+/// keeps every historical hash and save byte-compatible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestScope {
+    #[default]
+    Group,
+    Personal,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicates receive a borrowed field"
+)]
+fn scope_is_group(scope: &QuestScope) -> bool {
+    matches!(scope, QuestScope::Group)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuestFlow {
     pub quest: EntityId,
+    #[serde(default, skip_serializing_if = "scope_is_group")]
+    pub scope: QuestScope,
     pub prerequisites: Vec<EntityId>,
     pub solutions: Vec<QuestSolution>,
     pub failure_condition: Option<Condition>,
@@ -112,11 +132,77 @@ pub struct NarrativeDefinition {
     pub quests: Vec<QuestFlow>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalQuestState {
+    pub status: QuestStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solution: Option<EntityId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NarrativeState {
     pub variables: BTreeMap<EntityId, NarrativeValue>,
     pub quest_solutions: BTreeMap<EntityId, EntityId>,
+    /// Actor-keyed progress for personally scoped quests only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub personal_quests: BTreeMap<EntityId, BTreeMap<EntityId, PersonalQuestState>>,
+    /// Actor -> speaker -> active node for documents with personal quests.
+    /// Documents without personal scope keep the historical group cursor.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dialogue_cursors: BTreeMap<EntityId, BTreeMap<EntityId, EntityId>>,
+}
+
+impl NarrativeState {
+    #[must_use]
+    pub fn personal_quest(&self, actor: EntityId, quest: EntityId) -> Option<&PersonalQuestState> {
+        self.personal_quests.get(&actor)?.get(&quest)
+    }
+
+    pub(crate) fn personal_quest_or_insert(
+        &mut self,
+        actor: EntityId,
+        quest: EntityId,
+    ) -> &mut PersonalQuestState {
+        self.personal_quests
+            .entry(actor)
+            .or_default()
+            .entry(quest)
+            .or_insert(PersonalQuestState {
+                status: QuestStatus::Available,
+                solution: None,
+            })
+    }
+
+    #[must_use]
+    pub fn dialogue_cursor(&self, actor: EntityId, speaker: EntityId) -> Option<EntityId> {
+        self.dialogue_cursors.get(&actor)?.get(&speaker).copied()
+    }
+
+    pub(crate) fn set_dialogue_cursor(
+        &mut self,
+        actor: EntityId,
+        speaker: EntityId,
+        next: Option<EntityId>,
+    ) {
+        match next {
+            Some(node) => {
+                self.dialogue_cursors
+                    .entry(actor)
+                    .or_default()
+                    .insert(speaker, node);
+            }
+            None => {
+                if let Some(speakers) = self.dialogue_cursors.get_mut(&actor) {
+                    speakers.remove(&speaker);
+                    if speakers.is_empty() {
+                        self.dialogue_cursors.remove(&actor);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn invalid(message: impl Into<String>) -> GameplayError {
@@ -144,6 +230,11 @@ impl NarrativeDefinition {
     }
 
     #[must_use]
+    pub fn quest_scope(&self, id: EntityId) -> QuestScope {
+        self.quest(id).map_or(QuestScope::Group, |flow| flow.scope)
+    }
+
+    #[must_use]
     pub fn initial_state(&self) -> NarrativeState {
         NarrativeState {
             variables: self
@@ -152,6 +243,8 @@ impl NarrativeDefinition {
                 .map(|entry| (entry.id, entry.initial.clone()))
                 .collect(),
             quest_solutions: BTreeMap::new(),
+            personal_quests: BTreeMap::new(),
+            dialogue_cursors: BTreeMap::new(),
         }
     }
 
@@ -209,6 +302,13 @@ impl NarrativeDefinition {
                 || document.quest(*dependency).is_none()
             {
                 return Err(invalid(format!("invalid quest dependency {dependency}")));
+            }
+            if flow.scope == QuestScope::Group
+                && document.quest_scope(*dependency) == QuestScope::Personal
+            {
+                return Err(invalid(
+                    "a group quest cannot require one player's personal progress",
+                ));
             }
         }
         for solution in &flow.solutions {

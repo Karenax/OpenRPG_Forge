@@ -12,14 +12,13 @@ pub(super) fn validate(
     head: &ZoneAuthoringHead,
     bindings: &[GameplayVisualBinding],
 ) -> Result<(), String> {
-    if bindings.is_empty() {
-        return Ok(());
-    }
-    let document = head
-        .corrections
-        .gameplay
-        .as_deref()
-        .ok_or("Gameplay visual bindings require canonical gameplay definitions")?;
+    let Some(document) = head.corrections.gameplay.as_deref() else {
+        return if bindings.is_empty() {
+            Ok(())
+        } else {
+            Err("Gameplay visual bindings require canonical gameplay definitions".into())
+        };
+    };
     let pins = bindings
         .iter()
         .map(|binding| binding.asset)

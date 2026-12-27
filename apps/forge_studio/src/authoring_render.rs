@@ -13,6 +13,7 @@ use std::time::Duration;
 pub(crate) struct FastEditing;
 
 pub(crate) fn install(app: &mut App) {
+    crate::authoring_viewport::npc_markers::install(app);
     let shared_environment = crate::authoring_module_resources::owns_source()
         && crate::authoring_module_resources::environment().is_some();
     app.insert_resource(WinitSettings {
@@ -24,6 +25,7 @@ pub(crate) fn install(app: &mut App) {
     .add_systems(
         PostUpdate,
         lighten_cameras
+            .before(forge_engine::scene_look::ApplySceneLook)
             .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
             .before(bevy::light::SimulationLightSystems::UpdateLightFrusta),
     );
@@ -79,6 +81,7 @@ fn ensure_daylight(
         // reversible work light, so it is not duplicated here.
         commands.spawn((
             Name::new("Temporary editor daylight"),
+            forge_engine::scene_look::InspectionSun,
             DirectionalLight {
                 color: Color::srgb(1.0, 0.96, 0.9),
                 illuminance: 55_000.0,
@@ -94,6 +97,7 @@ fn ensure_daylight(
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
 fn lighten_cameras(
     mut commands: Commands,
+    fast_editing: Option<Res<FastEditing>>,
     cameras: Query<(Entity, Option<&Exposure>), Added<Camera3d>>,
 ) {
     for (entity, exposure) in &cameras {
@@ -111,7 +115,9 @@ fn lighten_cameras(
         let default_ev = Exposure::default().ev100;
         let needs_calibration =
             exposure.is_none_or(|value| (value.ev100 - default_ev).abs() < 0.001);
-        if needs_calibration {
+        // A shared module environment publishes its own sun. Applying the
+        // inspection calibration there darkened the live scene by 4.1 stops.
+        if fast_editing.is_some() && needs_calibration {
             commands.entity(entity).insert(Exposure { ev100: 13.8 });
         }
     }

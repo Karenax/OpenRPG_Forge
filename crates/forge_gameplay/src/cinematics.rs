@@ -29,6 +29,9 @@ pub struct CinematicCue {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CinematicDefinition {
+    /// Optional existing bounded script, executed once on finish or skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_script: Option<EntityId>,
     pub id: EntityId,
     pub name: String,
     pub cues: Vec<CinematicCue>,
@@ -56,6 +59,14 @@ pub enum CinematicEndReason {
     Skipped,
     Interrupted,
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CinematicFinale {
+    pub sequence: EntityId,
+    pub cause: CommandId,
+    pub script: EntityId,
 }
 
 /// A derived view: no cursor can drift independently from the common clock.
@@ -109,6 +120,7 @@ mod tests {
         let sequence = EntityId::deterministic("cinematic-sequence");
         (
             CinematicDefinition {
+                finish_script: None,
                 id: sequence,
                 name: "Arrival".into(),
                 cues: vec![

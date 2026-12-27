@@ -70,7 +70,13 @@ impl ScriptGameApi for ScriptCandidate<'_> {
         // becomes crate-visible at integration; its behavior is not duplicated.
         let events = self
             .session
-            .apply_door(&mut self.state, self.request, object, open)
+            .apply_door(
+                &mut self.state,
+                self.request,
+                object,
+                open,
+                crate::ActionObservation::default(),
+            )
             .map_err(|error| error.to_string())?;
         self.append(events)
     }

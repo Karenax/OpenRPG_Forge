@@ -1,4 +1,5 @@
 #![deny(unsafe_code)]
+use forge_delivery::cooperative_status::CampaignRestore;
 use serde::{Deserialize, Serialize};
 
 #[must_use]
@@ -204,6 +205,8 @@ pub enum LauncherCommand {
         internet: Option<CooperativeInternet>,
         player_count: Option<usize>,
         recovery: forge_delivery::cooperative_status::CampaignRecovery,
+        #[serde(default, skip_serializing_if = "CampaignRestore::is_committed")]
+        restore: CampaignRestore,
     },
     PlayLocalCooperative,
     JoinLocalCooperative {
@@ -375,6 +378,12 @@ pub enum LauncherResponse {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CooperativeServerStatus {
+    /// Timestamp of the exact `StatusPublisher` sample carried by `simulation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation_sampled_at_ms: Option<u64>,
+    /// Enables the explicit local timing-qualification accessibility bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_diagnostics: Option<bool>,
     pub simulation: Option<forge_delivery::cooperative_status::SimulationStatus>,
     pub resources: CooperativeResources,
 }
@@ -382,8 +391,17 @@ pub struct CooperativeServerStatus {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct CooperativeResources {
     pub cpu_percent_one_core: Option<f64>,
+    /// Wall-clock bounds of the process-time interval used for the CPU value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_interval: Option<CpuInterval>,
     pub resident_bytes: Option<u64>,
     pub campaign_free_bytes: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CpuInterval {
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
 #[cfg(test)]
@@ -470,6 +488,42 @@ mod tests {
         let decoded: LauncherCommand =
             serde_json::from_str(&encoded).expect("command must deserialize");
         assert_eq!(decoded, command);
+    }
+
+    #[test]
+    fn cooperative_diagnostics_keep_the_previous_status_shape_readable() {
+        let legacy = serde_json::json!({
+            "simulation": null,
+            "resources": {
+                "cpu_percent_one_core": 1.5,
+                "resident_bytes": 2,
+                "campaign_free_bytes": 3
+            }
+        });
+        let status: CooperativeServerStatus = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(status.simulation_sampled_at_ms, None);
+        assert_eq!(status.resources.cpu_interval, None);
+        assert_eq!(serde_json::to_value(&status).unwrap(), legacy);
+        let timed = serde_json::json!({
+            "simulation_sampled_at_ms": 1_766_450_000_123u64,
+            "simulation": null,
+            "resources": {
+                "cpu_percent_one_core": 1.5,
+                "cpu_interval": {"start_ms": 1_766_449_999_900u64, "end_ms": 1_766_450_000_900u64},
+                "resident_bytes": 2,
+                "campaign_free_bytes": 3
+            }
+        });
+        let status: CooperativeServerStatus = serde_json::from_value(timed.clone()).unwrap();
+        assert_eq!(status.simulation_sampled_at_ms, Some(1_766_450_000_123));
+        assert_eq!(
+            status.resources.cpu_interval,
+            Some(CpuInterval {
+                start_ms: 1_766_449_999_900,
+                end_ms: 1_766_450_000_900
+            })
+        );
+        assert_eq!(serde_json::to_value(&status).unwrap(), timed);
     }
 
     #[test]
@@ -578,6 +632,33 @@ mod tests {
     }
 
     #[test]
+    fn linked_save_projects_the_resident_without_redirecting_the_slot() {
+        let anchor = serde_json::json!({
+            "module_id": "b65b7a97-77d4-58a1-9a0f-3304d680ff2c",
+            "area_id": "30e53b52-88ff-50bf-8ded-18283e0a48d6"
+        });
+        let resident = "62284c67-e993-5a8e-a6e8-9932ea8d0cf1";
+        let zone = serde_json::json!({
+            "name": "Le port",
+            "selection": anchor,
+            "resident_area_id": resident,
+            "resume": {"status": "ready", "saved_hash": "a".repeat(64)},
+            "pending_resume": false
+        });
+        let parsed: forge_delivery::standalone::GameViewZone =
+            serde_json::from_value(zone.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), zone);
+        let mut command = serde_json::json!({
+            "kind": "request-resume",
+            "resume": {"selection": anchor, "saved_hash": zone["resume"]["saved_hash"]}
+        });
+        let parsed: LauncherCommand = serde_json::from_value(command.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), command);
+        command["resume"]["resident_area_id"] = resident.into();
+        assert!(serde_json::from_value::<LauncherCommand>(command).is_err());
+    }
+
+    #[test]
     fn resume_command_accepts_only_selection_and_pinned_save() {
         let mut command = serde_json::json!({
             "kind": "request-resume",
@@ -593,5 +674,61 @@ mod tests {
         assert_eq!(serde_json::to_value(parsed).unwrap(), command);
         command["resume"]["path"] = "foreign-save.json".into();
         assert!(serde_json::from_value::<LauncherCommand>(command).is_err());
+    }
+
+    #[test]
+    fn recovery_choice_is_additive_and_defaults_to_the_validated_copy() {
+        let mut command = serde_json::json!({
+            "kind": "recover-cooperative",
+            "address": null,
+            "code": null,
+            "player_count": null,
+            "recovery": {"committed": "a".repeat(64), "interrupted": "b".repeat(64)}
+        });
+        let parsed: LauncherCommand = serde_json::from_value(command.clone()).unwrap();
+        let LauncherCommand::RecoverCooperative {
+            recovery, restore, ..
+        } = parsed
+        else {
+            panic!("recover-cooperative command expected");
+        };
+        assert_eq!(restore, CampaignRestore::Committed);
+        assert_eq!(recovery.committed.to_string(), "a".repeat(64));
+        assert_eq!(recovery.interrupted.to_string(), "b".repeat(64));
+        assert_eq!(
+            serde_json::to_value(&LauncherCommand::RecoverCooperative {
+                address: None,
+                code: None,
+                internet: None,
+                player_count: None,
+                recovery,
+                restore,
+            })
+            .unwrap(),
+            command
+        );
+
+        let selected = recovery.selecting(CampaignRestore::Interrupted);
+        assert_eq!(selected.committed, recovery.committed);
+        assert_eq!(selected.interrupted, recovery.interrupted);
+        assert_eq!(selected.restore, CampaignRestore::Interrupted);
+        command["restore"] = "interrupted".into();
+        let parsed: LauncherCommand = serde_json::from_value(command.clone()).unwrap();
+        let LauncherCommand::RecoverCooperative { restore, .. } = parsed else {
+            panic!("recover-cooperative command expected");
+        };
+        assert_eq!(restore, CampaignRestore::Interrupted);
+        assert_eq!(
+            serde_json::to_value(&LauncherCommand::RecoverCooperative {
+                address: None,
+                code: None,
+                internet: None,
+                player_count: None,
+                recovery,
+                restore,
+            })
+            .unwrap(),
+            command
+        );
     }
 }

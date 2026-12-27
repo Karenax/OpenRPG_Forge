@@ -7,7 +7,9 @@ use super::{
     source_graph_lights, source_graph_state,
 };
 use crate::{
-    source_graph::SourceGraphUniforms,
+    source_graph::{
+        SourceGraphDerivedRecordAnchor, SourceGraphSamplerSettings, SourceGraphUniforms,
+    },
     source_graph_frame,
     source_graph_resources::{self, RegisteredScene},
     source_graph_scene_attachment::{
@@ -21,6 +23,17 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 #[path = "../../forge_assets/tests/support/source_graph_fixture.rs"]
 pub(crate) mod source_graph_test_fixture;
+
+/// Explicit admission policy for one source-scene mount transaction.
+/// `Legacy` keeps every existing caller on the unchanged assembly route.
+#[derive(Clone, Copy)]
+enum SourceProgramAdmission<'a> {
+    Legacy,
+    DerivedAnchors {
+        anchors: &'a [SourceGraphDerivedRecordAnchor],
+        mask_sampler: Option<SourceGraphSamplerSettings>,
+    },
+}
 
 pub struct SourceSceneHost {
     pub root: Entity,
@@ -632,9 +645,65 @@ pub fn mount(
     let SceneIntake::SourceGraph { glb, geometry } = intake else {
         return Ok(None);
     };
-    mount_prepared(world, root, bytes, &glb, &geometry, contexts, ordinary).map(Some)
+    mount_prepared(
+        world,
+        root,
+        bytes,
+        &glb,
+        &geometry,
+        contexts,
+        ordinary,
+        SourceProgramAdmission::Legacy,
+    )
+    .map(Some)
 }
 
+/// Mount a source scene whose derived records are attested by the caller.
+///
+/// This path is deliberately separate from [`mount`]: every used material must
+/// declare schema 8, and the supplied anchors are passed unchanged to the
+/// dedicated assembly. Nothing is read or inferred from the GLB to replace a
+/// missing anchor. An ordinary glTF carrier is refused instead of selecting the
+/// ordinary loader. GPU support, sampling, orientation, material parity and the
+/// revealed result remain unqualified host responsibilities.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Mount context plus the caller-authenticated schema 8 anchors and mask sampler"
+)]
+pub fn mount_with_derived_anchors(
+    world: &mut World,
+    root: Entity,
+    bytes: &[u8],
+    selected_scene: Option<usize>,
+    contexts: &BTreeMap<(usize, usize), SourceGraphUniforms>,
+    ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
+    anchors: &[SourceGraphDerivedRecordAnchor],
+    mask_sampler: Option<SourceGraphSamplerSettings>,
+) -> Result<Option<SourceSceneHost>, String> {
+    let intake = source_graph_intake::prepare(bytes, selected_scene)?;
+    let SceneIntake::SourceGraph { glb, geometry } = intake else {
+        return Err("Attested derived mounting requires a SourceGraph carrier".into());
+    };
+    mount_prepared(
+        world,
+        root,
+        bytes,
+        &glb,
+        &geometry,
+        contexts,
+        ordinary,
+        SourceProgramAdmission::DerivedAnchors {
+            anchors,
+            mask_sampler,
+        },
+    )
+    .map(Some)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the mount transaction and its explicit admission policy together"
+)]
 fn mount_prepared(
     world: &mut World,
     root: Entity,
@@ -643,6 +712,7 @@ fn mount_prepared(
     geometry: &crate::source_graph_scene_geometry::SourceGraphSceneGeometry,
     contexts: &BTreeMap<(usize, usize), SourceGraphUniforms>,
     ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
+    admission: SourceProgramAdmission<'_>,
 ) -> Result<SourceSceneHost, String> {
     if world.get::<Visibility>(root) != Some(&Visibility::Hidden)
         || world.get::<Transform>(root).is_none()
@@ -677,9 +747,24 @@ fn mount_prepared(
         .get::<source_graph_resources::SceneSampling>(root)
         .map(|context| context.0)
         .unwrap_or_default();
-    let registered = source_graph_resources::register_with_sampling(
-        world, glb, geometry, contexts, ordinary, sampling,
-    )?;
+    let registered = match admission {
+        SourceProgramAdmission::Legacy => source_graph_resources::register_with_sampling(
+            world, glb, geometry, contexts, ordinary, sampling,
+        ),
+        SourceProgramAdmission::DerivedAnchors {
+            anchors,
+            mask_sampler,
+        } => source_graph_resources::register_with_derived_anchors(
+            world,
+            glb,
+            geometry,
+            contexts,
+            ordinary,
+            sampling,
+            anchors,
+            mask_sampler,
+        ),
+    }?;
     let attachment = source_graph_scene::attach(world, root, geometry, &registered.bindings)
         .and_then(|attached| {
             if let Err(error) = lights.apply(world, &attached.nodes) {
@@ -751,7 +836,63 @@ pub fn mount_initial(
         target_world_from_root,
         frame,
     )?;
-    mount_prepared(world, root, bytes, &glb, &geometry, &contexts, ordinary).map(Some)
+    mount_prepared(
+        world,
+        root,
+        bytes,
+        &glb,
+        &geometry,
+        &contexts,
+        ordinary,
+        SourceProgramAdmission::Legacy,
+    )
+    .map(Some)
+}
+
+/// Build initial frames from the admitted scene, then mount through the
+/// caller-attested schema 8 route. The anchors are transmitted exactly as
+/// supplied; an ordinary carrier or any non-schema-8 material is refused rather
+/// than diverted to the legacy loader. The caller still owns world-coordinate
+/// and clock policy, and this grants no GPU or rendered qualification.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Initial frame context plus the caller-authenticated schema 8 anchors and mask sampler"
+)]
+pub fn mount_initial_with_derived_anchors(
+    world: &mut World,
+    root: Entity,
+    bytes: &[u8],
+    selected_scene: Option<usize>,
+    target_world_from_root: Mat4,
+    frame: &source_graph_context::HostFrame,
+    ordinary: BTreeMap<SourcePrimitiveKey, OrdinaryPrimitive>,
+    anchors: &[SourceGraphDerivedRecordAnchor],
+    mask_sampler: Option<SourceGraphSamplerSettings>,
+) -> Result<Option<SourceSceneHost>, String> {
+    let intake = source_graph_intake::prepare(bytes, selected_scene)?;
+    let SceneIntake::SourceGraph { glb, geometry } = intake else {
+        return Err("Attested derived mounting requires a SourceGraph carrier".into());
+    };
+    let contexts = super::source_graph_bootstrap::initial_contexts(
+        &glb,
+        &geometry,
+        target_world_from_root,
+        frame,
+    )?;
+    mount_prepared(
+        world,
+        root,
+        bytes,
+        &glb,
+        &geometry,
+        &contexts,
+        ordinary,
+        SourceProgramAdmission::DerivedAnchors {
+            anchors,
+            mask_sampler,
+        },
+    )
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -1022,6 +1163,95 @@ mod tests {
         );
         assert_eq!(world.entities().len(), before);
         assert_eq!(*world.get::<Transform>(root).unwrap(), pose);
+        assert_eq!(*world.get::<Visibility>(root).unwrap(), Visibility::Hidden);
+        assert!(world.get::<SourceSceneAttached>(root).is_none());
+    }
+
+    fn attested_frame() -> source_graph_context::HostFrame {
+        source_graph_context::HostFrame {
+            source_world_from_target_world: Mat4::IDENTITY,
+            source_absolute_world_from_target_world: Mat4::IDENTITY,
+            time_parameters: Vec4::ZERO,
+            previous_time_parameters: Vec4::ZERO,
+            global_mip_bias: 0.0,
+            source_float_min: f32::MIN_POSITIVE,
+        }
+    }
+
+    fn attested_mask_sampler() -> SourceGraphSamplerSettings {
+        SourceGraphSamplerSettings {
+            filter_mode: 1,
+            wrap_u: 1,
+            wrap_v: 1,
+            wrap_w: 1,
+            anisotropy: 1,
+            mip_bias: 0.0,
+            source_mipmaps_enabled: true,
+        }
+    }
+
+    #[test]
+    fn attested_derived_mount_refuses_a_legacy_carrier_before_scene_mutation() {
+        let bytes = source_graph_test_fixture::fixture().unwrap();
+        let mut world = World::new();
+        let pose = Transform::from_xyz(2.0, 1.0, -3.0);
+        let root = world
+            .spawn((
+                pose,
+                GlobalTransform::from(pose),
+                Visibility::Hidden,
+                Name::new("attested root"),
+            ))
+            .id();
+        let before = world.entities().len();
+        let frame = attested_frame();
+        let error = mount_initial_with_derived_anchors(
+            &mut world,
+            root,
+            &bytes,
+            None,
+            Mat4::IDENTITY,
+            &frame,
+            BTreeMap::new(),
+            &[],
+            Some(attested_mask_sampler()),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("requires schema 8"), "{error}");
+        assert_eq!(world.entities().len(), before);
+        assert_eq!(*world.get::<Transform>(root).unwrap(), pose);
+        assert_eq!(*world.get::<Visibility>(root).unwrap(), Visibility::Hidden);
+        assert!(world.get::<SourceSceneAttached>(root).is_none());
+    }
+
+    #[test]
+    fn attested_derived_mount_refuses_an_ordinary_carrier_instead_of_falling_back() {
+        let mut world = World::new();
+        let root = world
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        let before = world.entities().len();
+        let frame = attested_frame();
+        let error = mount_initial_with_derived_anchors(
+            &mut world,
+            root,
+            &ordinary_glb(""),
+            None,
+            Mat4::IDENTITY,
+            &frame,
+            BTreeMap::new(),
+            &[],
+            Some(attested_mask_sampler()),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("requires a SourceGraph carrier"), "{error}");
+        assert_eq!(world.entities().len(), before);
         assert_eq!(*world.get::<Visibility>(root).unwrap(), Visibility::Hidden);
         assert!(world.get::<SourceSceneAttached>(root).is_none());
     }

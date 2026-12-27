@@ -1,4 +1,7 @@
 //! Authoring commands go to the native session; the preview scene is not canonical.
+use super::authoring_feedback::{
+    ActionEvent, latest_action_issue, save_issue_message, visible_action_issues,
+};
 use super::{StudioCommand, StudioResponse};
 use forge_core::CommandId;
 use forge_project::{
@@ -7,10 +10,14 @@ use forge_project::{
 };
 use leptos::prelude::*;
 
+#[path = "authoring_calibrated_relief.rs"]
+mod calibrated_relief;
+
 #[derive(Clone, Copy)]
 pub(crate) struct DraftRegistry {
     dirty: RwSignal<std::collections::BTreeSet<usize>>,
     next: StoredValue<usize>,
+    scopes: StoredValue<std::collections::BTreeMap<usize, &'static str>>,
     reset: RwSignal<u64>,
     applied: RwSignal<Option<CommandId>>,
 }
@@ -30,6 +37,30 @@ impl DraftRegistry {
         self.next.set_value(id + 1);
         id
     }
+    pub(crate) fn register_scoped(self, scope: &'static str) -> usize {
+        let id = self.register();
+        self.scopes.update_value(|scopes| {
+            scopes.insert(id, scope);
+        });
+        id
+    }
+    pub(crate) fn is_dirty_for(self, prefixes: &[&str]) -> bool {
+        self.dirty.with(|dirty| {
+            self.scopes.with_value(|scopes| {
+                dirty.iter().any(|id| {
+                    scopes.get(id).is_some_and(|scope| {
+                        prefixes.iter().any(|prefix| scope.starts_with(*prefix))
+                    })
+                })
+            })
+        })
+    }
+    pub(crate) fn unregister(self, id: usize) {
+        self.mark(id, false);
+        self.scopes.update_value(|scopes| {
+            scopes.remove(&id);
+        });
+    }
     pub(crate) fn mark(self, id: usize, dirty: bool) {
         if self.dirty.get_untracked().contains(&id) != dirty {
             self.dirty.update(|entries| {
@@ -41,12 +72,6 @@ impl DraftRegistry {
             });
         }
     }
-}
-
-#[derive(Clone)]
-struct ActionEvent {
-    kind: &'static str,
-    message: String,
 }
 
 fn record_event(events: RwSignal<Vec<ActionEvent>>, kind: &'static str, message: &str) {
@@ -105,6 +130,10 @@ impl AuthoringTab {
         self as usize
     }
 
+    pub(super) const fn available(self, zone_open: bool) -> bool {
+        super::editor_shortcut::tab_available(self.index(), zone_open)
+    }
+
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Project => "Modules",
@@ -154,6 +183,7 @@ pub fn AuthoringControls() -> impl IntoView {
     let drafts = DraftRegistry {
         dirty: RwSignal::new(std::collections::BTreeSet::new()),
         next: StoredValue::new(0),
+        scopes: StoredValue::new(std::collections::BTreeMap::new()),
         reset: RwSignal::new(0),
         applied: RwSignal::new(None),
     };
@@ -169,6 +199,7 @@ pub fn AuthoringControls() -> impl IntoView {
     let preview_cancelled = RwSignal::new(false);
     let difference = RwSignal::new(String::new());
     let status = RwSignal::new("Édition terrain · backend Tauri requis".to_owned());
+    let save_issue = RwSignal::new(None::<String>);
     let viewport_status = use_context::<ReadSignal<String>>();
     let events = RwSignal::new(vec![ActionEvent {
         kind: "info",
@@ -177,6 +208,25 @@ pub fn AuthoringControls() -> impl IntoView {
     let authoring_route = super::authoring_viewport::requested();
     let active_tab = use_context::<RwSignal<AuthoringTab>>()
         .unwrap_or_else(|| RwSignal::new(AuthoringTab::Project));
+    let documents = use_context::<super::authoring_documents::DocumentNavigation>()
+        .unwrap_or_else(super::authoring_documents::DocumentNavigation::new);
+    provide_context(documents);
+    if use_context::<super::authoring_gameplay::GameplayNavigation>().is_none() {
+        provide_context(super::authoring_gameplay::GameplayNavigation::new());
+    }
+    let gameplay_navigation = expect_context::<super::authoring_gameplay::GameplayNavigation>();
+    let map_npcs = use_context::<super::authoring_gameplay::MapNpcNavigation>();
+    if let Some(map_npcs) = map_npcs {
+        map_npcs.bind(state, gameplay_navigation, status);
+    }
+    Effect::new(move |_| {
+        state.with(|current| gameplay_navigation.revalidate_instance(current.as_ref()));
+    });
+    let document_title = Signal::derive(move || {
+        state.with(|session| {
+            gameplay_navigation.document_title(documents.active.get(), session.as_ref())
+        })
+    });
     Effect::new(move |_| {
         let document = state.get().and_then(|s| s.document);
         let open = document.is_some();
@@ -229,8 +279,13 @@ pub fn AuthoringControls() -> impl IntoView {
         let area = state
             .get()
             .and_then(|session| session.document.map(|doc| doc.area_id));
-        if previous != Some(area) && area.is_some() {
-            active_tab.set(AuthoringTab::Terrain);
+        if previous != Some(area) {
+            if area.is_some() {
+                active_tab.set(AuthoringTab::Terrain);
+            }
+            if documents.active.get_untracked() != super::authoring_documents::DocumentKind::Map {
+                documents.back_to_map();
+            }
         }
         area
     });
@@ -262,6 +317,16 @@ pub fn AuthoringControls() -> impl IntoView {
             return;
         }
         let label = command_label(&request);
+        let saving = matches!(request, AuthoringRequest::Save);
+        let changes_document = matches!(
+            request,
+            AuthoringRequest::Create { .. }
+                | AuthoringRequest::CreateZone { .. }
+                | AuthoringRequest::Open { .. }
+                | AuthoringRequest::OpenManaged { .. }
+                | AuthoringRequest::BeginZoneMigration { .. }
+                | AuthoringRequest::Close
+        );
         let applied_id = matches!(
             request,
             AuthoringRequest::Apply { .. }
@@ -308,13 +373,14 @@ pub fn AuthoringControls() -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             match invoke_timed(request, command_timing).await {
                 Ok(StudioResponse::Authoring { state: result }) => {
+                    if saving || changes_document {
+                        save_issue.set(None);
+                    }
+                    if changes_document {
+                        record_event(events, "success", "Changement de carte accepté.");
+                    }
                     notify_workspace(refresh_workspace, workspace_refresh);
-                    if !observe_or_report(&result, state, status, busy, replace_viewport) {
-                        record_event(
-                            events,
-                            if replace_viewport { "info" } else { "warning" },
-                            &status.get_untracked(),
-                        );
+                    if !observe_or_report(&result, state, status, events, busy, replace_viewport) {
                         return;
                     }
                     if !preview_cancelled.get_untracked()
@@ -345,6 +411,9 @@ pub fn AuthoringControls() -> impl IntoView {
                 Ok(StudioResponse::Rejected { reason }) | Err(reason) => {
                     super::authoring_loading::finish();
                     let message = super::authoring_feedback::rejection(reason);
+                    if saving {
+                        save_issue.set(Some(save_issue_message(&message)));
+                    }
                     record_event(events, "error", &message);
                     status.set(message);
                     super::authoring_brush_pointer::set_preview_ready(false);
@@ -352,6 +421,9 @@ pub fn AuthoringControls() -> impl IntoView {
                 Ok(_) => {
                     super::authoring_loading::finish();
                     let message = "Réponse inattendue du backend".to_owned();
+                    if saving {
+                        save_issue.set(Some(save_issue_message(&message)));
+                    }
                     record_event(events, "error", &message);
                     status.set(message);
                     super::authoring_brush_pointer::set_preview_ready(false);
@@ -366,23 +438,49 @@ pub fn AuthoringControls() -> impl IntoView {
             status,
             active: active_tab,
             preview,
+            model_palette_open: use_context::<super::authoring_assets::ModelPaletteOpen>()
+                .map(|context| context.0),
             path,
             river,
             building,
             vegetation: vegetation_selection,
             placement: placement_selection,
             busy,
+            documents: Some(documents),
             send: Callback::new(send),
         });
     }
+    let asset_browser =
+        super::authoring_assets::AssetBrowserSession::mount(Signal::derive(move || {
+            preview.with(Option::is_some)
+        }));
+    let model_palette_visible = Signal::derive(move || {
+        authoring_route
+            && documents.active.get() == super::authoring_documents::DocumentKind::Map
+            && state.with(|session| session.as_ref().is_some_and(|s| s.document.is_some()))
+    });
+    let open_placement = Callback::new(move |focus_coordinates| {
+        remember_panel_scroll(scroll_positions, active_tab);
+        documents.reveal_panels();
+        active_tab.set(AuthoringTab::Objects);
+        panel_layout.reveal();
+        if focus_coordinates {
+            reveal_surface("#forge-placement-x");
+        }
+    });
     restore_session(authoring_route, Callback::new(send));
     connect_shortcuts(
         authoring_route,
         state,
         busy,
         status,
+        events,
         preview,
         Callback::new(send),
+        active_tab,
+        scroll_positions,
+        documents,
+        asset_browser,
     );
     view! {
         <super::authoring_close::CloseDialog state=state busy=busy preview=preview/>
@@ -391,16 +489,23 @@ pub fn AuthoringControls() -> impl IntoView {
             <div aria-label="Édition terrain">
                 <div class="authoring-toolbar" aria-busy=move || busy.get().to_string()>
                     <div class="authoring-context" aria-live="polite">{move || state.get().and_then(|session| session.document.map(|doc| doc.name)).unwrap_or_else(|| "Aucune carte ouverte".into())}</div>
-                    <CommandBar state=state busy=busy preview=preview difference=difference status=status send=Callback::new(send) cancel_preview=cancel_preview/>
+                    <CommandBar state=state busy=busy preview=preview difference=difference events=events save_issue=save_issue send=Callback::new(send) cancel_preview=cancel_preview/>
                     <super::authoring_native_game::LaunchGame state=state busy=busy preview=preview/>
-                    <AuthoringTabs active_tab=active_tab scroll_positions=scroll_positions/>
+                    <ExportMenu active_tab=active_tab scroll_positions=scroll_positions layout=panel_layout documents=documents/>
+                    <AuthoringTabs state=state active_tab=active_tab scroll_positions=scroll_positions documents=documents asset_browser=asset_browser/>
+                    <super::authoring_documents::DocumentTabs navigation=documents state=state/>
 
                 </div>
-                <aside class="authoring-scene-tree" aria-label="Scène">
+                <aside class="authoring-scene-tree" aria-label="Projet">
+                    <h2>"Projet"</h2>
+                    <super::authoring_gameplay::GameplayProjectDocuments state=state/>
                     <label class="authoring-task-picker">"Créer et raconter"
                         <select aria-label="Accès direct aux outils RPG" on:change=move |event| {
                             let selector = event_target_value(&event);
-                            if !selector.is_empty() { remember_panel_scroll(scroll_positions, active_tab); open_task(active_tab, &selector); }
+                            if !selector.is_empty() {
+                                remember_panel_scroll(scroll_positions, active_tab);
+                                open_task(active_tab, panel_layout, documents, &selector);
+                            }
                         }>
                             <option value="">"Choisir une tâche…"</option>
                             <option value=".authoring-gameplay-editor">"Personnages et objets RPG"</option>
@@ -414,12 +519,21 @@ pub fn AuthoringControls() -> impl IntoView {
                         <svg viewBox="0 0 220 82" aria-hidden="true"><path d="M0 82V62L45 15l48 43 36-30 91 54Z"/><path d="m17 82 52-47 46 47M115 82l43-46 62 46"/><circle cx="180" cy="18" r="9"/></svg>
                         <span>"ESPACE DE CRÉATION"</span>
                         <h3>{move || state.get().and_then(|s| s.document.map(|d| d.name)).unwrap_or_else(|| "Votre prochain monde".into())}</h3>
-                        <button on:click=move |_| active_tab.set(AuthoringTab::Project)>"Choisir une carte"</button>
+                        <button on:click=move |_| {
+                            documents.back_to_map();
+                            documents.reveal_panels();
+                            active_tab.set(AuthoringTab::Project);
+                            panel_layout.reveal();
+                            reveal_surface(".module-map-browser select[aria-label=\"Module\"]");
+                        }>"Choisir une carte"</button>
                     </div>
                     <h2>"Scène"</h2>
                     <Show when=move || state.get().is_none_or(|s| s.document.is_none())><p class="forge-scene-empty">"Choisissez une carte : ses objets et ses couches apparaîtront ici."</p></Show>
                     <super::authoring_zone::hierarchy::Hierarchy state=state busy=busy active_tab=active_tab path=path river=river building=building placement=placement_selection vegetation=vegetation_selection/>
                 </aside>
+                <super::authoring_assets::ModelPalette session=asset_browser state=state
+                    host_busy=busy inspected=placement_selection on_command=Callback::new(send)
+                    open_placement=open_placement visible=model_palette_visible/>
                 <div class="forge-topic-window" data-dock=move || panel_layout.current().dock.key()
                     data-collapsed=move || panel_layout.current().collapsed.to_string()
                     style=("--panel-x",move || format!("{}px", panel_layout.current().x))
@@ -431,7 +545,10 @@ pub fn AuthoringControls() -> impl IntoView {
                         <h2>"Modules et cartes"</h2>
                         <super::workspace_controls::ModuleBrowser authoring=state host_busy=busy
                             preview_pending=Signal::derive(move || preview.get().is_some()) refresh=workspace_refresh
-                            on_open=Callback::new(move |area_id| send(Ok(AuthoringRequest::OpenManaged { area_id })))
+                            on_open=Callback::new(move |area_id| {
+                                documents.back_to_map();
+                                send(Ok(AuthoringRequest::OpenManaged { area_id }));
+                            })
                             on_close=Callback::new(move |()| send(Ok(AuthoringRequest::Close)))/>
                         <Show when=move || !authoring_route>
                             <p>"Cette scène de preuve n’est pas la carte éditée."</p>
@@ -445,11 +562,13 @@ pub fn AuthoringControls() -> impl IntoView {
                     </section>
                     <super::authoring_zone::SourceControls state=state busy=busy active_tab=active_tab path=path river=river building=building vegetation_selection=vegetation_selection on_command=Callback::new(send)/>
                     <section class="authoring-panel" data-authoring-tab="objects" hidden=move || active_tab.get() != AuthoringTab::Objects>
-                        <super::authoring_assets::AssetBrowserControls state=state host_busy=busy inspected=placement_selection on_command=Callback::new(send)/>
-                        <super::authoring_gameplay::GameplayEditor state=state busy=busy send=Callback::new(send)/>
+                        <super::authoring_assets::AssetBrowserControls session=asset_browser state=state
+                            host_busy=busy inspected=placement_selection on_command=Callback::new(send)/>
+                        <button type="button" class="forge-open-gameplay-document"
+                            on:click=move |_| documents.open(super::authoring_documents::DocumentKind::Gameplay)>"Personnages, objets et objectifs"</button>
                         <super::assistant_ui::AssistantControls state=state host_busy=busy selected_placement=placement_selection
                             on_applied=Callback::new(move |result: AuthoringState| {
-                                if observe_or_report(&result, state, status, busy, false) { state.set(Some(result)); }
+                                if observe_or_report(&result, state, status, events, busy, false) { state.set(Some(result)); }
                                 workspace_refresh.update(|epoch| *epoch = epoch.wrapping_add(1));
                                 record_event(events, "success", "Proposition IA acceptée dans les sources ; sauvegarder la carte pour la conserver.");
                             })/>
@@ -465,17 +584,30 @@ pub fn AuthoringControls() -> impl IntoView {
                     </section>
                 </div>
                 </div>
+                <section class="forge-content-document" id="studio-content-document" tabindex="-1"
+                    hidden=move || documents.active.get() == super::authoring_documents::DocumentKind::Map
+                    aria-label=move || document_title.get()>
+                    <header class="forge-document-heading">
+                        <button type="button" title="Retour à la carte · Ctrl+Maj+0" aria-keyshortcuts="Control+Shift+0" on:click=move |_| documents.back_to_map()>"Retour à la carte"</button>
+                        <super::authoring_gameplay::GameplayDocumentLinks state=state/>
+                        <h2>{move || document_title.get()}</h2>
+                    </header>
+                    <super::authoring_gameplay::GameplayEditor state=state busy=busy send=Callback::new(send)/>
+                </section>
                 <super::authoring_projection_diagnostics::ProjectionDiagnosticLedger/>
-                <section class="gold-review-status forge-event-console" aria-label="Journal des actions">
-                    <div class="forge-event-console-heading"><strong>"Journal des actions"</strong><span>{move || format!("{} événement(s)", events.get().len())}</span></div>
+                <details class="gold-review-status forge-event-console" aria-label="Journal des actions">
+                    <summary class="forge-event-console-heading"><strong>"Journal des actions"</strong><span>{move || {
+                        let issues = events.get().iter().filter(|event| matches!(event.kind, "error" | "warning")).count();
+                        if issues == 0 { "Aucun problème signalé".to_owned() } else { forge_core::localization::text("fr", "issues.count", &[], Some(u64::try_from(issues).unwrap_or(u64::MAX))) }
+                    }}</span></summary>
                     <output class="forge-event-viewport" aria-live="polite">{move || viewport_status.map(|source| source.get()).unwrap_or_default()}</output>
-                    <ol aria-live="polite">{move || events.get().into_iter().rev().take(3).map(|event| view! {
-                        <li data-kind=event.kind>{event.message}</li>
+                    <ol>{move || events.get().into_iter().rev().take(3).map(|event| view! {
+                        <li data-kind=event.kind><strong>{super::authoring_feedback::event_kind_label(event.kind)}</strong>" · "{event.message}</li>
                     }).collect_view()}</ol>
                     <details><summary>"Voir les événements précédents"</summary><ol>{move || events.get().into_iter().rev().skip(3).map(|event| view! {
-                        <li data-kind=event.kind>{event.message}</li>
+                        <li data-kind=event.kind><strong>{super::authoring_feedback::event_kind_label(event.kind)}</strong>" · "{event.message}</li>
                     }).collect_view()}</ol></details>
-                </section>
+                </details>
             </div>
         </details>
     }
@@ -483,21 +615,100 @@ pub fn AuthoringControls() -> impl IntoView {
 
 #[component]
 fn AuthoringTabs(
+    state: RwSignal<Option<AuthoringState>>,
     active_tab: RwSignal<AuthoringTab>,
     scroll_positions: StoredValue<[i32; 8]>,
+    documents: super::authoring_documents::DocumentNavigation,
+    asset_browser: super::authoring_assets::AssetBrowserSession,
 ) -> impl IntoView {
     view! {
         <nav class="authoring-main-tabs" aria-label="Choisir un outil d’édition">
             {AuthoringTab::ALL.into_iter().map(move |tab| view! {
-                <button type="button" data-authoring-tab-button=tab.key() title=tab.label()
+                <button type="button" data-authoring-tab-button=tab.key()
+                    title= format!("{} · Ctrl+Maj+{}", tab.label(), tab.index() + 1)
+                    aria-keyshortcuts=format!("Control+Shift+{}", tab.index() + 1)
+                    disabled=move || !tab.available(state.with(|s| s.as_ref().is_some_and(|s| s.document.is_some())))
                     aria-current=move || if active_tab.get() == tab { "page" } else { "false" }
                     on:click=move |_| {
-                        super::authoring_brush_pointer::cancel();
-                        remember_panel_scroll(scroll_positions, active_tab);
-                        active_tab.set(tab);
+                        navigate_tab(tab, active_tab, scroll_positions, documents, asset_browser);
                     }><svg class="authoring-tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=tab.icon()/></svg><span>{tab.label()}</span></button>
             }).collect_view()}
         </nav>
+    }
+}
+
+fn navigate_tab(
+    tab: AuthoringTab,
+    active_tab: RwSignal<AuthoringTab>,
+    scroll_positions: StoredValue<[i32; 8]>,
+    documents: super::authoring_documents::DocumentNavigation,
+    asset_browser: super::authoring_assets::AssetBrowserSession,
+) {
+    if active_tab.get_untracked() != tab {
+        asset_browser.close_compact_palette();
+    }
+    super::authoring_brush_pointer::cancel();
+    remember_panel_scroll(scroll_positions, active_tab);
+    active_tab.set(tab);
+    documents.back_to_map();
+}
+
+#[cfg(test)]
+mod tab_profile_tests {
+    use super::AuthoringTab;
+
+    #[test]
+    fn map_tools_require_a_zone_and_global_tools_remain_available() {
+        for tab in AuthoringTab::ALL {
+            assert!(tab.available(true));
+            assert_eq!(
+                tab.available(false),
+                matches!(tab, AuthoringTab::Project | AuthoringTab::FollowUp)
+            );
+        }
+    }
+}
+
+#[component]
+fn ExportMenu(
+    active_tab: RwSignal<AuthoringTab>,
+    scroll_positions: StoredValue<[i32; 8]>,
+    layout: super::authoring_dock::PanelLayout,
+    documents: super::authoring_documents::DocumentNavigation,
+) -> impl IntoView {
+    let menu = NodeRef::<leptos::html::Details>::new();
+    let trigger = NodeRef::<leptos::html::Summary>::new();
+    let close = move || {
+        if let Some(menu) = menu.get() {
+            let _ = menu.remove_attribute("open");
+        }
+    };
+    let open = move |tab, selector| {
+        remember_panel_scroll(scroll_positions, active_tab);
+        close();
+        documents.back_to_map();
+        documents.reveal_panels();
+        active_tab.set(tab);
+        layout.reveal();
+        reveal_surface(selector);
+    };
+    view! {
+        <details class="forge-export-menu" node_ref=menu on:keydown=move |event| {
+            if event.key() == "Escape" {
+                event.prevent_default();
+                event.stop_propagation();
+                close();
+                if let Some(trigger) = trigger.get() { let _ = trigger.focus(); }
+            }
+        }>
+            <summary node_ref=trigger>"Exporter"</summary>
+            <div class="forge-export-options" aria-label="Choisir un export">
+                <button type="button" on:click=move |_| open(AuthoringTab::FollowUp,
+                    "[data-authoring-tab=\"follow-up\"] .gameplay-module-export")>"Module réutilisable (.orpmod)"</button>
+                <button type="button" on:click=move |_| open(AuthoringTab::Project,
+                    ".workspace-game-export")>"Jeu avec son launcher"</button>
+            </div>
+        </details>
     }
 }
 
@@ -524,8 +735,32 @@ pub(super) fn WorkspaceWelcome() -> impl IntoView {
     }
 }
 
-fn open_task(active_tab: RwSignal<AuthoringTab>, selector: &str) {
+fn open_task(
+    active_tab: RwSignal<AuthoringTab>,
+    layout: super::authoring_dock::PanelLayout,
+    documents: super::authoring_documents::DocumentNavigation,
+    selector: &str,
+) {
+    use super::authoring_documents::DocumentKind;
+    let kind = match selector {
+        ".authoring-gameplay-editor" => Some(DocumentKind::Gameplay),
+        ".creator-dialogue-graph" => Some(DocumentKind::Dialogue),
+        ".creator-quest-flow" => Some(DocumentKind::Quest),
+        ".creator-script-editor" => Some(DocumentKind::Script),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        documents.open(kind);
+        return;
+    }
+    documents.back_to_map();
+    documents.reveal_panels();
     active_tab.set(AuthoringTab::Objects);
+    layout.reveal();
+    reveal_surface(selector);
+}
+
+fn reveal_surface(selector: &str) {
     let selector = selector.to_owned();
     leptos::leptos_dom::helpers::request_animation_frame(move || {
         use wasm_bindgen::JsCast;
@@ -544,13 +779,16 @@ fn open_task(active_tab: RwSignal<AuthoringTab>, selector: &str) {
             ancestor = current.parent_element();
         }
         element.scroll_into_view();
-        if let Some(summary) = element
-            .query_selector("summary")
-            .ok()
-            .flatten()
-            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        let target = if element
+            .matches("input,select,button,textarea,[tabindex]")
+            .unwrap_or(false)
         {
-            let _ = summary.focus();
+            Some(element)
+        } else {
+            element.query_selector("summary").ok().flatten()
+        };
+        if let Some(target) = target.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = target.focus();
         }
     });
 }
@@ -602,6 +840,7 @@ fn TerrainEditControls(
         <fieldset class="authoring-brush-gate" disabled=move || busy.get() || state.get().is_none_or(|s| s.document.is_none() || s.playtest_hash.is_some())>
             <div hidden=move || paint.get()>
             <super::authoring_brush::BrushControls on_preview=Callback::new(move |brush| send.run(prepare_brush(state.get_untracked(), brush))) />
+            <calibrated_relief::CalibratedReliefControls state=state send=send />
             </div><div hidden=move || !paint.get()>
             <super::authoring_materials::MaterialControls state=state on_preview=Callback::new(move |result: Result<TerrainEdit, String>| send.run(result.and_then(|edit| prepare_edit(state.get_untracked(), TerrainAction::Edit(edit)))))/>
             </div>
@@ -677,16 +916,22 @@ fn replace_session_projection(
     result: AuthoringState,
     state: RwSignal<Option<AuthoringState>>,
     status: RwSignal<String>,
+    events: RwSignal<Vec<ActionEvent>>,
     busy: RwSignal<bool>,
 ) {
     // A different session is not the next revision of the existing terrain.
     // Invalidate only after host acceptance; never enqueue its document into
     // the old Bevy world. The fresh mount inspects the retained native session.
     super::authoring_viewport::observe(None);
+    super::authoring_viewport::npc_markers::observe(None);
     state.set(Some(result));
     status.set("Changement de session : reconstruction de la projection".into());
-    if let Err(error) = reload_projection() {
-        status.set(error);
+    match reload_projection() {
+        Ok(()) => record_event(events, "info", &status.get_untracked()),
+        Err(error) => {
+            record_event(events, "error", &error);
+            status.set(error);
+        }
     }
     busy.set(false);
 }
@@ -714,14 +959,16 @@ fn observe_or_report(
     result: &AuthoringState,
     state: RwSignal<Option<AuthoringState>>,
     status: RwSignal<String>,
+    events: RwSignal<Vec<ActionEvent>>,
     busy: RwSignal<bool>,
     replace_viewport: bool,
 ) -> bool {
     if replace_viewport {
-        replace_session_projection(result.clone(), state, status, busy);
+        replace_session_projection(result.clone(), state, status, events, busy);
         return false;
     }
     if let Err(error) = observe_result(result) {
+        record_event(events, "warning", &error);
         status.set(error);
         state.set(Some(result.clone()));
         busy.set(false);
@@ -767,17 +1014,55 @@ fn connect_preview_cancel(
     callback
 }
 
+pub(super) fn restore_button_focus(trigger: NodeRef<leptos::html::Button>) {
+    leptos::leptos_dom::helpers::request_animation_frame(move || {
+        let Some(button) = trigger.try_get_untracked().flatten() else {
+            return;
+        };
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        if button.is_connected()
+            && !button.disabled()
+            && document
+                .active_element()
+                .is_none_or(|active| active.tag_name() == "BODY")
+        {
+            let _ = button.focus();
+        }
+    });
+}
+
 #[component]
 fn CommandBar(
     state: RwSignal<Option<AuthoringState>>,
     busy: RwSignal<bool>,
     preview: RwSignal<Option<AuthoringRequest>>,
     difference: RwSignal<String>,
-    status: RwSignal<String>,
+    events: RwSignal<Vec<ActionEvent>>,
+    save_issue: RwSignal<Option<String>>,
     send: Callback<Result<AuthoringRequest, String>>,
     cancel_preview: Callback<()>,
 ) -> impl IntoView {
     let drafts = expect_context::<DraftRegistry>();
+    let map_npcs = use_context::<super::authoring_gameplay::MapNpcNavigation>();
+    let documents = expect_context::<super::authoring_documents::DocumentNavigation>();
+    let issue = Memo::new(move |_| {
+        visible_action_issues(
+            save_issue.get(),
+            events.with(|events| latest_action_issue(events)),
+        )
+    });
+    let save_button = NodeRef::<leptos::html::Button>::new();
+    let return_to_save = RwSignal::new(false);
+    Effect::new(move |previous: Option<bool>| {
+        let waiting = busy.get();
+        if previous == Some(true) && !waiting && return_to_save.get_untracked() {
+            return_to_save.set(false);
+            restore_button_focus(save_button);
+        }
+        waiting
+    });
     let promotion_ready = super::authoring_vegetation::bind_promotion_ready();
     let apply_error = move || {
         let _ = promotion_ready.get();
@@ -787,18 +1072,29 @@ fn CommandBar(
     };
     view! {
         <div class="authoring-command-bar" role="group" aria-label="Actions de la carte courante">
+            {map_npcs.map(|markers| view! {
+                <button type="button" class="forge-map-npc-toggle" aria-pressed=move || markers.visible.get().to_string()
+                    hidden=move || documents.active.get() != super::authoring_documents::DocumentKind::Map
+                    disabled=move || state.with(|current| current.as_ref().is_none_or(|session| session.document.is_none()))
+                    on:click=move |_| markers.visible.update(|visible| *visible = !*visible)>"Repères PNJ"</button>
+            })}
             <button class="authoring-apply" title="Appliquer la retouche prévisualisée · Ctrl+Entrée" disabled=move || busy.get() || preview.get().is_none() || apply_error().is_some() on:click=move |_| send.run(preview.get_untracked().ok_or_else(|| "Prévisualiser une retouche d’abord".into()))>"Appliquer"</button>
             <output aria-live="polite" hidden=move || apply_error().is_none()>{move || apply_error().unwrap_or_default()}</output>
             <button title="Ctrl+Z · examiner l’annulation, puis Appliquer pour confirmer dans un module" disabled=move || busy.get() || preview.get().is_some() || state.get().is_none_or(|s| !super::authoring_history_request::available(&s, false)) on:click=move |_| send.run(prepare_edit(state.get_untracked(), TerrainAction::Undo))>{move ||if state.get().is_some_and(|state|state.module_creator_context.is_some()) {"Examiner l’annulation"}else{"Annuler"}}</button>
             <button title="Ctrl+Y · examiner le rétablissement, puis Appliquer pour confirmer dans un module" disabled=move || busy.get() || preview.get().is_some() || state.get().is_none_or(|s| !super::authoring_history_request::available(&s, true)) on:click=move |_| send.run(prepare_edit(state.get_untracked(), TerrainAction::Redo))>{move ||if state.get().is_some_and(|state|state.module_creator_context.is_some()) {"Examiner le rétablissement"}else{"Rétablir"}}</button>
-            <button title="Enregistrer les retouches appliquées · Ctrl+S" disabled=move || busy.get() || preview.get().is_some() || state.get().is_none_or(|s| s.document.is_none() || s.playtest_hash.is_some()) on:click=move |_| send.run(Ok(AuthoringRequest::Save))>"Sauvegarder"</button>
+            <button node_ref=save_button title="Enregistrer les retouches appliquées · Ctrl+S" disabled=move || busy.get() || preview.get().is_some() || state.get().is_none_or(|s| s.document.is_none() || s.playtest_hash.is_some()) on:click=move |_| {
+                return_to_save.set(save_button.get_untracked().is_some_and(|button| {
+                    button.matches(":focus").unwrap_or(false)
+                }));
+                send.run(Ok(AuthoringRequest::Save));
+            }>"Sauvegarder"</button>
             <span class="gold-save-state" aria-live="polite">{move || if preview.get().is_some() { "Aperçu conservé pour la retouche examinée · Appliquer ou Abandonner avant une nouvelle proposition." } else if state.get().is_some_and(|s| s.dirty) { "Retouches appliquées · non sauvegardées ; les brouillons doivent être examinés séparément" } else if !drafts.dirty.get().is_empty() { "Brouillons locaux · non examinés et non sauvegardés" } else if state.get().is_some_and(|s| s.document.is_some()) { "Carte sauvegardée" } else { "Aucune carte ouverte" }}</span>
             <button hidden=move || preview.get().is_none() on:click=move |_| cancel_preview.run(())>"Abandonner l’aperçu"</button>
             <button hidden=move ||!drafts.is_dirty() disabled=move ||busy.get() ||preview.get().is_some()
                 title="Restaurer les champs non examinés depuis leurs versions appliquées ; les modifications déjà appliquées sont conservées"
                 on:click=move |_|drafts.reset.update(|generation|*generation=generation.wrapping_add(1))>"Abandonner les brouillons"</button>
             <output class="authoring-command-diff" aria-live="polite" hidden=move || difference.get().is_empty()>{move || difference.get()}</output>
-            <output class="authoring-command-status" aria-live="polite">{move || status.get()}</output>
+            <output class="authoring-command-issue" aria-live="polite">{move || issue.get().unwrap_or_default()}</output>
         </div>
     }
 }
@@ -837,6 +1133,12 @@ fn restore_session(authoring_route: bool, send: Callback<Result<AuthoringRequest
 
 fn observe_result(state: &AuthoringState) -> Result<(), String> {
     super::authoring_raster::observe(state);
+    super::authoring_viewport::npc_markers::observe(
+        state
+            .zone_head
+            .as_ref()
+            .and_then(|head| head.corrections.gameplay.as_deref()),
+    );
     let terrain = super::authoring_scene::observe(state)?;
     super::authoring_vegetation::observe(state);
     super::authoring_path_projection::observe(state);
@@ -851,8 +1153,13 @@ fn connect_shortcuts(
     state: RwSignal<Option<AuthoringState>>,
     busy: RwSignal<bool>,
     status: RwSignal<String>,
+    events: RwSignal<Vec<ActionEvent>>,
     preview: RwSignal<Option<AuthoringRequest>>,
     send: Callback<Result<AuthoringRequest, String>>,
+    active_tab: RwSignal<AuthoringTab>,
+    scroll_positions: StoredValue<[i32; 8]>,
+    documents: super::authoring_documents::DocumentNavigation,
+    asset_browser: super::authoring_assets::AssetBrowserSession,
 ) {
     if !authoring_route {
         return;
@@ -860,6 +1167,27 @@ fn connect_shortcuts(
     super::authoring_shortcuts::install(Callback::new(move |shortcut| {
         if busy.get_untracked() {
             return;
+        }
+        match shortcut {
+            super::editor_shortcut::EditorShortcut::ReturnToMap => {
+                documents.back_to_map();
+                return;
+            }
+            super::editor_shortcut::EditorShortcut::Navigate(index) => {
+                if let Some(tab) = AuthoringTab::ALL.get(usize::from(index)).copied()
+                    && tab.available(
+                        state.with_untracked(|s| s.as_ref().is_some_and(|s| s.document.is_some())),
+                    )
+                {
+                    navigate_tab(tab, active_tab, scroll_positions, documents, asset_browser);
+                } else {
+                    let message = "Ouvrir une carte pour accéder à cet outil.";
+                    record_event(events, "warning", message);
+                    status.set(message.into());
+                }
+                return;
+            }
+            _ => {}
         }
         let apply = if shortcut == super::editor_shortcut::EditorShortcut::Apply {
             preview.get_untracked()
@@ -872,7 +1200,10 @@ fn connect_shortcuts(
                 super::authoring_camera::cancel();
                 send.run(Ok(request));
             }
-            Err(reason) => status.set(reason),
+            Err(reason) => {
+                record_event(events, "warning", &reason);
+                status.set(reason);
+            }
         }
     }));
 }

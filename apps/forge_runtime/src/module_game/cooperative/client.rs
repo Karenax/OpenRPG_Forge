@@ -1,29 +1,32 @@
 use super::{
-    ActionResult, CampaignQuest, CombatView, DialogueChoice, DialogueOffer,
-    HOST_DISCONNECTED_REASON, Identity, Input, Intent, JournalPage, JournalStamp, Link, Player,
-    Request, Response, Snapshot, default_player_count, identity,
+    ActionResult, CampaignQuest, CombatView, DialogueChoice, DialogueOffer, DoorIntent,
+    HOST_DISCONNECTED_REASON, Identity, Input, Intent, JournalPage, JournalStamp, Link, PartyClose,
+    Player, ProgressionView, Request, Response, Snapshot, default_player_count, identity,
     motion::{MotionDatagram, MotionInput},
-    quic, valid_key, wall_us, wire_version,
+    quic, valid_key, wall_us,
 };
 use bevy::{
     input::InputSystems,
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
-use bevy_rapier3d::prelude::ColliderDisabled;
+use bevy_rapier3d::prelude::{
+    Collider, ColliderDisabled, KinematicCharacterController, PhysicsSet,
+};
 use forge_core::EntityId;
 use forge_delivery::module_runtime::LoadedModuleZone;
 use forge_engine::gameplay::npc_collider;
 use forge_engine::{
     PendingPlayerControlCommand, PlayerControlCommand, PlayerControllerSet, PlayerRuntimeSnapshot,
     PlayerSimulationReady,
-    player_controller::{ForgePlayerCharacter, PlayerMotionState},
+    player_controller::{ForgePlayerCharacter, PlayerMotionState, PlayerRuntimeProfile},
 };
 use forge_gameplay::{
     ActorRole, MAX_COOPERATIVE_PLAYERS, MIN_COOPERATIVE_PLAYERS, ObjectKind, QuestStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fmt::Write as _,
     fs::OpenOptions,
     io::Write,
@@ -33,6 +36,7 @@ use std::{
 };
 
 mod avatars;
+mod party_actions;
 mod story;
 mod timing;
 
@@ -40,6 +44,33 @@ use super::scene_switch::Destination;
 
 const MAX_REMOTE_PROJECTIONS: usize = 256;
 const MAX_LOCAL_CORRECTIONS: usize = 256;
+const MAX_LOCAL_DIVERGENCES: usize = 8192;
+const MAX_NETWORK_SAMPLES: usize = 192;
+/// Accepted trajectory error. The raw pose delta includes the network input
+/// lead, so only the residual against the sent input's pose, rebased on
+/// corrections already resolved, is compared here.
+const LOCAL_DIVERGENCE_THRESHOLD_M: f32 = 0.25;
+/// Start reconciliation before the accepted trajectory error is reached.
+const LOCAL_CORRECTION_START_M: f32 = 0.14;
+/// A gap this large is no longer a trajectory lead; the authoritative pose is
+/// restored at once and the reason is recorded (resync, recovery or a return).
+const LOCAL_RESYNC_THRESHOLD_M: f32 = 4.0;
+/// Upper bound for one collision-resolved reconciliation step (about 4.8 m/s at
+/// the 60 Hz fixed tick). Corrections are spread over successive ticks instead
+/// of teleporting through a wall.
+const LOCAL_RECONCILE_STEP_M: f32 = 0.08;
+const LOCAL_RECONCILE_EPSILON_M: f32 = 0.02;
+const MAX_SENT_POSES: usize = 512;
+/// Physical margin applied to the profile speed when bounding how far the
+/// authority can travel between two samples of a repeated input sequence.
+const AUTHORITY_RETURN_MARGIN: f32 = 1.5;
+/// Fixed allowance for acceleration and collision steps, so ordinary movement
+/// on a repeated sequence is never mistaken for an authoritative return.
+const AUTHORITY_RETURN_SLACK_M: f32 = 0.1;
+/// Goal tolerance shared by the replay steering and the motion trigger. At or
+/// below this distance no move axis is submitted, so a `MoveTo` must not start
+/// a new measurement there.
+const REPLAY_GOAL_TOLERANCE_M: f32 = 0.12;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +163,14 @@ struct Object {
     half_extents: Vec3,
 }
 
+struct Door {
+    id: EntityId,
+    name: String,
+    position: Vec3,
+    half_extents: Vec3,
+    passage: bool,
+}
+
 struct Npc {
     id: EntityId,
     name: String,
@@ -139,6 +178,11 @@ struct Npc {
     enemy_index: Option<usize>,
     max_vitality: u32,
     dialogue: Option<EntityId>,
+}
+
+enum SessionEnd {
+    DisconnectedByHost,
+    Closed,
 }
 
 #[derive(Resource)]
@@ -155,10 +199,13 @@ pub(in crate::module_game) struct Client {
     joined: u32,
     pending_action: Option<(Intent, Instant)>,
     awaiting_action: Option<(u64, Instant)>,
+    awaiting_door: Option<DoorIntent>,
     last_action: Option<ActionResult>,
     objects: Vec<Object>,
-    doors: Vec<Object>,
-    passage_range_squared: f32,
+    doors: Vec<Door>,
+    door_states: Vec<bool>,
+    door_revision: Option<u64>,
+    interaction_range_squared: f32,
     destination: Option<Destination>,
     replay_in_area: bool,
     npcs: Vec<Npc>,
@@ -166,11 +213,16 @@ pub(in crate::module_game) struct Client {
     enemy_count: usize,
     attack_range_squared: f32,
     combat: Option<CombatView>,
+    progression: Option<ProgressionView>,
     story: story::Story,
+    party: party_actions::PartyActions,
+    own_max_vitality: u32,
     status: String,
-    disconnected_by_host: bool,
+    session_end: Option<SessionEnd>,
     started: Instant,
     replay_started: Option<Instant>,
+    network_samples: Vec<NetworkSample>,
+    network_samples_truncated: bool,
     step: usize,
     replay_axis: Vec2,
     replay_goal: Option<Vec2>,
@@ -180,9 +232,51 @@ pub(in crate::module_game) struct Client {
     motion_confirmations: Vec<MotionConfirmation>,
     remote_projections: Vec<RemoteProjection>,
     remote_projections_truncated: bool,
+    sent_poses: SentPoses,
+    last_authority: Option<u64>,
+    authority_pose: Option<AuthorityPose>,
+    reconciliation: Reconciliation,
     corrections: LocalCorrections,
     presentation_times: Option<timing::PresentationTimes>,
     events: Vec<Event>,
+}
+
+#[derive(Serialize)]
+struct NetworkSample {
+    replay_elapsed_ms: f64,
+    rtt_ms: f64,
+    udp_rx_bytes: u64,
+    udp_tx_bytes: u64,
+}
+
+fn sample_replay_network(client: &mut Client, final_sample: bool) {
+    let Some(started) = client.replay_started else {
+        return;
+    };
+    let Some(Link::Quic(wire)) = client.link.as_ref() else {
+        return;
+    };
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    if !final_sample
+        && client
+            .network_samples
+            .last()
+            .is_some_and(|last| elapsed_ms - last.replay_elapsed_ms < 1_000.0)
+    {
+        return;
+    }
+    if client.network_samples.len() >= MAX_NETWORK_SAMPLES {
+        client.network_samples_truncated = true;
+        return;
+    }
+    let connection = wire.connection();
+    let stats = connection.stats();
+    client.network_samples.push(NetworkSample {
+        replay_elapsed_ms: elapsed_ms,
+        rtt_ms: connection.rtt().as_secs_f64() * 1_000.0,
+        udp_rx_bytes: stats.udp_rx.bytes,
+        udp_tx_bytes: stats.udp_tx.bytes,
+    });
 }
 
 struct Motion {
@@ -245,8 +339,64 @@ impl RemoteProjection {
 
 #[derive(Default, Serialize)]
 struct LocalCorrections {
+    /// Qualification-only counters to distinguish receive scheduling from
+    /// transport delivery and presence/version rejection.
+    receive_frames: u64,
+    motion_datagrams_seen: u64,
+    motion_datagrams_applied: u64,
+    /// Effective, positive gameplay corrections. Each entry is one completed
+    /// correction episode measured from the collision-resolved controller
+    /// displacement, never from the requested offset. Teleports never enter
+    /// this list, so the qualified p95 stays a gameplay budget.
     applied: Vec<LocalCorrection>,
+    /// Authoritative placements (join, recovery, area change, resync). They are
+    /// recorded by reason and deliberately kept out of `applied`.
+    relocations: Vec<LocalRelocation>,
+    /// Every fresh authority sequence that could be compared, whether it was
+    /// below or above the 0.25 m threshold. Repeated sequences are counted
+    /// separately because the server may legitimately replay the last input.
+    divergences: Vec<LocalDivergence>,
     truncated: bool,
+    relocations_truncated: bool,
+    divergences_truncated: bool,
+    repeated_authority_samples: u64,
+    /// Totals stay exact after the bounded traces fill, so a large gap is
+    /// never hidden by trace truncation.
+    divergence_samples: u64,
+    divergence_max_trajectory_error_m: f32,
+    divergence_trajectory_error_sum_m: f64,
+}
+
+impl LocalCorrections {
+    fn push_applied(&mut self, correction: LocalCorrection) {
+        if self.applied.len() >= MAX_LOCAL_CORRECTIONS {
+            self.truncated = true;
+            return;
+        }
+        self.applied.push(correction);
+    }
+
+    fn push_relocation(&mut self, relocation: LocalRelocation) {
+        if self.relocations.len() >= MAX_LOCAL_CORRECTIONS {
+            self.relocations_truncated = true;
+            return;
+        }
+        self.relocations.push(relocation);
+    }
+
+    fn push_divergence(&mut self, divergence: LocalDivergence) {
+        self.divergence_samples = self.divergence_samples.saturating_add(1);
+        if let Some(error) = divergence.trajectory_error_m {
+            self.divergence_max_trajectory_error_m =
+                self.divergence_max_trajectory_error_m.max(error);
+            self.divergence_trajectory_error_sum_m += f64::from(error);
+        }
+        if self.divergences.len() >= MAX_LOCAL_DIVERGENCES {
+            self.divergences_truncated = true;
+            return;
+        }
+        self.divergences.push(divergence);
+    }
 }
 
 #[derive(Serialize)]
@@ -255,6 +405,271 @@ struct LocalCorrection {
     zone_tick: u64,
     applied_input: u64,
     displacement_m: f32,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct LocalRelocation {
+    replay_elapsed_ms: f64,
+    zone_tick: u64,
+    applied_input: u64,
+    displacement_m: f32,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct LocalDivergence {
+    replay_elapsed_ms: f64,
+    zone_tick: u64,
+    applied_input: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_tick: Option<u64>,
+    /// Authoritative pose against the current local pose. This contains the
+    /// normal input lead and is reported for diagnosis, never used alone.
+    raw_displacement_m: f32,
+    /// Remaining trajectory error after rebasing the sent pose on the
+    /// collision-resolved corrections applied since it was captured. This is
+    /// the actionable error; the raw sent-pose delta is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trajectory_error_m: Option<f32>,
+    action: &'static str,
+}
+
+/// Local pose at the fixed tick whose command was sent under `sequence`.
+/// The server applies that same command on its next tick, so this pose is the
+/// expected authoritative pose for `sequence`; the current local pose is not.
+#[derive(Clone, Copy, Debug)]
+struct SentPose {
+    sequence: u64,
+    fixed_tick: u64,
+    position: Vec3,
+    /// Collision-resolved correction accumulated when this pose was sent.
+    corrections: Vec3,
+}
+
+#[derive(Default)]
+struct SentPoses {
+    entries: VecDeque<SentPose>,
+}
+
+impl SentPoses {
+    fn record(&mut self, sequence: u64, fixed_tick: u64, position: Vec3, corrections: Vec3) {
+        if self.entries.len() == MAX_SENT_POSES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(SentPose {
+            sequence,
+            fixed_tick,
+            position,
+            corrections,
+        });
+    }
+
+    fn pose(&self, sequence: u64) -> Option<SentPose> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|pose| pose.sequence == sequence)
+            .copied()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Last authoritative pose accepted for this client, with the zone tick that
+/// produced it. A repeated applied sequence may keep moving the server-side
+/// body, so the guard compares two successive authority poses rather than the
+/// local prediction or an extra wire field.
+#[derive(Clone, Copy, Debug)]
+struct AuthorityPose {
+    position: Vec3,
+    tick: u64,
+}
+
+/// One horizontal step submitted to the kinematic controller. It is not
+/// consumed by the command: only Rapier's resolved output updates the ledger.
+#[derive(Clone, Copy, Debug)]
+struct PendingReconciliation {
+    direction: Vec3,
+    requested_m: f32,
+}
+
+/// How much of one submitted step Rapier's output can actually attribute to the
+/// correction. Absolute `effective - desired` is not a counterfactual when the
+/// input movement is itself obstructed, so only two unambiguous shapes are
+/// credited and everything else closes the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CorrectionAttribution {
+    /// The controller moved by the input plus the whole step (or, with no
+    /// input, the projected correction distance). The distance is effective.
+    Applied(f32),
+    /// No input movement and the correction was fully blocked: retry the step.
+    Blocked,
+    /// Input and correction cannot be separated in the resolved output.
+    Ambiguous,
+}
+
+/// Result of one reconciliation observation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SettleOutcome {
+    /// Progress was credited and the target remains active.
+    Progress,
+    /// The target was reached and its episode must be reported.
+    Depleted,
+    /// The output could not be attributed; the target is closed until a fresh
+    /// authority sample provides a new target. No distance is credited.
+    Suspended,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CorrectionEpisode {
+    zone_tick: u64,
+    applied_input: u64,
+    applied_m: f32,
+}
+
+/// Offset still to submit to the kinematic controller. Driving the controller
+/// (instead of assigning `Transform.translation`) keeps every step resolved
+/// against walls, doors and terrain. A blocked step stays pending instead of
+/// being counted as applied.
+#[derive(Default)]
+struct Reconciliation {
+    remaining: Vec3,
+    pending: Option<PendingReconciliation>,
+    /// Collision-resolved correction accumulated since this ledger was reset.
+    /// Sent poses snapshot it to rebase delayed authority samples.
+    applied: Vec3,
+    /// Current gameplay correction episode, reported once its target is
+    /// reached so a large gap is never hidden by the 8 cm step cap.
+    episode: Option<CorrectionEpisode>,
+}
+
+impl Reconciliation {
+    /// Refresh an in-flight episode below the entry threshold. Return true
+    /// when the caller must close it and record its resolved distance.
+    fn refresh_active_target(
+        &mut self,
+        authoritative: Vec3,
+        sent: Option<SentPose>,
+        zone_tick: u64,
+        applied_input: u64,
+    ) -> bool {
+        if self.episode.is_none() {
+            return false;
+        }
+        match sent.map(|sent| correction_target(authoritative, sent, self.applied)) {
+            Some(CorrectionTarget::Progressive(target)) => {
+                self.set_target(target, zone_tick, applied_input);
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn set_target(&mut self, target: Vec3, zone_tick: u64, applied_input: u64) {
+        self.remaining = Vec3::new(target.x, 0.0, target.z);
+        if let Some(episode) = &mut self.episode {
+            episode.zone_tick = zone_tick;
+            episode.applied_input = applied_input;
+        } else {
+            self.episode = Some(CorrectionEpisode {
+                zone_tick,
+                applied_input,
+                applied_m: 0.0,
+            });
+        }
+    }
+
+    /// Closes the current target and returns its episode. The caller records
+    /// the effective positive distance before authority state is reset.
+    fn finish_target(&mut self) -> Option<CorrectionEpisode> {
+        self.remaining = Vec3::ZERO;
+        self.episode.take()
+    }
+
+    /// Applies one collision-resolved controller result. Only a full step
+    /// matched against the input, or a pure correction without input movement,
+    /// credits distance. An unattributable result closes the target instead of
+    /// double-counting the input movement.
+    fn settle(&mut self, effective: Vec3, desired: Vec3) -> SettleOutcome {
+        let Some(pending) = self.pending.take() else {
+            return SettleOutcome::Progress;
+        };
+        match correction_attribution(pending, effective, desired) {
+            CorrectionAttribution::Applied(resolved_m) if resolved_m > 0.0 => {
+                let step = pending.direction * resolved_m;
+                self.applied += step;
+                self.remaining -= step;
+                if let Some(episode) = &mut self.episode {
+                    episode.applied_m += resolved_m;
+                }
+            }
+            CorrectionAttribution::Applied(_) | CorrectionAttribution::Blocked => {
+                return SettleOutcome::Progress;
+            }
+            CorrectionAttribution::Ambiguous => {
+                // Suspending the target is the only safe answer: the ACK that
+                // produced it can no longer be trusted for evidence, and a
+                // retry would replay a step whose effect may be an artifact of
+                // the obstructed input movement.
+                self.remaining = Vec3::ZERO;
+                return SettleOutcome::Suspended;
+            }
+        }
+        if self.remaining.length_squared() <= LOCAL_RECONCILE_EPSILON_M.powi(2) {
+            self.remaining = Vec3::ZERO;
+            SettleOutcome::Depleted
+        } else {
+            SettleOutcome::Progress
+        }
+    }
+
+    fn reset(&mut self) {
+        self.remaining = Vec3::ZERO;
+        self.pending = None;
+        self.applied = Vec3::ZERO;
+        self.episode = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AuthorityDecision {
+    /// A physically implausible authority jump, heuristically treated as a return.
+    AuthorityReturn,
+    /// The server republished the last applied sequence. It may have run more
+    /// ticks with that same input, so its pose is allowed to move away from the
+    /// historical pose without being a divergence. An implausible jump is still
+    /// an authoritative return and is handled separately.
+    Repeated,
+    /// An older authority sample arrived after a newer one. Ignore it.
+    Stale,
+    /// The applied sequence predates the retained history. No safe comparison.
+    HistoryMissing,
+    WithinDeadband {
+        residual_m: f32,
+    },
+    /// A delayed ack whose trajectory error is already explained by corrections
+    /// resolved after its pose was sent. Keep the current target untouched.
+    Compensated {
+        residual_m: f32,
+    },
+    Progressive {
+        residual_m: f32,
+    },
+    Resync {
+        residual_m: Option<f32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CorrectionTarget {
+    /// The residual is vertical only: no horizontal correction may survive.
+    VerticalOnly,
+    /// Corrections already resolved since the sent pose explain the error.
+    Settled,
+    Progressive(Vec3),
 }
 
 #[derive(Serialize)]
@@ -287,6 +702,8 @@ struct RemotePlayer {
 }
 #[derive(Component)]
 struct SharedObject(EntityId);
+#[derive(Component)]
+struct SharedDoor(usize);
 #[derive(Component)]
 struct SharedEnemy(usize);
 #[derive(Component)]
@@ -363,22 +780,26 @@ impl Client {
                 })
             })
             .collect();
+        let mut door_states = Vec::new();
         let doors = document
             .objects
             .iter()
-            .filter(|object| {
-                module
-                    .manifest
-                    .passages
-                    .iter()
-                    .any(|passage| passage.source == identity.area && passage.door == object.id)
+            .filter_map(|object| {
+                let ObjectKind::Door { initially_open } = &object.kind else {
+                    return None;
+                };
+                door_states.push(*initially_open);
+                Some(Door {
+                    id: object.id,
+                    name: object.name.clone(),
+                    position: vec3(object.position),
+                    half_extents: vec3(object.physics.body_half_extents_m),
+                    passage: module.manifest.passages.iter().any(|passage| {
+                        passage.source == identity.area && passage.door == object.id
+                    }),
+                })
             })
-            .map(|object| Object {
-                id: object.id,
-                position: vec3(object.position),
-                half_extents: Vec3::new(0.60, 1.0, 0.08),
-            })
-            .collect();
+            .collect::<Vec<_>>();
         let mut enemy_count = 0;
         let npcs = document
             .actors
@@ -413,10 +834,13 @@ impl Client {
             joined: 0,
             pending_action: None,
             awaiting_action: None,
+            awaiting_door: None,
             last_action: None,
             objects,
             doors,
-            passage_range_squared: document.profile.interaction_range_m.powi(2),
+            door_states,
+            door_revision: None,
+            interaction_range_squared: document.profile.interaction_range_m.powi(2),
             destination,
             replay_in_area,
             npcs,
@@ -424,11 +848,18 @@ impl Client {
             enemy_count,
             attack_range_squared: document.profile.attack_range_m.powi(2),
             combat: None,
+            progression: None,
             story: story::Story::new(document),
+            party: party_actions::PartyActions::new(document),
+            own_max_vitality: document
+                .actor(document.player)
+                .map_or(0, |actor| actor.max_vitality),
             status: "Connexion…".into(),
-            disconnected_by_host: false,
+            session_end: None,
             started: Instant::now(),
             replay_started: None,
+            network_samples: Vec::new(),
+            network_samples_truncated: false,
             step: 0,
             replay_axis: Vec2::ZERO,
             replay_goal: None,
@@ -438,6 +869,10 @@ impl Client {
             motion_confirmations: Vec::new(),
             remote_projections: Vec::new(),
             remote_projections_truncated: false,
+            sent_poses: SentPoses::default(),
+            last_authority: None,
+            authority_pose: None,
+            reconciliation: Reconciliation::default(),
             corrections: LocalCorrections::default(),
             presentation_times: None,
             events: Vec::new(),
@@ -452,10 +887,19 @@ impl Client {
         }
         app.insert_resource(self)
             .add_systems(Startup, spawn)
-            .add_systems(PreUpdate, (receive_state, project_combat).chain())
+            .add_systems(
+                PreUpdate,
+                (receive_state, project_combat, project_doors).chain(),
+            )
             .add_systems(
                 Update,
-                (project_remote, show_status, story::render_story).chain(),
+                (
+                    project_remote,
+                    show_status,
+                    story::render_story,
+                    party_actions::render_party,
+                )
+                    .chain(),
             )
             .add_systems(
                 FixedUpdate,
@@ -463,7 +907,19 @@ impl Client {
                     .after(super::super::scene::cancel_blocked_player_input)
                     .before(PlayerControllerSet::Drive),
             )
-            .add_systems(FixedUpdate, send_input.after(PlayerControllerSet::Observe));
+            .add_systems(FixedUpdate, send_input.after(PlayerControllerSet::Observe))
+            .add_systems(
+                FixedUpdate,
+                settle_reconciliation
+                    .after(PlayerControllerSet::Observe)
+                    .before(send_input),
+            )
+            .add_systems(
+                FixedUpdate,
+                reconcile_local_motion
+                    .after(PlayerControllerSet::Drive)
+                    .before(PhysicsSet::SyncBackend),
+            );
         if cfg!(feature = "qualification")
             && std::env::var_os("FORGE_COOP_QUALIFY_LATE_CONTROLS").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
@@ -478,7 +934,7 @@ impl Client {
     }
 
     fn connect(&mut self, now: Instant) -> std::io::Result<Option<Link>> {
-        if self.disconnected_by_host {
+        if self.session_end.is_some() {
             return Ok(None);
         }
         let mut link = if let Some(attempt) = self.attempt.as_mut() {
@@ -530,7 +986,9 @@ impl Client {
             .objects
             .iter()
             .filter(|object| self.config.replay.is_some() || !snapshot.taken.contains(&object.id))
-            .filter(|object| position.distance_squared(object.position) <= 16.0)
+            .filter(|object| {
+                position.distance_squared(object.position) <= self.interaction_range_squared
+            })
             .min_by(|a, b| {
                 position
                     .distance_squared(a.position)
@@ -549,15 +1007,78 @@ impl Client {
         let position = Vec3::from_array(snapshot.players[self.config.seat].position);
         self.doors
             .iter()
+            .filter(|door| door.passage)
             .map(|door| (door.id, position.distance_squared(door.position)))
-            .filter(|(_, distance)| *distance <= self.passage_range_squared)
+            .filter(|(_, distance)| *distance <= self.interaction_range_squared)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(door, _)| door)
     }
 
+    fn nearest_door(&self) -> Option<(&Door, bool)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let position = Vec3::from_array(snapshot.players[self.config.seat].position);
+        self.doors
+            .iter()
+            .enumerate()
+            .filter_map(|(index, door)| {
+                let open = *self.door_states.get(index)?;
+                let distance = position.distance_squared(door.position);
+                (distance <= self.interaction_range_squared).then_some((door, open, distance))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(door, open, _)| (door, open))
+    }
+
+    fn door_index(&self, object: EntityId) -> Option<usize> {
+        self.doors.iter().position(|door| door.id == object)
+    }
+
+    fn toggle_nearest_door(&mut self) {
+        if self.pending_action.is_some() {
+            return;
+        }
+        let pending = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.players.get(self.config.seat))
+            .and_then(|player| player.pending_door)
+            .or(self.awaiting_door);
+        if let Some(door) = pending {
+            self.pending_action = Some((
+                Intent::CancelDoor {
+                    door: door.object,
+                    open: door.open,
+                },
+                Instant::now(),
+            ));
+            self.status = "Interruption du geste…".into();
+            return;
+        }
+        if self.awaiting_action.is_some() {
+            return;
+        }
+        let Some((door, open)) = self.nearest_door() else {
+            self.status = "Aucune porte à portée.".into();
+            return;
+        };
+        let (object, name) = (door.id, door.name.clone());
+        self.pending_action = Some((
+            Intent::SetDoor {
+                door: object,
+                open: !open,
+            },
+            Instant::now(),
+        ));
+        self.status = if open {
+            format!("Fermeture de {name}…")
+        } else {
+            format!("Ouverture de {name}…")
+        };
+    }
+
     fn cross_nearest(&mut self) {
         if self.destination.is_none()
-            || self.doors.is_empty()
+            || !self.doors.iter().any(|door| door.passage)
             || self.pending_action.is_some()
             || self.awaiting_action.is_some()
         {
@@ -569,7 +1090,7 @@ impl Client {
             self.pending_action = Some((Intent::Cross(door), Instant::now()));
             self.status = "Passage en cours…".into();
         } else {
-            self.status = "Approchez-vous de la porte.".into();
+            self.status = "Approchez-vous d’une porte de passage.".into();
         }
     }
 
@@ -657,8 +1178,33 @@ impl Client {
     ) -> bool {
         !self.is_admitted()
             || self.story.blocks_movement()
+            || self.party.blocks_movement()
             || (keys.just_pressed(KeyCode::KeyT) && self.has_speakers())
             || (keys.just_pressed(KeyCode::KeyJ) && self.story.quest_count() > 0)
+            || (keys.just_pressed(KeyCode::KeyK) && !self.party.is_open())
+    }
+
+    fn party_input(&mut self, keys: &ButtonInput<KeyCode>) -> bool {
+        if self.party.is_open() {
+            if keys.just_pressed(KeyCode::KeyK) {
+                self.party.close();
+            } else {
+                let _ = self.party.input(keys);
+            }
+            return true;
+        }
+        if !keys.just_pressed(KeyCode::KeyK) {
+            return false;
+        }
+        if self.story.blocks_movement() {
+            return true;
+        }
+        if self.pending_action.is_none() && self.awaiting_action.is_none() {
+            self.party.open();
+        } else {
+            self.status = "Terminez l’action en cours avant d’ouvrir la coopération.".into();
+        }
+        true
     }
 }
 
@@ -690,6 +1236,10 @@ fn validate_replay(replay: &Replay) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Spawns the whole cooperative scene in one ordered pass so every entity stays visible together."
+)]
 fn spawn(
     mut commands: Commands,
     client: Res<Client>,
@@ -762,14 +1312,25 @@ fn spawn(
     }
     if !client.doors.is_empty() {
         let timber = material(&mut materials, Color::srgb(0.48, 0.32, 0.17));
-        for door in &client.doors {
-            commands.spawn((
+        for (index, door) in client.doors.iter().enumerate() {
+            let open = client.door_states.get(index).copied().unwrap_or(false);
+            let mut body = commands.spawn((
+                SharedDoor(index),
                 forge_engine::DomainEntityId(door.id),
                 forge_engine::gameplay::GameplayBody::default(),
                 Mesh3d(meshes.add(Cuboid::from_size(door.half_extents * 2.0))),
                 MeshMaterial3d(timber.clone()),
                 Transform::from_translation(door.position),
+                Collider::cuboid(
+                    door.half_extents.x,
+                    door.half_extents.y,
+                    door.half_extents.z,
+                ),
+                Visibility::Visible,
             ));
+            if open {
+                body.insert((Visibility::Hidden, ColliderDisabled));
+            }
         }
     }
     let font = forge_engine::native_gameplay::native_ui_font(&mut fonts);
@@ -790,7 +1351,8 @@ fn spawn(
         },
         BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.92)),
     ));
-    story::spawn_panel(&mut commands, font);
+    story::spawn_panel(&mut commands, font.clone());
+    party_actions::spawn_panel(&mut commands, font);
 }
 
 fn controls(
@@ -799,24 +1361,43 @@ fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     player: Res<PlayerRuntimeSnapshot>,
     graphics: Option<Res<super::super::graphics::GraphicsUi>>,
+    preferences: Option<Res<super::super::player_preferences::Settings>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if preferences.as_ref().is_some_and(|settings| settings.open) {
+        client.story.close();
+        client.party.close();
+        return;
+    }
     if keys.just_pressed(KeyCode::F2) || graphics.as_ref().is_some_and(|graphics| graphics.open) {
         client.story.close();
-    } else if client.is_admitted() && !client.story_input(&keys) {
+        client.party.close();
+    } else if client.is_admitted() && !client.party_input(&keys) && !client.story_input(&keys) {
         if keys.just_pressed(KeyCode::KeyE) {
             client.pickup_nearest();
         }
         if keys.just_pressed(KeyCode::KeyF) {
             client.attack_nearest();
         }
+        if keys.just_pressed(KeyCode::KeyO) {
+            client.toggle_nearest_door();
+        }
         if keys.just_pressed(KeyCode::KeyP) {
             client.cross_nearest();
         }
     }
-    if keys.just_pressed(KeyCode::KeyR) && !client.disconnected_by_host {
+    if keys.just_pressed(KeyCode::KeyR) && client.session_end.is_none() {
         reconnect(&mut client);
     }
+    replay_controls(&mut client, &player, &mut commands, &mut exit);
+}
+
+fn replay_controls(
+    client: &mut Client,
+    player: &PlayerRuntimeSnapshot,
+    commands: &mut Commands,
+    exit: &mut MessageWriter<AppExit>,
+) {
     if client.config.replay.is_none() {
         return;
     }
@@ -842,6 +1423,7 @@ fn controls(
     let Some(start) = client.replay_started else {
         return;
     };
+    sample_replay_network(client, false);
     let index = client.step;
     let replay = client.config.replay.as_ref().expect("checked replay");
     let Some(step) = replay.steps.get(index) else {
@@ -855,22 +1437,22 @@ fn controls(
             let axis = Vec2::from_array(world_axis);
             client.replay_goal = None;
             if axis != Vec2::ZERO && client.replay_axis == Vec2::ZERO {
-                client.local_motion = Some(Motion {
-                    replay_step: index,
-                    at: Instant::now(),
-                    anchor: player.player_position,
-                    sequence: None,
-                    input_queued_at: None,
-                    displaced: false,
-                    projected: false,
-                    confirmed: false,
-                });
-                client.motion_started_us = wall_us();
+                begin_replay_motion(client, index, player.player_position);
             }
             client.replay_axis = axis;
         }
         Step::MoveTo { position_xz, .. } => {
-            client.replay_goal = Some(Vec2::from_array(position_xz));
+            let goal = Vec2::from_array(position_xz);
+            // A repeated goal, or one already inside the steering tolerance,
+            // must not restart the measurement: the axis would stay zero and a
+            // fresh `motion_started_us` would only skew the remote projection.
+            let remaining_squared = player.player_position.xz().distance_squared(goal);
+            if client.replay_goal != Some(goal)
+                && remaining_squared > REPLAY_GOAL_TOLERANCE_M.powi(2)
+            {
+                begin_replay_motion(client, index, player.player_position);
+            }
+            client.replay_goal = Some(goal);
             client.replay_axis = Vec2::ZERO;
         }
         Step::Pickup { .. } => client.pickup_nearest(),
@@ -879,7 +1461,7 @@ fn controls(
         Step::Talk { .. } => client.open_dialogue(),
         Step::ChooseDialogue { choice, .. } => client.choose_dialogue(choice),
         Step::Journal { index, .. } => client.open_journal(index),
-        Step::Reconnect { .. } => reconnect(&mut client),
+        Step::Reconnect { .. } => reconnect(client),
         Step::Capture { .. } => {
             if let Some(path) = replay.capture.clone() {
                 commands
@@ -889,7 +1471,7 @@ fn controls(
         }
         Step::Exit { .. } => {
             client.event("exit", None);
-            if let Err(error) = write_report(&client) {
+            if let Err(error) = write_report(client) {
                 error!(%error, "Could not write cooperative replay");
                 exit.write(AppExit::error());
             } else {
@@ -900,7 +1482,27 @@ fn controls(
     client.step += 1;
 }
 
+/// Starts one replay motion measurement from the pose observed when the step
+/// fires. `Step::Move` and `Step::MoveTo` share it so both report the same
+/// `first_fixed_step`, `local_projection` and remote projection samples. The
+/// sequence is still stamped by `track_local` on the first fixed step that
+/// actually submits an axis, so confirmation keeps its existing path.
+fn begin_replay_motion(client: &mut Client, replay_step: usize, anchor: Vec3) {
+    client.local_motion = Some(Motion {
+        replay_step,
+        at: Instant::now(),
+        anchor,
+        sequence: None,
+        input_queued_at: None,
+        displaced: false,
+        projected: false,
+        confirmed: false,
+    });
+    client.motion_started_us = wall_us();
+}
+
 fn reconnect(client: &mut Client) {
+    close_correction_episode(client);
     client.event("disconnect", None);
     client.link = None;
     client.attempt = None;
@@ -908,9 +1510,17 @@ fn reconnect(client: &mut Client) {
     client.next_connect = Instant::now() + Duration::from_millis(400);
     client.status = "Reconnexion…".into();
     client.combat = None;
+    client.progression = None;
     client.story.reset_connection();
+    client.party.reset_connection();
+    client.door_revision = None;
     client.pending_action = None;
     client.awaiting_action = None;
+    client.awaiting_door = None;
+    client.sent_poses.clear();
+    client.last_authority = None;
+    client.authority_pose = None;
+    client.reconciliation.reset();
 }
 
 fn replay_input(
@@ -924,7 +1534,7 @@ fn replay_input(
     }
     let axis = client.replay_goal.map_or(client.replay_axis, |goal| {
         let delta = goal - snapshot.player_position.xz();
-        if delta.length_squared() > 0.12_f32.powi(2) {
+        if delta.length_squared() > REPLAY_GOAL_TOLERANCE_M.powi(2) {
             delta.normalize_or_zero()
         } else {
             Vec2::ZERO
@@ -949,6 +1559,7 @@ fn receive_state(
     mut client: ResMut<Client>,
     ready: Res<PlayerSimulationReady>,
     player: Res<PlayerRuntimeSnapshot>,
+    profile: Res<PlayerRuntimeProfile>,
     visuals: Res<forge_engine::gameplay::visuals::GameplayVisualStatus>,
     mut local: Query<(&mut Transform, &mut PlayerMotionState), With<ForgePlayerCharacter>>,
     mut exit: MessageWriter<AppExit>,
@@ -957,6 +1568,13 @@ fn receive_state(
     if !ready.0 || player.fixed_tick == 0 || visuals.ready < visuals.expected {
         return;
     }
+    if client.config.replay.is_some() {
+        client.corrections.receive_frames = client.corrections.receive_frames.saturating_add(1);
+    }
+    // The authority runs the same configured profile at its own fixed rate. Its
+    // sprint target is the physical ceiling used to recognise a return.
+    let authority_speed_mps =
+        profile.0.controller.walk_speed_mps * profile.0.controller.sprint_multiplier;
     let now = Instant::now();
     let Some(mut link) = client.link.take() else {
         match client.connect(now) {
@@ -981,6 +1599,8 @@ fn receive_state(
     let mut journal_stamp = None;
     let mut journal_page = None;
     let mut dialogue = None;
+    let mut doors = None;
+    let mut party = None;
     for response in replies {
         match response {
             Response::Snapshot(mut snapshot) => {
@@ -1003,6 +1623,8 @@ fn receive_state(
             }
             Response::Dialogue { sequence, offer } => dialogue = Some((sequence, offer)),
             Response::Journal(page) => journal_page = Some(page),
+            Response::Party(reply) => party = Some(reply),
+            Response::Doors { revision, states } => doors = Some((revision, states)),
             Response::Passage {
                 sequence,
                 destination,
@@ -1010,7 +1632,11 @@ fn receive_state(
                 if let Some(destination) = destination
                     && destination.manifest == client.identity.manifest
                     && destination.area != client.identity.area
-                    && destination.version == wire_version(client.config.player_count)
+                    && [
+                        super::feature_wire_version(client.config.player_count, false),
+                        super::feature_wire_version(client.config.player_count, true),
+                    ]
+                    .contains(&destination.version)
                     && let Some(change) = client.destination.clone()
                 {
                     if client.config.replay.is_some() && client.snapshot.is_some() {
@@ -1034,8 +1660,15 @@ fn receive_state(
                 }
             }
             Response::Refused { reason } => {
+                let session_end = if PartyClose::from_reason(&reason).is_some() {
+                    Some(SessionEnd::Closed)
+                } else if reason == HOST_DISCONNECTED_REASON {
+                    Some(SessionEnd::DisconnectedByHost)
+                } else {
+                    None
+                };
                 reconnect(client);
-                client.disconnected_by_host = reason == HOST_DISCONNECTED_REASON;
+                client.session_end = session_end;
                 client.status = reason;
                 return;
             }
@@ -1057,6 +1690,26 @@ fn receive_state(
         Some(MotionDatagram::State(state)) => Some(state),
         _ => None,
     };
+    if motion.is_some() && client.config.replay.is_some() {
+        client.corrections.motion_datagrams_seen =
+            client.corrections.motion_datagrams_seen.saturating_add(1);
+    }
+    if let Some((revision, states)) = doors
+        && client
+            .door_revision
+            .is_none_or(|current| revision >= current)
+    {
+        let Some(states) = states
+            .into_states()
+            .filter(|states| states.len() == client.doors.len())
+        else {
+            reconnect(client);
+            client.status = "État des portes incompatible avec cette zone.".into();
+            return;
+        };
+        client.door_states = states;
+        client.door_revision = Some(revision);
+    }
     if let Some(mut snapshot) = last {
         if !snapshot.players[client.config.seat].online {
             reconnect(client);
@@ -1065,6 +1718,8 @@ fn receive_state(
         if combat.as_ref().is_some_and(|view| {
             view.enemy_vitality.len() != client.enemy_count
                 || view.stamina.len() != client.config.player_count
+                || view.vitality.len() != client.config.player_count
+                || view.targets.len() != client.config.player_count
         }) || (client.combat.is_none() && combat.is_none())
             || client.story.states.is_none()
         {
@@ -1079,11 +1734,20 @@ fn receive_state(
         if let Some(previous) = client.snapshot.as_ref().and_then(Snapshot::motion_state) {
             snapshot.apply_motion(&previous);
         }
-        if let Some(motion) = motion {
-            snapshot.apply_motion(&motion);
+        if let Some(motion) = motion
+            && snapshot.apply_motion(&motion)
+            && client.config.replay.is_some()
+        {
+            client.corrections.motion_datagrams_applied = client
+                .corrections
+                .motion_datagrams_applied
+                .saturating_add(1);
+        }
+        if let Some(progress) = snapshot.progression {
+            client.progression = Some(progress);
         }
         client.last_snapshot_at = now;
-        accept_snapshot(client, snapshot, &link, &mut local);
+        accept_snapshot(client, snapshot, &link, authority_speed_mps, &mut local);
         if changed {
             client.event("combat_state", None);
         }
@@ -1093,8 +1757,22 @@ fn receive_state(
     {
         let own = snapshot.players[client.config.seat];
         let tick = snapshot.tick;
+        if client.config.replay.is_some() {
+            client.corrections.motion_datagrams_applied = client
+                .corrections
+                .motion_datagrams_applied
+                .saturating_add(1);
+        }
         client.last_snapshot_at = now;
-        apply_authoritative_motion(client, own, tick, false, &link, &mut local);
+        apply_authoritative_motion(
+            client,
+            own,
+            tick,
+            false,
+            authority_speed_mps,
+            &link,
+            &mut local,
+        );
     }
     if quests_changed {
         client.event("quest_state", None);
@@ -1109,6 +1787,25 @@ fn receive_state(
     }
     if let Some((sequence, offer)) = dialogue {
         client.receive_dialogue(sequence, offer);
+    }
+    if let Some(reply) = party {
+        if !reply.view.actors.iter().any(|actor| {
+            actor.actor == reply.view.viewer && usize::from(actor.slot) == client.config.seat + 1
+        }) {
+            reconnect(client);
+            client.status = "Équipe incompatible avec votre place.".into();
+            return;
+        }
+        let announce = !client.party.is_open() && reply.view.offers_total > 0;
+        if let Err(error) = client.party.receive(reply) {
+            warn!(%error, "Cooperative party reply refused");
+            reconnect(client);
+            client.status = "État d’équipe incompatible avec cette zone.".into();
+            return;
+        }
+        if announce {
+            client.status = "Une offre d’échange attend votre réponse · K Coopération".into();
+        }
     }
     if client.last_snapshot_at.elapsed() > Duration::from_secs(3) {
         reconnect(client);
@@ -1140,6 +1837,14 @@ fn send_input(
         reconnect(client);
         return;
     }
+    let next_party = client.sequence.saturating_add(1);
+    if let Some(request) = client.party.take_request(next_party) {
+        if link.queue(&Request::Party(request)).is_err() {
+            reconnect(client);
+            return;
+        }
+        client.sequence = next_party;
+    }
     let command = player.applied_command;
     client.sequence += 1;
     if client.config.replay.is_some() {
@@ -1155,17 +1860,14 @@ fn send_input(
         motion_started_us: client.motion_started_us,
         ..default()
     };
-    let mut crossing = None;
-    if let Some((intent, _)) = pending {
-        match intent {
-            Intent::Pickup(object) => input.pickup = Some(object),
-            Intent::Attack(target) => input.attack = Some(target),
-            Intent::Talk(speaker) => input.talk = Some(speaker),
-            Intent::ChooseDialogue(choice) => input.dialogue_choice = Some(choice),
-            Intent::Cross(door) => crossing = Some(door),
-        }
-    }
-    let queued = if let Some(door) = crossing {
+    let (crossing, cancellation) = apply_pending_intent(client, &mut input, pending);
+    let queued = if let Some((door, open)) = cancellation {
+        link.queue(&Request::CancelDoor {
+            sequence: input.sequence,
+            door,
+            open,
+        })
+    } else if let Some(door) = crossing {
         link.queue(&Request::Cross {
             sequence: input.sequence,
             door,
@@ -1182,6 +1884,15 @@ fn send_input(
         link.queue(&Request::Input(input))
     };
     if queued.is_ok() {
+        // The command just applied locally is the one the server will apply for
+        // this sequence. Keep its post-tick pose so later authority can be
+        // compared against the matching trajectory point, not the current one.
+        client.sent_poses.record(
+            input.sequence,
+            player.fixed_tick,
+            player.player_position,
+            client.reconciliation.applied,
+        );
         if let Some((_, requested)) = pending {
             client.awaiting_action = Some((input.sequence, requested));
             if client.config.replay.is_some() {
@@ -1203,10 +1914,43 @@ fn send_input(
     }
 }
 
+fn apply_pending_intent(
+    client: &mut Client,
+    input: &mut Input,
+    pending: Option<(Intent, Instant)>,
+) -> (Option<EntityId>, Option<(EntityId, bool)>) {
+    let mut crossing = None;
+    let mut cancellation = None;
+    if let Some((intent, _)) = pending {
+        match intent {
+            Intent::Pickup(object) => input.pickup = Some(object),
+            Intent::Attack(target) => input.attack = Some(target),
+            Intent::Talk(speaker) => input.talk = Some(speaker),
+            Intent::ChooseDialogue(choice) => input.dialogue_choice = Some(choice),
+            Intent::SetDoor { door, open } => {
+                input.door = Some(DoorIntent { object: door, open });
+                client.awaiting_door = input.door;
+            }
+            Intent::CancelDoor { door, open } => {
+                cancellation = Some((door, open));
+            }
+            Intent::Cross(door) => crossing = Some(door),
+            // Party mutations travel as their own reliable request.
+            Intent::Party(_) => (),
+        }
+    }
+    (crossing, cancellation)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Applies one authoritative snapshot atomically across motion, party, story and revision state."
+)]
 fn accept_snapshot(
     client: &mut Client,
     snapshot: Snapshot,
     link: &Link,
+    authority_speed_mps: f32,
     local: &mut Query<(&mut Transform, &mut PlayerMotionState), With<ForgePlayerCharacter>>,
 ) {
     let own = snapshot.players[client.config.seat];
@@ -1227,7 +1971,15 @@ fn accept_snapshot(
                 )
             })
     });
-    apply_authoritative_motion(client, own, snapshot.tick, joined, link, local);
+    apply_authoritative_motion(
+        client,
+        own,
+        snapshot.tick,
+        joined,
+        authority_speed_mps,
+        link,
+        local,
+    );
     client.snapshot = Some(snapshot);
     if let Some(event) = remote_transition {
         client.event(event, None);
@@ -1274,6 +2026,28 @@ fn accept_snapshot(
                     "Attaque refusée."
                 },
             )
+        } else if let Some(door) = own.door {
+            let open = client
+                .door_index(door.object)
+                .and_then(|index| client.door_states.get(index).copied())
+                .unwrap_or(door.open);
+            (
+                "door",
+                "door_confirmation",
+                if action.accepted && door.cancelled {
+                    "Geste interrompu."
+                } else if action.accepted {
+                    if open {
+                        "Porte ouverte."
+                    } else {
+                        "Porte fermée."
+                    }
+                } else if door.open {
+                    "Ouverture refusée."
+                } else {
+                    "Fermeture refusée."
+                },
+            )
         } else {
             (
                 "pickup",
@@ -1289,6 +2063,10 @@ fn accept_snapshot(
             && action.sequence == sequence
         {
             client.awaiting_action = None;
+            client.awaiting_door = None;
+            if action.dialogue_speaker.is_some() {
+                client.story.confirm_choice();
+            }
             if client.config.replay.is_some() {
                 client.samples.push(Measurement {
                     kind: confirmation,
@@ -1302,35 +2080,496 @@ fn accept_snapshot(
     }
 }
 
+/// Classify one authoritative sample against the input that produced it.
+///
+/// `applied` is the last input sequence the server received, not necessarily a
+/// new one: the server republishes it on every snapshot and may keep simulating
+/// that same held input for several ticks. Only a fresh sequence is compared,
+/// and the reference is the pose captured when that sequence was sent, rebased
+/// on the collision-resolved corrections applied after that capture. The raw
+/// pose delta is deliberately not the decision input because it also contains
+/// the normal network lead between prediction and authority. A coalesced,
+/// rejected or skipped input is what produces a real residual.
+///
+/// A delayed ACK whose error is fully explained by corrections already resolved
+/// is reported as `Compensated` instead of re-snapping the body or dropping the
+/// in-flight target that newer samples established.
+fn authority_decision(
+    applied: u64,
+    last_applied: Option<u64>,
+    authoritative: Vec3,
+    current: Vec3,
+    sent: Option<SentPose>,
+    applied_corrections: Vec3,
+) -> AuthorityDecision {
+    if let Some(last) = last_applied {
+        if applied < last {
+            return AuthorityDecision::Stale;
+        }
+        if applied == last {
+            return AuthorityDecision::Repeated;
+        }
+    }
+    let raw_displacement = authoritative.distance(current);
+    let Some(sent) = sent else {
+        return if raw_displacement > LOCAL_RESYNC_THRESHOLD_M {
+            AuthorityDecision::Resync { residual_m: None }
+        } else {
+            AuthorityDecision::HistoryMissing
+        };
+    };
+    let sent_residual_m = authoritative.distance(sent.position);
+    let residual_m = rebased_error(authoritative, sent, applied_corrections).length();
+    if residual_m > LOCAL_RESYNC_THRESHOLD_M {
+        AuthorityDecision::Resync {
+            residual_m: Some(residual_m),
+        }
+    } else if sent_residual_m > LOCAL_DIVERGENCE_THRESHOLD_M
+        && residual_m <= LOCAL_DIVERGENCE_THRESHOLD_M
+    {
+        // A delayed ACK explained by resolved corrections must not replace
+        // the in-flight target, even above the early entry threshold.
+        AuthorityDecision::Compensated { residual_m }
+    } else if residual_m > LOCAL_CORRECTION_START_M {
+        AuthorityDecision::Progressive { residual_m }
+    } else {
+        AuthorityDecision::WithinDeadband { residual_m }
+    }
+}
+
+/// A repeated applied sequence may keep moving the server-side body at the
+/// profile speed, and a pause or packet loss only stretches the tick delta.
+/// Compare two successive authoritative poses over the elapsed zone ticks and
+/// flag only a jump the profile could not have produced. Vertical travel is not
+/// part of the budget: a fall or a jump changes height legitimately, while an
+/// authoritative return moves horizontally. A small return that fits the
+/// movement budget remains indistinguishable from held input; this guard only
+/// restores the unmistakable jumps.
+fn implausible_authority_jump(
+    previous: AuthorityPose,
+    next: AuthorityPose,
+    max_horizontal_speed_mps: f32,
+    tick_seconds: f32,
+) -> bool {
+    if next.tick <= previous.tick
+        || !max_horizontal_speed_mps.is_finite()
+        || max_horizontal_speed_mps <= 0.0
+        || !tick_seconds.is_finite()
+        || tick_seconds <= 0.0
+    {
+        return false;
+    }
+    let ticks = next.tick.saturating_sub(previous.tick).max(1);
+    // `f32::from(u16)` is exact and avoids a lossy wide cast for a bound that
+    // only needs the first minutes of elapsed ticks.
+    let elapsed_s = f32::from(u16::try_from(ticks).unwrap_or(u16::MAX)) * tick_seconds;
+    let travel_budget = max_horizontal_speed_mps * elapsed_s * AUTHORITY_RETURN_MARGIN;
+    let budget = travel_budget + AUTHORITY_RETURN_SLACK_M;
+    let horizontal = Vec3::new(
+        next.position.x - previous.position.x,
+        0.0,
+        next.position.z - previous.position.z,
+    )
+    .length();
+    horizontal.is_finite() && horizontal > budget
+}
+
+/// Check fresh and repeated ACKs against the same physical bound. Stale ACKs
+/// cannot move the body. Short returns and long gaps remain ambiguous.
+fn classify_authority_return(
+    decision: AuthorityDecision,
+    previous: Option<AuthorityPose>,
+    next: AuthorityPose,
+    speed: f32,
+    tick_seconds: f32,
+) -> AuthorityDecision {
+    if !matches!(decision, AuthorityDecision::Stale)
+        && previous
+            .is_some_and(|previous| implausible_authority_jump(previous, next, speed, tick_seconds))
+    {
+        AuthorityDecision::AuthorityReturn
+    } else {
+        decision
+    }
+}
+
+fn reconciliation_step(remaining: Vec3) -> Option<Vec3> {
+    // Vertical divergence stays with the local floor solver; only horizontal
+    // steering is submitted here.
+    let horizontal = Vec3::new(remaining.x, 0.0, remaining.z);
+    if horizontal.length_squared() <= LOCAL_RECONCILE_EPSILON_M.powi(2) {
+        return None;
+    }
+    Some(horizontal.clamp_length_max(LOCAL_RECONCILE_STEP_M))
+}
+
+/// Rapier resolves the input-only desired translation and the submitted step
+/// together. The raw extra translation is not a truthful counterfactual when
+/// the input itself was blocked: an input exactly opposite to the step can
+/// cancel it and look like a full correction. Credit only the two unambiguous
+/// shapes, otherwise report the result as ambiguous.
+fn correction_attribution(
+    pending: PendingReconciliation,
+    effective: Vec3,
+    desired: Vec3,
+) -> CorrectionAttribution {
+    let direction = Vec3::new(pending.direction.x, 0.0, pending.direction.z);
+    let requested_m = pending.requested_m;
+    if !direction.is_finite()
+        || !requested_m.is_finite()
+        || requested_m <= 0.0
+        || direction.length_squared() <= f32::EPSILON
+        || !effective.is_finite()
+        || !desired.is_finite()
+    {
+        return CorrectionAttribution::Ambiguous;
+    }
+    let direction = direction.normalize_or_zero();
+    let desired_h = Vec3::new(desired.x, 0.0, desired.z);
+    let effective_h = Vec3::new(effective.x, 0.0, effective.z);
+    let step = direction * requested_m;
+    if effective_h.distance(desired_h + step) <= LOCAL_RECONCILE_EPSILON_M
+        && desired_h.dot(direction) >= -LOCAL_RECONCILE_EPSILON_M
+    {
+        return CorrectionAttribution::Applied(requested_m);
+    }
+    if desired_h.length_squared() <= LOCAL_RECONCILE_EPSILON_M.powi(2) {
+        // Without input movement, the correction is the only source of
+        // horizontal travel. A wall can shorten it or turn it into a slide,
+        // so only the projection (bounded by the request) is credited.
+        let projection = effective_h.dot(direction).clamp(0.0, requested_m);
+        return if projection > 0.0 {
+            CorrectionAttribution::Applied(projection)
+        } else {
+            CorrectionAttribution::Blocked
+        };
+    }
+    CorrectionAttribution::Ambiguous
+}
+
+/// Trajectory error rebased on the collision-resolved corrections that were
+/// already applied after the sent pose was captured. A delayed ACK must be
+/// compared against the body state its correction produced, not against the
+/// historical pose alone.
+fn rebased_error(authoritative: Vec3, sent: SentPose, applied: Vec3) -> Vec3 {
+    let error = authoritative - sent.position;
+    let compensated = applied - sent.corrections;
+    Vec3::new(error.x - compensated.x, error.y, error.z - compensated.z)
+}
+
+fn correction_target(authoritative: Vec3, sent: SentPose, applied: Vec3) -> CorrectionTarget {
+    let error = authoritative - sent.position;
+    let horizontal = Vec3::new(error.x, 0.0, error.z);
+    if horizontal.length_squared() <= LOCAL_RECONCILE_EPSILON_M.powi(2) {
+        return CorrectionTarget::VerticalOnly;
+    }
+    // A delayed ack was sent before newer corrections were resolved. Those
+    // moves are already in the body and must not be requested a second time.
+    let rebased = rebased_error(authoritative, sent, applied);
+    let target = Vec3::new(rebased.x, 0.0, rebased.z);
+    if target.length_squared() <= LOCAL_RECONCILE_EPSILON_M.powi(2) {
+        CorrectionTarget::Settled
+    } else {
+        CorrectionTarget::Progressive(target)
+    }
+}
+
+fn record_divergence(
+    client: &mut Client,
+    zone_tick: u64,
+    applied_input: u64,
+    sent: Option<SentPose>,
+    raw_displacement_m: f32,
+    trajectory_error_m: Option<f32>,
+    action: &'static str,
+) {
+    let Some(started) = client.replay_started else {
+        return;
+    };
+    client.corrections.push_divergence(LocalDivergence {
+        replay_elapsed_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        zone_tick,
+        applied_input,
+        sent_tick: sent.map(|pose| pose.fixed_tick),
+        raw_displacement_m,
+        trajectory_error_m,
+        action,
+    });
+}
+
+/// A placement change is not a gameplay correction: zero displacement is a
+/// legitimate join, so it stays here and never enters `applied`.
+fn record_relocation(
+    client: &mut Client,
+    reason: &'static str,
+    zone_tick: u64,
+    applied_input: u64,
+    displacement_m: f32,
+) {
+    let Some(started) = client.replay_started else {
+        return;
+    };
+    client.corrections.push_relocation(LocalRelocation {
+        replay_elapsed_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        zone_tick,
+        applied_input,
+        displacement_m,
+        reason,
+    });
+}
+
+/// Records one effective gameplay correction once, with the distance Rapier
+/// actually resolved. Joins and resyncs never reach this list.
+fn close_correction_episode(client: &mut Client) {
+    let Some(episode) = client.reconciliation.finish_target() else {
+        return;
+    };
+    if !episode.applied_m.is_finite() || episode.applied_m <= 0.0 {
+        return;
+    }
+    let Some(started) = client.replay_started else {
+        return;
+    };
+    client.corrections.push_applied(LocalCorrection {
+        replay_elapsed_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        zone_tick: episode.zone_tick,
+        applied_input: episode.applied_input,
+        displacement_m: episode.applied_m,
+        reason: "progressive",
+    });
+}
+
+/// Clears the delayed-ACK history together with the collision-resolved ledger
+/// it is rebased on. Both are one base: a pose captured before a reset can no
+/// longer be rebased against a ledger that started over, and keeping the ledger
+/// total without its matching captures would credit the same distance twice.
+/// No pose is written here, so re-anchoring never relocates the body and never
+/// hides a correction.
+fn reanchor_reconciliation(sent_poses: &mut SentPoses, reconciliation: &mut Reconciliation) {
+    sent_poses.clear();
+    reconciliation.reset();
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One authority sample is classified, corrected and recorded in a single ordered pass."
+)]
 fn apply_authoritative_motion(
     client: &mut Client,
     own: Player,
     zone_tick: u64,
     joined: bool,
+    authority_speed_mps: f32,
     link: &Link,
     local: &mut Query<(&mut Transform, &mut PlayerMotionState), With<ForgePlayerCharacter>>,
 ) {
     client.sequence = client.sequence.max(own.applied);
     let authoritative = Vec3::from_array(own.position);
     if let Ok((mut transform, mut motion)) = local.single_mut() {
-        let displacement = authoritative - transform.translation;
         if joined {
+            // Session start, reconnect and the per-area worker all take this
+            // path. The authoritative pose is the placement, not a divergence;
+            // it is recorded with a distinct reason so a recovery or area
+            // change cannot be mistaken for a gameplay correction.
+            let reason = if client.joined == 0 { "join" } else { "resume" };
+            let displacement = authoritative - transform.translation;
             transform.translation = authoritative;
             motion.horizontal_velocity = Vec3::ZERO;
             motion.vertical_velocity_mps = 0.0;
-        } else if displacement.length_squared() > 0.75 * 0.75 {
-            transform.translation = authoritative;
-            if let Some(started) = client.replay_started {
-                if client.corrections.applied.len() < MAX_LOCAL_CORRECTIONS {
-                    client.corrections.applied.push(LocalCorrection {
-                        replay_elapsed_ms: started.elapsed().as_secs_f64() * 1_000.0,
-                        zone_tick,
-                        applied_input: own.applied,
-                        displacement_m: displacement.length(),
-                    });
-                } else {
-                    client.corrections.truncated = true;
+            close_correction_episode(client);
+            client.sent_poses.clear();
+            client.reconciliation.reset();
+            client.last_authority = Some(own.applied);
+            client.authority_pose = Some(AuthorityPose {
+                position: authoritative,
+                tick: zone_tick,
+            });
+            record_relocation(
+                client,
+                reason,
+                zone_tick,
+                own.applied,
+                displacement.length(),
+            );
+        } else {
+            // Reliable snapshots are ordered, but motion state datagrams are
+            // replaceable and can race them. `Snapshot::apply_motion` only
+            // accepts a newer tick, and the decision below only accepts a
+            // newer applied sequence, so a delayed sample cannot undo one that
+            // was already compared.
+            let sent = client.sent_poses.pose(own.applied);
+            let current = transform.translation;
+            let decision = authority_decision(
+                own.applied,
+                client.last_authority,
+                authoritative,
+                current,
+                sent,
+                client.reconciliation.applied,
+            );
+            let decision = classify_authority_return(
+                decision,
+                client.authority_pose,
+                AuthorityPose {
+                    position: authoritative,
+                    tick: zone_tick,
+                },
+                authority_speed_mps,
+                super::zone::PERIOD.as_secs_f32(),
+            );
+            let raw_displacement_m = authoritative.distance(current);
+            match decision {
+                AuthorityDecision::Repeated => {
+                    // The server keeps simulating the same input; this is not
+                    // a fresh comparison point. Any in-flight target and its
+                    // resolved progress stay active across repeated acks.
+                    if client.config.replay.is_some() {
+                        client.corrections.repeated_authority_samples = client
+                            .corrections
+                            .repeated_authority_samples
+                            .saturating_add(1);
+                    }
                 }
+                AuthorityDecision::AuthorityReturn => {
+                    close_correction_episode(client);
+                    let displacement = authoritative - transform.translation;
+                    transform.translation = authoritative;
+                    motion.horizontal_velocity = Vec3::ZERO;
+                    motion.vertical_velocity_mps = 0.0;
+                    client.sent_poses.clear();
+                    client.reconciliation.reset();
+                    record_relocation(
+                        client,
+                        "authority_return",
+                        zone_tick,
+                        own.applied,
+                        displacement.length(),
+                    );
+                }
+                AuthorityDecision::Stale => {}
+                AuthorityDecision::HistoryMissing => {
+                    close_correction_episode(client);
+                    record_divergence(
+                        client,
+                        zone_tick,
+                        own.applied,
+                        None,
+                        raw_displacement_m,
+                        None,
+                        "history_missing",
+                    );
+                }
+                AuthorityDecision::WithinDeadband { residual_m } => {
+                    // Finish an active episode against the latest valid target.
+                    // The lower entry threshold must not split an episode.
+                    if client.reconciliation.refresh_active_target(
+                        authoritative,
+                        sent,
+                        zone_tick,
+                        own.applied,
+                    ) {
+                        close_correction_episode(client);
+                    }
+                    record_divergence(
+                        client,
+                        zone_tick,
+                        own.applied,
+                        sent,
+                        raw_displacement_m,
+                        Some(residual_m),
+                        "within_deadband",
+                    );
+                }
+                AuthorityDecision::Compensated { residual_m } => {
+                    // The ACK is fresh, but corrections already resolved after
+                    // its pose was sent explain its error. Keep the in-flight
+                    // target and its progress: re-snapping or closing here
+                    // would erase work that this sample cannot judge.
+                    record_divergence(
+                        client,
+                        zone_tick,
+                        own.applied,
+                        sent,
+                        raw_displacement_m,
+                        Some(residual_m),
+                        "compensated",
+                    );
+                }
+                AuthorityDecision::Progressive { residual_m } => {
+                    let action = if let Some(sent) = sent {
+                        match correction_target(authoritative, sent, client.reconciliation.applied)
+                        {
+                            CorrectionTarget::Progressive(target) => {
+                                client
+                                    .reconciliation
+                                    .set_target(target, zone_tick, own.applied);
+                                "progressive_request"
+                            }
+                            CorrectionTarget::VerticalOnly => {
+                                // No horizontal target may survive a vertical
+                                // error: drop the old remainder explicitly.
+                                close_correction_episode(client);
+                                "vertical_only"
+                            }
+                            CorrectionTarget::Settled => {
+                                close_correction_episode(client);
+                                "progressive_settled"
+                            }
+                        }
+                    } else {
+                        close_correction_episode(client);
+                        "history_missing"
+                    };
+                    record_divergence(
+                        client,
+                        zone_tick,
+                        own.applied,
+                        sent,
+                        raw_displacement_m,
+                        Some(residual_m),
+                        action,
+                    );
+                }
+                AuthorityDecision::Resync { residual_m } => {
+                    // Beyond the safety bound this is no longer a trajectory
+                    // nudge: recovery return, area re-entry or a rejected input
+                    // stream. Restore authority at once and record the reason.
+                    close_correction_episode(client);
+                    let displacement = authoritative - transform.translation;
+                    transform.translation = authoritative;
+                    motion.horizontal_velocity = Vec3::ZERO;
+                    motion.vertical_velocity_mps = 0.0;
+                    client.sent_poses.clear();
+                    client.reconciliation.reset();
+                    record_divergence(
+                        client,
+                        zone_tick,
+                        own.applied,
+                        sent,
+                        raw_displacement_m,
+                        residual_m,
+                        "resync",
+                    );
+                    record_relocation(
+                        client,
+                        "resync",
+                        zone_tick,
+                        own.applied,
+                        displacement.length(),
+                    );
+                }
+            }
+            if !matches!(decision, AuthorityDecision::Stale) {
+                client.authority_pose = Some(AuthorityPose {
+                    position: authoritative,
+                    tick: zone_tick,
+                });
+            }
+            if !matches!(
+                decision,
+                AuthorityDecision::Repeated | AuthorityDecision::Stale
+            ) {
+                client.last_authority = Some(own.applied);
             }
         }
     }
@@ -1369,6 +2608,69 @@ fn apply_authoritative_motion(
     }
 }
 
+fn reconcile_local_motion(
+    mut client: ResMut<Client>,
+    ready: Res<PlayerSimulationReady>,
+    mut players: Query<&mut KinematicCharacterController, With<ForgePlayerCharacter>>,
+) {
+    let client = &mut *client;
+    if client.snapshot.is_none() {
+        client.reconciliation.remaining = Vec3::ZERO;
+        client.reconciliation.pending = None;
+        return;
+    }
+    if !ready.0 || client.story.blocks_movement() || client.party.blocks_movement() {
+        return;
+    }
+    let Ok(mut controller) = players.single_mut() else {
+        return;
+    };
+    let Some(step) = reconciliation_step(client.reconciliation.remaining) else {
+        return;
+    };
+    let requested_m = step.length();
+    if requested_m <= 0.0 {
+        return;
+    }
+    client.reconciliation.pending = Some(PendingReconciliation {
+        direction: step / requested_m,
+        requested_m,
+    });
+    // Submitted to the kinematic controller so Rapier resolves obstacles
+    // before the pose changes; never assigned to Transform.translation.
+    controller.translation = Some(controller.translation.unwrap_or(Vec3::ZERO) + step);
+}
+
+/// Keeps only what Rapier actually resolved. The pending command stays in
+/// `Reconciliation` until this post-writeback observation, so a wall-blocked
+/// step is retried and never counted as an applied correction.
+fn settle_reconciliation(mut client: ResMut<Client>, player: Res<PlayerRuntimeSnapshot>) {
+    let client = &mut *client;
+    if client.reconciliation.pending.is_none() {
+        return;
+    }
+    match client
+        .reconciliation
+        .settle(player.effective_translation, player.desired_translation)
+    {
+        SettleOutcome::Progress => {}
+        SettleOutcome::Depleted => close_correction_episode(client),
+        SettleOutcome::Suspended => {
+            // The unattributable step may have moved the body without being
+            // credited, so every pose captured before it is no longer a valid
+            // rebasing base: its residual would silently absorb that unknown
+            // displacement. Record the episode that did resolve, then re-anchor
+            // history and ledger together. The pose stays where Rapier left it
+            // (no relocation) and `last_authority`/`authority_pose` are kept,
+            // so the next sample is still compared against the last accepted
+            // authority. Acks whose poses were just dropped have no history and
+            // stay `HistoryMissing` until a new pose is captured.
+            close_correction_episode(client);
+            reanchor_reconciliation(&mut client.sent_poses, &mut client.reconciliation);
+        }
+    }
+}
+
 fn project_combat(
     mut commands: Commands,
     client: Res<Client>,
@@ -1392,6 +2694,29 @@ fn project_combat(
             commands.entity(entity).remove::<ColliderDisabled>();
         } else if !alive && !disabled {
             commands.entity(entity).insert(ColliderDisabled);
+        }
+    }
+}
+
+fn project_doors(
+    mut commands: Commands,
+    client: Res<Client>,
+    mut doors: Query<(Entity, &SharedDoor, &mut Visibility, Has<ColliderDisabled>)>,
+) {
+    for (entity, door, mut visibility, disabled) in &mut doors {
+        let open = client.door_states.get(door.0).copied().unwrap_or(false);
+        let state = if open {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        };
+        if *visibility != state {
+            *visibility = state;
+        }
+        if open && !disabled {
+            commands.entity(entity).insert(ColliderDisabled);
+        } else if !open && disabled {
+            commands.entity(entity).remove::<ColliderDisabled>();
         }
     }
 }
@@ -1463,6 +2788,7 @@ fn project_remote(
             continue;
         }
         let position = Vec3::from_array(player.position);
+        let entering_view = *visible == Visibility::Hidden;
         if *visible == Visibility::Hidden {
             transform.translation = position;
             observation.motion_started_us = player.motion_started_us;
@@ -1478,11 +2804,28 @@ fn project_remote(
         }
         *visible = Visibility::Visible;
         let previous = transform.translation;
-        transform.translation = previous.lerp(position, weight);
-        if let Some(mut motion) = motion {
-            motion.update(transform.translation - previous, time.delta_secs());
+        let distance_squared = previous.distance_squared(position);
+        if distance_squared > 4.0 {
+            // A canonical return is a teleport: converge at once instead of
+            // traversing the world before the confirmation reached the client.
+            transform.translation = position;
+            observation.anchor = position;
+            observation.measured = true;
+            if let Some(mut motion) = motion {
+                *motion = avatars::Motion::default();
+            }
+        } else {
+            transform.translation = previous.lerp(position, weight);
+            if let Some(mut motion) = motion {
+                motion.update(transform.translation - previous, time.delta_secs());
+            }
         }
-        transform.rotation = Quat::from_rotation_y(player.heading);
+        let heading = Quat::from_rotation_y(player.heading);
+        transform.rotation = if entering_view || distance_squared > 4.0 {
+            heading
+        } else {
+            transform.rotation.slerp(heading, weight)
+        };
         if !observation.measured
             && transform.translation.distance_squared(observation.anchor) >= 0.015_f32.powi(2)
         {
@@ -1520,7 +2863,9 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
     };
     let Some(snapshot) = &client.snapshot else {
         let mut value = format!("Multijoueur · Hors connexion\n{}", client.status);
-        if !client.disconnected_by_host {
+        if matches!(client.session_end, Some(SessionEnd::Closed)) {
+            value.push_str("\nFermez la fenêtre pour revenir au lanceur.");
+        } else if client.session_end.is_none() {
             value.push_str("\nR Réessayer");
         }
         if label.0 != value {
@@ -1543,11 +2888,33 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
             client.config.player_count
         )
     };
-    if let Some(combat) = &client.combat
-        && client.enemy_count > 0
+    if let Some(progression) = client.progression
+        && (progression.experience > 0 || progression.rank > 1)
     {
-        let _ = write!(value, " · Endurance {}", combat.stamina[client.config.seat]);
-        if let Some((enemy, vitality)) = client.nearest_enemy() {
+        let _ = write!(
+            value,
+            " · Expérience {} · Rang {}",
+            progression.experience, progression.rank
+        );
+    }
+    if let Some(combat) = &client.combat {
+        if client.enemy_count > 0 {
+            let _ = write!(value, " · Endurance {}", combat.stamina[client.config.seat]);
+        }
+        if let Some(vitality) = combat.vitality.get(client.config.seat) {
+            let _ = write!(value, " · Vitalité {vitality}/{}", client.own_max_vitality);
+        }
+        if let Some(target) = combat.targets.get(client.config.seat).copied().flatten()
+            && let Some(npc) = client
+                .npcs
+                .iter()
+                .find(|npc| npc.id == target && npc.enemy_index.is_some())
+        {
+            let _ = write!(value, "\nMenace : {} vous vise", npc.name);
+        }
+        if client.enemy_count > 0
+            && let Some((enemy, vitality)) = client.nearest_enemy()
+        {
             let _ = write!(
                 value,
                 "\n{} · Vitalité {vitality}/{}",
@@ -1556,6 +2923,14 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
         }
     }
     let _ = write!(value, "\n{} · E Ramasser", client.status);
+    if let Some((door, open)) = client.nearest_door() {
+        let _ = write!(
+            value,
+            "\nO {} {}",
+            if open { "Fermer" } else { "Ouvrir" },
+            door.name
+        );
+    }
     if client.nearest_passage().is_some() {
         value.push_str(" · P Franchir");
     }
@@ -1568,13 +2943,17 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
     if client.story.quest_count() > 0 {
         value.push_str(" · J Journal");
     }
-    value.push_str(" · R Reconnecter");
+    value.push_str(" · K Coopération · R Reconnecter");
     if label.0 != value {
         label.0 = value;
     }
 }
 
-fn write_report(client: &Client) -> std::io::Result<()> {
+fn write_report(client: &mut Client) -> std::io::Result<()> {
+    sample_replay_network(client, true);
+    // A report boundary closes the current episode so a correction still in
+    // progress is not silently dropped from the evidence.
+    close_correction_episode(client);
     let replay = client.config.replay.as_ref().expect("checked replay");
     let presentations = client
         .presentation_times
@@ -1596,13 +2975,15 @@ fn write_report(client: &Client) -> std::io::Result<()> {
             "pid": std::process::id(),
             "seat": client.config.seat,
             "identity": client.identity,
-            "wire_version": wire_version(client.config.player_count),
+            "wire_version": client.identity.on_wire(client.config.player_count).version,
             "joins": client.joined,
             "events": client.events,
             "samples": samples,
             "motion_confirmations": client.motion_confirmations,
             "remote_projections": client.remote_projections,
             "remote_projections_truncated": client.remote_projections_truncated,
+            "network_samples": client.network_samples,
+            "network_samples_truncated": client.network_samples_truncated,
             "replay_elapsed_ms": client.replay_started.map(|started| started.elapsed().as_secs_f64() * 1_000.0),
             "local_corrections": client.corrections,
         }),
@@ -1612,7 +2993,15 @@ fn write_report(client: &Client) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::RemoteProjection;
+    use super::{
+        AuthorityDecision, AuthorityPose, CorrectionAttribution, CorrectionEpisode,
+        CorrectionTarget, LOCAL_CORRECTION_START_M, LOCAL_DIVERGENCE_THRESHOLD_M,
+        LOCAL_RECONCILE_EPSILON_M, LocalCorrection, LocalCorrections, LocalRelocation,
+        MAX_SENT_POSES, PendingReconciliation, Reconciliation, RemoteProjection, SentPose,
+        SentPoses, SettleOutcome, authority_decision, correction_attribution, correction_target,
+        implausible_authority_jump, reanchor_reconciliation, reconciliation_step,
+    };
+    use bevy::prelude::Vec3;
 
     #[test]
     fn remote_projection_with_ahead_source_clock_does_not_report_zero_latency() {
@@ -1627,5 +3016,681 @@ mod tests {
         assert_eq!(projection.elapsed_on_shared_clock_us(), Some(39_203));
         projection.projection_unix_us = 4_000_000;
         assert_eq!(projection.elapsed_on_shared_clock_us(), None);
+    }
+
+    fn sent(sequence: u64, position: Vec3) -> SentPose {
+        SentPose {
+            sequence,
+            fixed_tick: sequence,
+            position,
+            corrections: Vec3::ZERO,
+        }
+    }
+
+    #[test]
+    fn repeated_authority_sequence_is_not_a_divergence() {
+        // The server may keep simulating the last received input for several
+        // ticks; a large pose delta on a repeated sequence is not actionable.
+        assert_eq!(
+            authority_decision(
+                12,
+                Some(12),
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::ZERO,
+                Some(sent(12, Vec3::ZERO)),
+                Vec3::ZERO,
+            ),
+            AuthorityDecision::Repeated
+        );
+    }
+
+    #[test]
+    fn stale_authority_is_ignored() {
+        assert_eq!(
+            authority_decision(
+                11,
+                Some(12),
+                Vec3::new(4.0, 0.0, 0.0),
+                Vec3::ZERO,
+                Some(sent(11, Vec3::ZERO)),
+                Vec3::ZERO,
+            ),
+            AuthorityDecision::Stale
+        );
+    }
+
+    #[test]
+    fn input_lead_is_excluded_from_the_trajectory_error() {
+        // This reproduces the 0.75-0.79 m raw gap: the local pose leads the
+        // authority by the network delay, but the sent pose matches it.
+        let authoritative = Vec3::new(0.78, 0.0, 0.0);
+        let decision = authority_decision(
+            13,
+            Some(12),
+            authoritative,
+            Vec3::new(1.53, 0.0, 0.0),
+            Some(sent(13, Vec3::new(0.75, 0.0, 0.0))),
+            Vec3::ZERO,
+        );
+        let AuthorityDecision::WithinDeadband { residual_m } = decision else {
+            panic!("input lead must not request a correction: {decision:?}");
+        };
+        assert!((residual_m - 0.03).abs() < 1e-6);
+    }
+
+    #[test]
+    fn real_trajectory_error_is_corrected_gradually() {
+        let decision = authority_decision(
+            13,
+            Some(12),
+            Vec3::new(0.78, 0.0, 0.0),
+            Vec3::new(1.53, 0.0, 0.0),
+            Some(sent(13, Vec3::ZERO)),
+            Vec3::ZERO,
+        );
+        let AuthorityDecision::Progressive { residual_m } = decision else {
+            panic!("a real error must be progressive: {decision:?}");
+        };
+        assert!((residual_m - 0.78).abs() < 1e-6);
+    }
+
+    #[test]
+    fn large_trajectory_error_resyncs_at_once() {
+        assert_eq!(
+            authority_decision(
+                13,
+                Some(12),
+                Vec3::new(5.0, 0.0, 0.0),
+                Vec3::ZERO,
+                Some(sent(13, Vec3::ZERO)),
+                Vec3::ZERO,
+            ),
+            AuthorityDecision::Resync {
+                residual_m: Some(5.0)
+            }
+        );
+    }
+
+    #[test]
+    fn delayed_ack_already_compensated_is_not_a_resync() {
+        // The ACK is 4.5 m away from its sent pose, but 4.3 m were already
+        // resolved after that pose was sent. The remaining 0.2 m is inside the
+        // deadband, so it must not re-snap the body nor request a new target.
+        let decision = authority_decision(
+            30,
+            Some(29),
+            Vec3::X * 4.5,
+            Vec3::ZERO,
+            Some(sent(30, Vec3::ZERO)),
+            Vec3::X * 4.3,
+        );
+        let AuthorityDecision::Compensated { residual_m } = decision else {
+            panic!("a compensated delayed ack must not resync: {decision:?}");
+        };
+        assert!((residual_m - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rebasing_happens_before_the_divergence_threshold() {
+        // 0.6 m against the sent pose would be progressive alone, but 0.55 m
+        // were already resolved: only 0.05 m remains and no target is needed.
+        let decision = authority_decision(
+            30,
+            Some(29),
+            Vec3::X * 0.6,
+            Vec3::ZERO,
+            Some(sent(30, Vec3::ZERO)),
+            Vec3::X * 0.55,
+        );
+        let AuthorityDecision::Compensated { residual_m } = decision else {
+            panic!("a residual explained by compensation must not request a target: {decision:?}");
+        };
+        assert!((residual_m - 0.05).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_real_remaining_error_is_still_progressive_after_rebasing() {
+        // Compensation does not hide a genuine 0.3 m remainder.
+        let decision = authority_decision(
+            30,
+            Some(29),
+            Vec3::X * 1.0,
+            Vec3::ZERO,
+            Some(sent(30, Vec3::ZERO)),
+            Vec3::X * 0.7,
+        );
+        let AuthorityDecision::Progressive { residual_m } = decision else {
+            panic!("a real remainder must stay progressive: {decision:?}");
+        };
+        assert!((residual_m - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn correction_starts_before_the_accepted_error_budget() {
+        for error in [0.12_f32, 0.14, 0.16, 0.18, 0.20, 0.25, 0.26] {
+            let decision = authority_decision(
+                13,
+                Some(12),
+                Vec3::X * error,
+                Vec3::ZERO,
+                Some(sent(13, Vec3::ZERO)),
+                Vec3::ZERO,
+            );
+            if error > LOCAL_CORRECTION_START_M {
+                assert!(matches!(decision, AuthorityDecision::Progressive { .. }));
+            } else {
+                assert!(matches!(decision, AuthorityDecision::WithinDeadband { .. }));
+            }
+        }
+        assert_eq!(LOCAL_DIVERGENCE_THRESHOLD_M.to_bits(), 0.25_f32.to_bits());
+    }
+
+    #[test]
+    fn active_episode_survives_the_entry_threshold_until_settled() {
+        let mut reconciliation = Reconciliation::default();
+        let pose = Some(sent(13, Vec3::ZERO));
+        // A small residual alone must not open an episode.
+        assert!(!reconciliation.refresh_active_target(Vec3::X * 0.10, pose, 1, 13));
+        assert!(reconciliation.episode.is_none());
+        reconciliation.set_target(Vec3::X * 0.18, 1, 13);
+        reconciliation.pending = Some(PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        });
+        reconciliation.settle(Vec3::X * 0.08, Vec3::ZERO);
+        assert!(!reconciliation.refresh_active_target(Vec3::X * 0.18, pose, 2, 14));
+        assert!((reconciliation.remaining.x - 0.10).abs() < 1e-6);
+        assert!((reconciliation.episode.expect("active episode").applied_m - 0.08).abs() < 1e-6);
+        // A fresh authority may reverse the target without splitting the episode.
+        assert!(!reconciliation.refresh_active_target(-Vec3::X * 0.04, pose, 3, 15));
+        assert!(reconciliation.remaining.x < 0.0);
+        assert!((reconciliation.episode.expect("active episode").applied_m - 0.08).abs() < 1e-6);
+        assert!(reconciliation.refresh_active_target(Vec3::X * 0.08, pose, 4, 16));
+    }
+
+    #[test]
+    fn missing_history_does_not_invent_a_correction() {
+        assert_eq!(
+            authority_decision(
+                13,
+                Some(12),
+                Vec3::new(0.78, 0.0, 0.0),
+                Vec3::new(0.79, 0.0, 0.0),
+                None,
+                Vec3::ZERO,
+            ),
+            AuthorityDecision::HistoryMissing
+        );
+        // A huge raw gap remains a safety resync even without history.
+        assert_eq!(
+            authority_decision(
+                13,
+                Some(12),
+                Vec3::new(5.0, 0.0, 0.0),
+                Vec3::ZERO,
+                None,
+                Vec3::ZERO,
+            ),
+            AuthorityDecision::Resync { residual_m: None }
+        );
+    }
+
+    #[test]
+    fn sent_poses_are_bounded_and_looked_up_by_sequence() {
+        let mut poses = SentPoses::default();
+        for sequence in 1..=MAX_SENT_POSES as u64 + 1 {
+            poses.record(
+                sequence,
+                sequence,
+                Vec3::new(f32::from(u16::try_from(sequence).unwrap()), 0.0, 0.0),
+                Vec3::ZERO,
+            );
+        }
+        assert!(poses.pose(1).is_none());
+        assert!(poses.pose(2).is_some());
+        let latest = poses.pose(MAX_SENT_POSES as u64 + 1).expect("latest pose");
+        assert_eq!(latest.fixed_tick, MAX_SENT_POSES as u64 + 1);
+        poses.record(
+            MAX_SENT_POSES as u64 + 2,
+            MAX_SENT_POSES as u64 + 2,
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        assert!(poses.pose(2).is_none());
+        assert!(poses.pose(3).is_some());
+    }
+
+    #[test]
+    fn reconciliation_steps_are_capped_and_depleted() {
+        let mut remaining = Vec3::new(1.0, 0.0, 0.0);
+        let mut total = 0.0;
+        for _ in 0..20 {
+            let Some(step) = reconciliation_step(remaining) else {
+                break;
+            };
+            assert!(step.length() <= 0.08 + 1e-6);
+            assert_eq!(step.y.to_bits(), 0.0_f32.to_bits());
+            total += step.length();
+            remaining -= step;
+        }
+        assert!((total - 1.0).abs() < 0.021);
+        assert!(remaining.length() <= LOCAL_RECONCILE_EPSILON_M);
+    }
+
+    #[test]
+    fn reconciliation_ignores_vertical_only_error() {
+        assert_eq!(reconciliation_step(Vec3::new(0.0, 3.0, 0.0)), None);
+    }
+
+    #[test]
+    fn delayed_acks_rebase_on_the_correction_already_resolved() {
+        // First ack: 0.4 m trajectory error against a pose sent before any
+        // correction was resolved.
+        let first = sent(20, Vec3::ZERO);
+        let CorrectionTarget::Progressive(target) =
+            correction_target(Vec3::X * 0.4, first, Vec3::ZERO)
+        else {
+            panic!("a 0.4 m error must be progressive");
+        };
+        assert!((target.length() - 0.4).abs() < 1e-6);
+
+        let mut reconciliation = Reconciliation::default();
+        reconciliation.set_target(target, 10, 20);
+        reconciliation.pending = Some(PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        });
+        assert_eq!(
+            reconciliation.settle(Vec3::X * 0.08, Vec3::ZERO),
+            SettleOutcome::Progress
+        );
+        assert!((reconciliation.remaining.length() - 0.32).abs() < 1e-6);
+
+        // Second delayed ack: same 0.4 m error, but its sent pose also predates
+        // the 0.08 m already resolved. The remainder is 0.32 m, not another
+        // 0.4 m, so the correction cannot oscillate by double-counting.
+        let second = sent(21, Vec3::ZERO);
+        let CorrectionTarget::Progressive(target) =
+            correction_target(Vec3::X * 0.4, second, reconciliation.applied)
+        else {
+            panic!("a 0.4 m error must remain progressive");
+        };
+        assert!((target.length() - 0.32).abs() < 1e-6);
+    }
+
+    #[test]
+    fn blocked_wall_keeps_the_correction_pending() {
+        let mut reconciliation = Reconciliation {
+            remaining: Vec3::X * 0.08,
+            episode: Some(CorrectionEpisode {
+                zone_tick: 4,
+                applied_input: 9,
+                applied_m: 0.0,
+            }),
+            ..Default::default()
+        };
+        reconciliation.pending = Some(PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        });
+        // Rapier reports no translation beyond the input-only desired move:
+        // the wall blocked the correction, so nothing is applied or consumed.
+        assert_eq!(
+            reconciliation.settle(Vec3::ZERO, Vec3::ZERO),
+            SettleOutcome::Progress
+        );
+        assert_eq!(reconciliation.remaining, Vec3::X * 0.08);
+        assert_eq!(reconciliation.applied, Vec3::ZERO);
+        let episode = reconciliation.episode.expect("episode stays open");
+        assert_eq!(episode.applied_m.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn opposite_input_with_zero_effective_credits_no_correction() {
+        let pending = PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        };
+        // The input runs exactly opposite to the step and the controller
+        // resolved no translation at all. `effective - desired` would be +X,
+        // but the correction was not applied: this is ambiguous, not credit.
+        assert_eq!(
+            correction_attribution(pending, Vec3::ZERO, Vec3::X * -0.08),
+            CorrectionAttribution::Ambiguous
+        );
+        let mut reconciliation = Reconciliation {
+            remaining: Vec3::X * 0.08,
+            episode: Some(CorrectionEpisode {
+                zone_tick: 6,
+                applied_input: 11,
+                applied_m: 0.0,
+            }),
+            ..Default::default()
+        };
+        reconciliation.pending = Some(pending);
+        assert_eq!(
+            reconciliation.settle(Vec3::ZERO, Vec3::X * -0.08),
+            SettleOutcome::Suspended
+        );
+        assert_eq!(reconciliation.applied, Vec3::ZERO);
+        assert_eq!(reconciliation.remaining, Vec3::ZERO);
+        let episode = reconciliation
+            .finish_target()
+            .expect("the caller closes the suspended episode");
+        assert_eq!(episode.applied_m.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn suspended_attribution_reanchors_ledger_and_history_together() {
+        // These poses were captured while the ledger already credited 0.16 m.
+        let mut sent_poses = SentPoses::default();
+        let mut reconciliation = Reconciliation {
+            applied: Vec3::X * 0.16,
+            episode: Some(CorrectionEpisode {
+                zone_tick: 21,
+                applied_input: 40,
+                applied_m: 0.16,
+            }),
+            ..Default::default()
+        };
+        reconciliation.set_target(Vec3::X * 0.3, 21, 40);
+        sent_poses.record(40, 40, Vec3::ZERO, reconciliation.applied);
+        sent_poses.record(41, 41, Vec3::X * 0.04, reconciliation.applied);
+
+        reconciliation.pending = Some(PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        });
+        assert_eq!(
+            reconciliation.settle(Vec3::ZERO, Vec3::X * -0.08),
+            SettleOutcome::Suspended
+        );
+        // The episode that did resolve is closed and kept whole before the
+        // re-anchor, so the qualified total is neither split nor dropped.
+        let episode = reconciliation.finish_target().expect("suspended episode");
+        assert!((episode.applied_m - 0.16).abs() < 1e-6);
+
+        reanchor_reconciliation(&mut sent_poses, &mut reconciliation);
+        assert_eq!(reconciliation.applied, Vec3::ZERO);
+        assert!(reconciliation.episode.is_none());
+        assert_eq!(reconciliation.remaining, Vec3::ZERO);
+        assert!(sent_poses.pose(40).is_none());
+        assert!(sent_poses.pose(41).is_none());
+        // An ack that was already in flight now has no history: it is recorded
+        // as missing and never used to invent a target or a relocation.
+        assert_eq!(
+            authority_decision(
+                42,
+                Some(41),
+                Vec3::X * 0.05,
+                Vec3::X * 0.02,
+                sent_poses.pose(42),
+                reconciliation.applied,
+            ),
+            AuthorityDecision::HistoryMissing
+        );
+        // The next captured pose rebases from the cleared ledger instead of
+        // carrying the offset of the suspended one.
+        sent_poses.record(42, 42, Vec3::X * 0.06, reconciliation.applied);
+        assert_eq!(
+            sent_poses.pose(42).expect("fresh pose").corrections,
+            Vec3::ZERO
+        );
+        // A later target opens its own episode from zero: the 0.16 m already
+        // recorded above is never carried into, or counted twice by, a new one.
+        reconciliation.set_target(Vec3::X * 0.1, 43, 44);
+        assert_eq!(
+            reconciliation
+                .episode
+                .expect("new episode")
+                .applied_m
+                .to_bits(),
+            0.0_f32.to_bits()
+        );
+    }
+
+    #[test]
+    fn sliding_along_a_wall_does_not_credit_the_blocked_correction() {
+        let pending = PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        };
+        // The input slides along -Z while the correction pushes +X into the
+        // wall. The resolved output only contains the slide, which is not a
+        // correction contribution.
+        assert_eq!(
+            correction_attribution(pending, Vec3::Z * -0.08, Vec3::Z * -0.08),
+            CorrectionAttribution::Ambiguous
+        );
+        let mut reconciliation = Reconciliation {
+            remaining: Vec3::X * 0.3,
+            episode: Some(CorrectionEpisode {
+                zone_tick: 7,
+                applied_input: 12,
+                applied_m: 0.0,
+            }),
+            ..Default::default()
+        };
+        reconciliation.pending = Some(pending);
+        assert_eq!(
+            reconciliation.settle(Vec3::Z * -0.08, Vec3::Z * -0.08),
+            SettleOutcome::Suspended
+        );
+        assert_eq!(reconciliation.remaining, Vec3::ZERO);
+        assert_eq!(reconciliation.applied, Vec3::ZERO);
+    }
+
+    #[test]
+    fn an_unobstructed_step_is_credited_with_its_requested_distance() {
+        let pending = PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        };
+        let desired = Vec3::Z * -0.05;
+        assert_eq!(
+            correction_attribution(pending, desired + Vec3::X * 0.08, desired),
+            CorrectionAttribution::Applied(0.08)
+        );
+    }
+
+    #[test]
+    fn a_pure_correction_credits_only_the_bounded_projection() {
+        let pending = PendingReconciliation {
+            direction: Vec3::X,
+            requested_m: 0.08,
+        };
+        assert_eq!(
+            correction_attribution(pending, Vec3::X * 0.05, Vec3::ZERO),
+            CorrectionAttribution::Applied(0.05)
+        );
+        // A blocked or sideways step credits nothing and stays pending.
+        assert_eq!(
+            correction_attribution(pending, Vec3::Z * -0.08, Vec3::ZERO),
+            CorrectionAttribution::Blocked
+        );
+    }
+
+    #[test]
+    fn repeated_sequence_movement_within_the_profile_speed_is_normal() {
+        let previous = AuthorityPose {
+            position: Vec3::ZERO,
+            tick: 100,
+        };
+        let next = AuthorityPose {
+            position: Vec3::X * 0.12,
+            tick: 102,
+        };
+        assert!(!implausible_authority_jump(previous, next, 8.0, 1.0 / 60.0));
+    }
+
+    #[test]
+    fn pause_or_packet_loss_is_not_an_authority_return() {
+        let previous = AuthorityPose {
+            position: Vec3::ZERO,
+            tick: 100,
+        };
+        // A long pause leaves the pose unchanged.
+        assert!(!implausible_authority_jump(
+            previous,
+            AuthorityPose {
+                position: Vec3::ZERO,
+                tick: 900,
+            },
+            8.0,
+            1.0 / 60.0
+        ));
+        // A long loss gap may legitimately travel at the profile speed.
+        assert!(!implausible_authority_jump(
+            previous,
+            AuthorityPose {
+                position: Vec3::X * 10.0,
+                tick: 300,
+            },
+            8.0,
+            1.0 / 60.0
+        ));
+    }
+
+    #[test]
+    fn an_improbable_jump_on_a_repeated_sequence_is_an_authority_return() {
+        let previous = AuthorityPose {
+            position: Vec3::ZERO,
+            tick: 100,
+        };
+        assert!(implausible_authority_jump(
+            previous,
+            AuthorityPose {
+                position: Vec3::X * 3.0,
+                tick: 101,
+            },
+            8.0,
+            1.0 / 60.0
+        ));
+        // Vertical travel alone is left to the floor solver; a jump is not a
+        // horizontal authoritative return.
+        assert!(!implausible_authority_jump(
+            previous,
+            AuthorityPose {
+                position: Vec3::Y * 3.0,
+                tick: 101,
+            },
+            8.0,
+            1.0 / 60.0
+        ));
+    }
+
+    #[test]
+    fn authority_return_guard_checks_fresh_and_repeated_acks() {
+        let previous = AuthorityPose {
+            position: Vec3::ZERO,
+            tick: 100,
+        };
+        let next = AuthorityPose {
+            position: Vec3::X * 0.6,
+            tick: 101,
+        };
+        let classify = |decision, pose| {
+            super::classify_authority_return(decision, Some(previous), pose, 8.0, 1.0 / 60.0)
+        };
+        for decision in [
+            AuthorityDecision::Repeated,
+            AuthorityDecision::Progressive { residual_m: 0.6 },
+        ] {
+            assert_eq!(classify(decision, next), AuthorityDecision::AuthorityReturn);
+        }
+        assert_eq!(
+            classify(AuthorityDecision::Stale, next),
+            AuthorityDecision::Stale
+        );
+        for tick in [99, 100, 200] {
+            // Non-increasing ticks and a plausible move over a long gap.
+            assert_eq!(
+                classify(AuthorityDecision::Repeated, AuthorityPose { tick, ..next }),
+                AuthorityDecision::Repeated
+            );
+        }
+        let compensated = AuthorityDecision::Compensated { residual_m: 0.1 };
+        assert_eq!(
+            classify(
+                compensated,
+                AuthorityPose {
+                    position: Vec3::X * 0.1,
+                    ..next
+                }
+            ),
+            compensated
+        );
+        let resync = AuthorityDecision::Resync {
+            residual_m: Some(5.0),
+        };
+        assert_eq!(
+            classify(
+                resync,
+                AuthorityPose {
+                    position: Vec3::ZERO,
+                    ..next
+                }
+            ),
+            resync
+        );
+    }
+
+    #[test]
+    fn zero_displacement_join_is_not_a_gameplay_correction() {
+        let mut corrections = LocalCorrections::default();
+        corrections.push_relocation(LocalRelocation {
+            replay_elapsed_ms: 0.0,
+            zone_tick: 1,
+            applied_input: 1,
+            displacement_m: 0.0,
+            reason: "join",
+        });
+        assert!(corrections.applied.is_empty());
+        assert_eq!(corrections.relocations.len(), 1);
+        assert_eq!(
+            corrections.relocations[0].displacement_m.to_bits(),
+            0.0_f32.to_bits()
+        );
+    }
+
+    #[test]
+    fn vertical_only_authority_discards_stale_horizontal_remaining() {
+        let target = correction_target(Vec3::Y * 0.8, sent(22, Vec3::ZERO), Vec3::ZERO);
+        assert_eq!(target, CorrectionTarget::VerticalOnly);
+
+        let mut reconciliation = Reconciliation {
+            remaining: Vec3::X * 0.3,
+            ..Default::default()
+        };
+        let _ = reconciliation.finish_target();
+        assert_eq!(reconciliation.remaining, Vec3::ZERO);
+    }
+
+    #[test]
+    fn completed_episode_reports_the_resolved_distance_once() {
+        let mut reconciliation = Reconciliation {
+            remaining: Vec3::X * 0.4,
+            ..Default::default()
+        };
+        reconciliation.set_target(Vec3::X * 0.4, 12, 24);
+        for _ in 0..5 {
+            reconciliation.pending = Some(PendingReconciliation {
+                direction: Vec3::X,
+                requested_m: 0.08,
+            });
+            reconciliation.settle(Vec3::X * 0.08, Vec3::ZERO);
+        }
+        let episode = reconciliation.finish_target().expect("completed episode");
+        assert!((episode.applied_m - 0.4).abs() < 1e-6);
+        let mut corrections = LocalCorrections::default();
+        corrections.push_applied(LocalCorrection {
+            replay_elapsed_ms: 10.0,
+            zone_tick: episode.zone_tick,
+            applied_input: episode.applied_input,
+            displacement_m: episode.applied_m,
+            reason: "progressive",
+        });
+        assert_eq!(corrections.applied.len(), 1);
+        assert!((corrections.applied[0].displacement_m - 0.4).abs() < 1e-6);
     }
 }

@@ -17,6 +17,9 @@ pub const MAX_PLAN_OPERATIONS: usize = 32;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlannedOperation {
+    RepairQuestStatus {
+        target: super::quest_repair::QuestStatusTarget,
+    },
     CreatePlaces {
         places: Vec<super::content::PlaceDraft>,
     },
@@ -59,6 +62,7 @@ impl PlannedOperation {
     #[must_use]
     pub const fn capability(&self) -> &'static str {
         match self {
+            Self::RepairQuestStatus { .. } => "repair_quest_status",
             Self::CreatePlaces { .. } => "create_places",
             Self::CreateFetchQuest { .. } => "create_fetch_quest",
             Self::AddContent { .. } => "add_content",
@@ -82,7 +86,44 @@ pub struct PlanProposal {
 }
 
 impl PlanProposal {
-    /// Treat provider text strictly as data; unknown operations/fields fail closed.
+    /// Resolve fresh model keys before persisting a typed proposal. Replay reads
+    /// the already resolved proposal directly, including pre-key archives.
+    pub fn from_model(
+        bytes: &[u8],
+        context: ContentHash,
+        player: Option<EntityId>,
+    ) -> Result<Self, String> {
+        if bytes.len() > MAX_PROPOSAL_BYTES {
+            return Err("Assistant proposal exceeds 128 KiB".into());
+        }
+        let mut wire: serde_json::Value =
+            super::model_json::parse(bytes).map_err(|error| error.to_string())?;
+        let mut changed = false;
+        if let Some(operations) = wire.get_mut("operations").and_then(|v| v.as_array_mut()) {
+            for operation in operations {
+                if operation.get("operation").and_then(|v| v.as_str()) == Some("add_content") {
+                    let addition = operation.get_mut("content").ok_or("Missing addition")?;
+                    super::content::keys::resolve(
+                        addition,
+                        context,
+                        player.ok_or("Creation denied")?,
+                    )?;
+                    changed = true;
+                }
+            }
+        }
+        let proposal = if changed {
+            Self::from_bytes(&serde_json::to_vec(&wire).map_err(|error| error.to_string())?)?
+        } else {
+            Self::from_bytes(bytes)?
+        };
+        if proposal.context_hash != context {
+            return Err("Provider plan targets another context".into());
+        }
+        Ok(proposal)
+    }
+
+    /// Read a bounded typed proposal, including historical UUID-based additions.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_PROPOSAL_BYTES {
             return Err("Assistant proposal exceeds 128 KiB".into());
@@ -126,6 +167,15 @@ impl PlanProposal {
         if !self.missing_capabilities.is_empty() {
             return Err("Plan requires unavailable capabilities; no mutation proposed".into());
         }
+        if !scope.context().quest_statuses.is_empty()
+            && (self.operations.len() != 1
+                || !matches!(
+                    self.operations.first(),
+                    Some(PlannedOperation::RepairQuestStatus { .. })
+                ))
+        {
+            return Err("La réparation doit se limiter à la condition sélectionnée".into());
+        }
         let mut candidate = head.clone();
         for operation in &self.operations {
             if !scope
@@ -164,6 +214,22 @@ fn compile_operation(
 ) -> Result<ZoneAction, String> {
     let context = scope.context();
     let request = match operation {
+        PlannedOperation::RepairQuestStatus { target } => {
+            if !context
+                .quest_statuses
+                .iter()
+                .any(|selected| &selected.target == target)
+            {
+                return Err("Condition hors de la sélection autorisée".into());
+            }
+            let document = head
+                .corrections
+                .gameplay
+                .as_deref()
+                .ok_or("Contenu RPG absent")?;
+            super::quest_repair::resolve(document, context.region, target)?;
+            super::quest_repair::repair(document, target, command, head)?
+        }
         PlannedOperation::CreatePlaces { places } => {
             super::content::expand_places(places, command)?.compile(head, scope, command)?
         }

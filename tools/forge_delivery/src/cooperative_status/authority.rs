@@ -75,6 +75,10 @@ pub fn authority_scope(campaign: &Path, player_count: usize) -> Result<&Path, St
         return Ok(scope);
     }
     let scope = if player_count == TWO_PLAYERS {
+        if is_campaign_generation(campaign) || campaign.parent().is_some_and(is_campaign_generation)
+        {
+            return Err(invalid_record());
+        }
         campaign
     } else {
         campaign.parent().ok_or_else(invalid_record)?
@@ -83,6 +87,26 @@ pub fn authority_scope(campaign: &Path, player_count: usize) -> Result<&Path, St
         return Err(invalid_record());
     }
     Ok(scope)
+}
+
+/// A generation directory (`party-4` or `campaigns-4`) must never be mistaken
+/// for the legacy two-player scope. Recognition ignores case so a spelling
+/// variant on a case-insensitive filesystem cannot fall back to that branch.
+fn is_campaign_generation(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|name| {
+            has_generation_prefix(name, "party-") || has_generation_prefix(name, "campaigns-")
+        })
+}
+
+fn has_generation_prefix(name: &str, prefix: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > prefix.len()
+        && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        && bytes[prefix.len()..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit())
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -255,6 +279,7 @@ impl AuthorityLease {
     }
 
     pub fn register(campaign: &Path, record: AuthorityRecord) -> Result<Self, String> {
+        record.validate()?;
         let directory = record_directory(campaign)?;
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         manifest::safe_chain(&directory)?;
@@ -263,7 +288,6 @@ impl AuthorityLease {
             .load()
             .map_err(|error| error.to_string())?
             .map(|old| old.hash);
-        record.validate()?;
         let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         let revision = store
             .save(revision, &bytes)
@@ -373,6 +397,55 @@ mod tests {
         fs::remove_file(directory.join("authoring.lock")).unwrap();
         fs::remove_dir(directory).unwrap();
         fs::remove_dir(scope).unwrap();
+    }
+
+    #[test]
+    fn campaign_capacity_cannot_select_a_second_authority_scope() {
+        let scope = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "forge-authority-named-{}",
+            crate::attempt().unwrap(),
+        ));
+        let four_series = campaign_series(&scope, FOUR_PLAYERS).unwrap();
+        let four_campaign = named_campaign(&four_series, &"a".repeat(32)).unwrap();
+        assert_eq!(
+            authority_scope(&four_campaign, FOUR_PLAYERS).unwrap(),
+            scope
+        );
+        let two_series = campaign_series(&scope, TWO_PLAYERS).unwrap();
+        let two_campaign = named_campaign(&two_series, &"b".repeat(32)).unwrap();
+        assert_eq!(authority_scope(&two_campaign, TWO_PLAYERS).unwrap(), scope);
+        assert!(authority_scope(&two_campaign, FOUR_PLAYERS).is_err());
+        let four_legacy = party_campaign(&scope, FOUR_PLAYERS).unwrap();
+        assert!(authority_scope(&four_legacy, TWO_PLAYERS).is_err());
+        assert!(authority_scope(&four_series, TWO_PLAYERS).is_err());
+        assert!(authority_scope(&four_series.join("not-a-campaign"), TWO_PLAYERS).is_err());
+
+        let mut four = route("module-27-920").unwrap();
+        four.player_count = FOUR_PLAYERS;
+        let lease = AuthorityLease::register(&scope, four).unwrap();
+        let two = route("module-27-921").unwrap();
+        assert!(
+            authority_scope(&four_campaign, TWO_PLAYERS)
+                .and_then(|scope| AuthorityLease::register(scope, two))
+                .is_err(),
+            "une capacité différente ne doit pas ouvrir un second verrou"
+        );
+        lease.saved().unwrap();
+        fs::remove_dir_all(&scope).unwrap();
+    }
+
+    #[test]
+    fn invalid_authority_record_does_not_create_the_authority_directory() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "forge-authority-invalid-{}",
+            crate::attempt().unwrap(),
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut record = route("module-27-930").unwrap();
+        record.token = [0; 16];
+        assert!(AuthorityLease::register(&root, record).is_err());
+        assert!(!root.join("authority").exists());
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

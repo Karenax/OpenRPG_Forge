@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -126,6 +127,41 @@ class ReaderPublicationGuardTests(unittest.TestCase):
             self.assertTrue(self.lock.exists())
             self.assertTrue(MODEL_IMPORTER.release_transaction_lock(self.vault, token))
         self.assertFalse(self.lock.exists())
+
+    def test_source_support_shared_lock_reenters_only_in_owner_process(self):
+        token = "walkway-source-writer"
+        with patch.dict(os.environ, {IMPORTER.ASSET_IMPORT_TRANSACTION_ENV: token}):
+            with IMPORTER.shared_import_lock(self.vault):
+                with IMPORTER.shared_import_lock(self.vault):
+                    self.assertEqual(self.lock.read_text(encoding="ascii"), f"{os.getpid()}\n{token}")
+            self.assertFalse(self.lock.exists())
+
+    def test_source_support_shared_lock_rejects_child_with_same_token(self):
+        token = "walkway-source-child"
+        self.lock.write_text(f"{os.getpid()}\n{token}", encoding="ascii")
+        source_registry = self.vault / "metadata" / "asset-source-support-registry.v1.json"
+        before_registry = source_registry.read_bytes()
+        child_code = r'''
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import source_support_import
+try:
+    with source_support_import.shared_import_lock(Path(sys.argv[2])):
+        print("ACQUIRED")
+except Exception as error:
+    print(f"DENIED:{error}")
+    raise SystemExit(7)
+'''
+        environment = dict(os.environ, OPENRPG_ASSET_IMPORT_TRANSACTION=token)
+        result = subprocess.run(
+            [sys.executable, "-c", child_code, str(CANONICAL_SCRIPTS), str(self.vault)],
+            capture_output=True, text=True, env=environment,
+        )
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("DENIED:Import lock exists; inspect owner before retrying", result.stdout)
+        self.assertEqual(self.lock.read_text(encoding="ascii"), f"{os.getpid()}\n{token}")
+        self.assertEqual(source_registry.read_bytes(), before_registry)
 
     def test_source_reader_accepts_the_same_transaction_token_for_a_child_writer(self):
         token = "walkway-source-test"

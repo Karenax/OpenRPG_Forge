@@ -24,7 +24,9 @@ pub(super) fn prepare(
         PlacementEdit::ReplaceAsset { ids, .. } | PlacementEdit::ReplacePinnedAsset { ids, .. } => {
             ids.clone()
         }
-        PlacementEdit::Insert { .. } | PlacementEdit::InsertMany { .. } => Vec::new(),
+        PlacementEdit::Insert { .. }
+        | PlacementEdit::InsertAttested { .. }
+        | PlacementEdit::InsertMany { .. } => Vec::new(),
     };
     let mut resolved = BTreeMap::new();
     for id in ids {

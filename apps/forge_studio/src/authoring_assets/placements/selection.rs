@@ -52,7 +52,7 @@ pub(crate) fn cancel() {
     CLICK.with(|slot| slot.set(None));
 }
 
-pub(super) fn selected() -> Option<EntityId> {
+pub(in crate::authoring_assets) fn selected() -> Option<EntityId> {
     SELECTED.with(Cell::get)
 }
 
@@ -135,8 +135,17 @@ pub(super) fn pick(
     if hit.is_none() {
         crate::authoring_imported_plants::selection::click(position);
     }
-    super::report(hit.map_or_else(
-        || "Aucun placement sélectionnable à ce point.".into(),
-        |id| format!("Objet sélectionné : {id}. Inspecteur filtré ; aucune source modifiée."),
-    ));
+    if let Some(id) = hit {
+        if let Some(name) = super::ACCEPTED.with(|placements| {
+            placements
+                .borrow()
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+        }) {
+            super::report(format!("Objet sélectionné : {name}"));
+        }
+    } else {
+        super::report("Aucun objet sélectionnable à cet endroit.");
+    }
 }

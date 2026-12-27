@@ -14,6 +14,7 @@ fn fixture() -> GameplayDocument {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: 1,
@@ -29,6 +30,7 @@ fn fixture() -> GameplayDocument {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         player,
         actors: vec![ActorDefinition {
@@ -44,6 +46,7 @@ fn fixture() -> GameplayDocument {
             flees_danger: false,
         }],
         items: vec![ItemDefinition {
+            rules: None,
             id: item,
             name: "Item".into(),
             max_stack: 10,

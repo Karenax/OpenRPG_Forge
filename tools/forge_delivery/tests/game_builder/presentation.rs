@@ -62,6 +62,33 @@ fn image() -> (PresentationAsset, PresentationBundle) {
     )
 }
 
+pub(super) fn image_for_distribution(
+    rights: RedistributionRights,
+) -> (PresentationAsset, PresentationBundle) {
+    let (pin, mut bundle) = image();
+    let provenance = &mut bundle.catalog.assets[0].provenance;
+    provenance.rights.redistribution = rights;
+    let previous = provenance.evidence.clone();
+    bundle.files.remove(&previous);
+    let proof: &[u8] = match rights {
+        RedistributionRights::Allowed => {
+            b"Original synthetic test image. CC0-1.0 redistribution authorized."
+        }
+        RedistributionRights::Unknown => {
+            b"Synthetic fixture. Redistribution rights not established."
+        }
+        RedistributionRights::Forbidden => b"Synthetic fixture. Redistribution forbidden.",
+    };
+    let evidence = format!("licenses/{}.txt", bytes_sha256(proof));
+    provenance.evidence = evidence.clone();
+    if rights == RedistributionRights::Allowed {
+        provenance.license = "CC0-1.0".into();
+        provenance.rights.redistribution_evidence = Some(evidence.clone());
+    }
+    bundle.files.insert(evidence, proof.to_vec());
+    (pin, bundle)
+}
+
 #[test]
 fn presentation_is_pinned_licensed_installed_and_projected_without_source_paths() {
     let fixture = fixture::Fixture::new();

@@ -239,6 +239,41 @@ pub(super) fn describe_workspace_change(
     changes
 }
 
+fn passage_label(
+    labels: &[WorkspaceModuleSummary],
+    module: ModuleId,
+    passage: &forge_project::module_package::ModulePassage,
+) -> String {
+    let source = area_label(labels, module, passage.source);
+    let destination = area_label(labels, module, passage.destination);
+    let map = labels
+        .iter()
+        .find(|item| item.id == module)
+        .and_then(|item| item.maps.iter().find(|map| map.area_id == passage.source));
+    let door = map
+        .and_then(|m| m.doors.iter().find(|door| door.id == passage.door))
+        .map_or_else(|| passage.door.to_string(), |door| door.name.clone());
+    let requirement = passage.required_quest.map_or_else(
+        || "Aucune quête requise".to_owned(),
+        |quest| {
+            let name = map
+                .and_then(|m| m.quests.iter().find(|entry| entry.id == quest))
+                .map_or("quête indisponible", |entry| entry.name.as_str());
+            format!("Terminer « {name} »")
+        },
+    );
+    let arrival = passage.arrival.map_or_else(
+        || "Arrivée au point de départ de la carte".to_owned(),
+        |arrival| {
+            let display = |v: i32| (f64::from(v) / 1000.0).to_string().replace('.', ",");
+            let [x, y, z] = arrival.position_mm.map(display);
+            let facing = display(arrival.facing_millidegrees);
+            format!("Arrivée en X {x} m, hauteur {y} m, Z {z} m, cap {facing}°")
+        },
+    );
+    format!("de {source} à {destination} par « {door} ». {arrival}. {requirement}.")
+}
+
 fn describe_modules(
     project: &ProjectEntry,
     next: &ProjectEntry,
@@ -274,6 +309,20 @@ fn describe_modules(
                 "Projet « {} » — profil du module « {} »",
                 next.name, new_module.name
             ));
+        }
+        if module.passages != new_module.passages {
+            for (operation, from, other) in [
+                ("retiré", &module.passages, &new_module.passages),
+                ("ajouté", &new_module.passages, &module.passages),
+            ] {
+                for passage in from.iter().filter(|passage| !other.contains(passage)) {
+                    let route = passage_label(labels, module.id, passage);
+                    changes.push(format!(
+                        "Projet « {} » — module « {} » — passage {operation} {route}",
+                        next.name, new_module.name
+                    ));
+                }
+            }
         }
         for zone in &module.zones {
             let label = area_label(labels, module.id, zone.area_id);

@@ -1,8 +1,118 @@
 //! Engine-neutral single-room building layout. Not a persisted authoring format.
 //! Local +Y is up, floor surface is Y=0 and the entrance faces -Z.
-use forge_core::EntityId;
+use forge_core::{EntityId, Vec3};
+use forge_project::zone_authoring::buildings::AuthoredBuilding;
 
 pub use forge_project::building::RoomDimensions;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomFace {
+    West,
+    East,
+    Front,
+    Back,
+}
+
+impl RoomFace {
+    fn center(self, dimensions: RoomDimensions) -> Vec3 {
+        match self {
+            Self::West => Vec3::new(-dimensions.width_m / 2.0, 0.0, 0.0),
+            Self::East => Vec3::new(dimensions.width_m / 2.0, 0.0, 0.0),
+            Self::Front => Vec3::new(0.0, 0.0, -dimensions.depth_m / 2.0),
+            Self::Back => Vec3::new(0.0, 0.0, dimensions.depth_m / 2.0),
+        }
+    }
+
+    fn yaw(self) -> f32 {
+        match self {
+            Self::Back => 0.0,
+            Self::East => 90.0,
+            Self::Front => 180.0,
+            Self::West => -90.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomJoin {
+    Wall { source: RoomFace, target: RoomFace },
+    Above,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomPose {
+    pub origin_m: Vec3,
+    pub yaw_degrees: f32,
+}
+
+/// Compute a one-shot pose from existing room bounds. The caller must preview
+/// and explicitly apply the pose through the building command.
+pub fn joined_room_pose(
+    source: &AuthoredBuilding,
+    target: &AuthoredBuilding,
+    join: RoomJoin,
+) -> Result<RoomPose, String> {
+    if source.id == target.id || source.locked {
+        return Err("Choisir deux bâtiments distincts et déverrouiller celui à déplacer".into());
+    }
+    source.effective_dimensions()?;
+    target.effective_dimensions()?;
+    if join == RoomJoin::Above
+        && (source.dimensions.width_m > target.dimensions.width_m
+            || source.dimensions.depth_m > target.dimensions.depth_m)
+    {
+        return Err("Le bâtiment à placer doit tenir sur le toit de référence".into());
+    }
+    for building in [source, target] {
+        if !building.origin_m.is_finite()
+            || !building.yaw_degrees.is_finite()
+            || building.yaw_degrees.abs() > 360.0
+        {
+            return Err("Pose de bâtiment invalide".into());
+        }
+    }
+    let rotate = |v: Vec3, yaw: f32| {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        Vec3::new(cos * v.x + sin * v.z, v.y, -sin * v.x + cos * v.z)
+    };
+    let (origin_m, yaw) = match join {
+        RoomJoin::Wall {
+            source: face,
+            target: anchor,
+        } => {
+            let yaw = target.yaw_degrees + anchor.yaw() + 180.0 - face.yaw();
+            let anchor = rotate(anchor.center(target.dimensions), target.yaw_degrees);
+            let face = rotate(face.center(source.dimensions), yaw);
+            (
+                Vec3::new(
+                    target.origin_m.x + anchor.x - face.x,
+                    target.origin_m.y + anchor.y - face.y,
+                    target.origin_m.z + anchor.z - face.z,
+                ),
+                yaw,
+            )
+        }
+        RoomJoin::Above => (
+            Vec3::new(
+                target.origin_m.x,
+                target.origin_m.y
+                    + target.dimensions.clear_height_m
+                    + target.dimensions.slab_m
+                    + source.dimensions.slab_m,
+                target.origin_m.z,
+            ),
+            target.yaw_degrees,
+        ),
+    };
+    let yaw_degrees = (yaw + 180.0).rem_euclid(360.0) - 180.0;
+    if !origin_m.is_finite() || !yaw_degrees.is_finite() {
+        return Err("Pose d’accrochage invalide".into());
+    }
+    Ok(RoomPose {
+        origin_m,
+        yaw_degrees,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartRole {
@@ -111,6 +221,62 @@ impl RoomLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn building(name: &str) -> AuthoredBuilding {
+        AuthoredBuilding {
+            id: EntityId::deterministic(name),
+            name: name.into(),
+            generator_version: 1,
+            origin_m: Vec3::ZERO,
+            yaw_degrees: 0.0,
+            locked: false,
+            door_offset_override_m: None,
+            dimensions: dimensions(),
+        }
+    }
+
+    #[test]
+    fn joined_rooms_follow_rotated_faces_and_roof_without_mutating_sources() {
+        let source = building("source");
+        let mut target = building("target");
+        target.origin_m = Vec3::new(10.0, 2.0, 20.0);
+        target.yaw_degrees = 90.0;
+        let before = (source.clone(), target.clone());
+        let pose = joined_room_pose(
+            &source,
+            &target,
+            RoomJoin::Wall {
+                source: RoomFace::West,
+                target: RoomFace::East,
+            },
+        )
+        .unwrap();
+        assert!((pose.origin_m.x - 10.0).abs() < 1e-5);
+        assert!((pose.origin_m.y - 2.0).abs() < 1e-5);
+        assert!((pose.origin_m.z - 12.0).abs() < 1e-5);
+        assert!((pose.yaw_degrees - 90.0).abs() < 1e-5);
+        let turned = joined_room_pose(
+            &source,
+            &target,
+            RoomJoin::Wall {
+                source: RoomFace::Front,
+                target: RoomFace::East,
+            },
+        )
+        .unwrap();
+        assert!((turned.origin_m.z - 13.0).abs() < 1e-5);
+        assert!((turned.yaw_degrees.abs() - 180.0).abs() < 1e-5);
+        let above = joined_room_pose(&source, &target, RoomJoin::Above).unwrap();
+        assert!((above.origin_m.y - 5.4).abs() < 1e-5);
+        assert_eq!((source.clone(), target.clone()), before);
+        assert!(joined_room_pose(&source, &source, RoomJoin::Above).is_err());
+        let mut locked = source.clone();
+        locked.locked = true;
+        assert!(joined_room_pose(&locked, &target, RoomJoin::Above).is_err());
+        let mut oversized = source.clone();
+        oversized.dimensions.width_m += 1.0;
+        assert!(joined_room_pose(&oversized, &target, RoomJoin::Above).is_err());
+    }
     fn dimensions() -> RoomDimensions {
         RoomDimensions {
             width_m: 8.0,

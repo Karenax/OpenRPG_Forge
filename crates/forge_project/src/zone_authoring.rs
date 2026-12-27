@@ -16,6 +16,7 @@ pub mod gameplay;
 pub mod gameplay_visuals;
 pub mod imported_plants;
 pub mod inspection;
+pub mod look;
 pub mod migration;
 pub mod paths;
 pub mod physics;
@@ -61,6 +62,9 @@ pub struct DensityOverride {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneCorrections {
+    /// Optional project palette and local atmosphere. Omission retains legacy hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_look: Option<look::SceneLook>,
     /// Scene-wide wind, independent of whether the zone contains vegetation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<wind::SceneWindSettings>,
@@ -102,6 +106,9 @@ pub struct ZoneCorrections {
     /// None is the historical v1 head. Some, including empty, opts into v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placements: Option<Vec<placements::ManualPlacement>>,
+    /// Exact Vault attestation pins bound to manual placements (head v20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_texture_pins: Option<Vec<placements::DerivedTexturePlacementPin>>,
     /// Omitted preserves historical hashes; explicit path edits opt into head v3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<paths::AuthoredPath>>,
@@ -122,13 +129,10 @@ pub struct ZoneAuthoringHead {
 }
 
 impl ZoneAuthoringHead {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.schema != "forge.zone-authoring"
-            || self.version != self.corrections.schema_version()
-        {
-            return Err("Unsupported zone authoring schema/version".into());
+    fn validate_corrections(&self) -> Result<(), String> {
+        if let Some(look) = &self.corrections.scene_look {
+            look.validate(self.base.terrain.project_id)?;
         }
-        let stamp = &self.base.generator;
         if let Some(wind) = self.corrections.wind {
             wind.validate()?;
         }
@@ -143,6 +147,14 @@ impl ZoneAuthoringHead {
         }
         if let Some(bindings) = &self.corrections.gameplay_visuals {
             gameplay_visuals::validate(self, bindings)?;
+        } else if self
+            .corrections
+            .gameplay
+            .as_ref()
+            .and_then(|document| document.simulation.as_ref())
+            .is_some_and(|simulation| !simulation.door_gestures.is_empty())
+        {
+            gameplay_visuals::validate(self, &[])?;
         }
         if let Some(origins) = &self.corrections.promotions {
             promotion::validate(self, origins)?;
@@ -174,6 +186,21 @@ impl ZoneAuthoringHead {
         if let Some(placements) = &self.corrections.placements {
             placements::validate(placements)?;
         }
+        placements::validate_with_pins(
+            self.corrections.placements.as_deref().unwrap_or_default(),
+            self.corrections.derived_texture_pins.as_deref(),
+        )?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema != "forge.zone-authoring"
+            || self.version != self.corrections.schema_version()
+        {
+            return Err("Unsupported zone authoring schema/version".into());
+        }
+        let stamp = &self.base.generator;
+        self.validate_corrections()?;
         if stamp.name.trim().is_empty()
             || stamp.name.len() > 128
             || stamp.version.trim().is_empty()
@@ -288,6 +315,11 @@ impl ZoneAuthoringHead {
 
 impl ZoneCorrections {
     #[must_use]
+    pub fn has_derived_texture_pins(&self) -> bool {
+        self.derived_texture_pins.is_some()
+    }
+
+    #[must_use]
     pub fn has_local_light_references(&self) -> bool {
         self.placements.as_deref().unwrap_or_default().iter().any(|p| p.local_lights.is_some())
             || self.source_object_edits.as_deref().unwrap_or_default().iter().any(|edit|
@@ -298,6 +330,12 @@ impl ZoneCorrections {
     /// Minimum head version required by the present authoring domains.
     #[must_use]
     pub fn schema_version(&self) -> u32 {
+        if self.scene_look.is_some() {
+            return 21;
+        }
+        if self.derived_texture_pins.is_some() {
+            return 20;
+        }
         if self.wind.is_some() {
             return 19;
         }

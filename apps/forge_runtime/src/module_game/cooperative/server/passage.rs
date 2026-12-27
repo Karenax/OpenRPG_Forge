@@ -1,15 +1,15 @@
 //! A route changes only after the campaign writer confirms the destination.
 use super::{
-    CampaignState, HostedZone, Identity, Input, MAX_COOPERATIVE_PLAYERS, Response, SeatProgress,
-    Server, Worlds, Zone, identity, redirect,
+    CampaignState, HostedZone, Identity, Input, Intent, MAX_COOPERATIVE_PLAYERS, Peer, Response,
+    SeatProgress, Server, Worlds, Zone, identity, redirect,
 };
 use crate::module_game::cooperative::zone::PreparedTerrain;
 use bevy::prelude::{default, warn};
 use forge_core::{AreaId, ContentHash, EntityId};
 use forge_delivery::module_runtime::LoadedModuleZone;
-use forge_gameplay::{CampaignInventoryTransfer, GameSession};
+use forge_gameplay::{CampaignInventoryTransfer, CampaignProgressionTransfer, GameSession};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
@@ -21,6 +21,7 @@ pub(super) struct PassageHost {
     manifest: ContentHash,
     doors: BTreeMap<(AreaId, EntityId), AreaId>,
     preparing: Option<Preparation>,
+    waiting: VecDeque<Waiting>,
 }
 
 impl PassageHost {
@@ -35,6 +36,57 @@ impl PassageHost {
                 .map(|passage| ((passage.source, passage.door), passage.destination))
                 .collect(),
             preparing: None,
+            waiting: VecDeque::new(),
+        }
+    }
+
+    /// Keep one request per seat: the client only awaits its latest sequence,
+    /// so a newer validated request replaces the older one.
+    fn defer(&mut self, request: Waiting) {
+        self.abandon(request.seat);
+        self.waiting.push_back(request);
+    }
+
+    /// Forget a waiting request that a refusal, a newer crossing or a
+    /// departure has made obsolete.
+    fn abandon(&mut self, seat: usize) {
+        self.waiting.retain(|waiting| waiting.seat != seat);
+    }
+
+    /// Give the free preparation slot to the oldest request whose admission
+    /// and residence still match. It is re-armed as a pending action, so the
+    /// zone revalidates reach and line of sight on the tick that accepts it.
+    fn hand_off(&mut self, worlds: &mut Worlds, peers: &[Peer]) {
+        while let Some(waiting) = self.waiting.pop_front() {
+            let Waiting {
+                seat,
+                sequence,
+                door,
+                origin,
+                admission_revision,
+            } = waiting;
+            let admitted = peers.iter().any(|peer| {
+                peer.seat == Some(seat)
+                    && peer.admission_revision == admission_revision
+                    && peer.follows_passages
+            });
+            let available = worlds.residence.get(seat) == Some(&origin)
+                && worlds
+                    .areas
+                    .get(&origin)
+                    .and_then(|host| host.zone.state().seats.get(seat))
+                    .is_some_and(|resident| {
+                        resident.online
+                            && !resident.frozen
+                            && resident.body.is_some()
+                            && resident.pending_action.is_none()
+                    });
+            if !(admitted && available) {
+                continue;
+            }
+            worlds.area_mut(seat).zone.state_mut().seats[seat].pending_action =
+                Some((sequence, Intent::Cross(door)));
+            return;
         }
     }
 
@@ -114,6 +166,15 @@ struct Crossing {
     destination: AreaId,
 }
 
+/// A validated crossing that waits for the single preparation slot.
+struct Waiting {
+    seat: usize,
+    sequence: u64,
+    door: EntityId,
+    origin: AreaId,
+    admission_revision: u64,
+}
+
 struct Preparation {
     crossing: Crossing,
     job: Option<Receiver<Result<PreparedArea, String>>>,
@@ -123,6 +184,7 @@ pub(super) struct CommittedCrossing {
     crossing: Crossing,
     progress: SeatProgress,
     inventory: Vec<CampaignInventoryTransfer>,
+    progression: Vec<CampaignProgressionTransfer>,
 }
 
 impl CommittedCrossing {
@@ -135,6 +197,13 @@ impl CommittedCrossing {
             .sessions
             .values()
             .filter_map(|session| session.campaign_inventory_transfers().next_back())
+            .map(|record| record.sequence)
+            .max()
+            .unwrap_or_default();
+        let progression_sequence = state
+            .sessions
+            .values()
+            .flat_map(GameSession::campaign_progression_transfers)
             .map(|record| record.sequence)
             .max()
             .unwrap_or_default();
@@ -157,6 +226,22 @@ impl CommittedCrossing {
                 sequence = next;
             }
         }
+        // Only the residence owns experience. A zone without simulation still
+        // hands its total over, and no other hosted area can donate an
+        // experience total on the traveller's behalf.
+        if let Some(origin) = state.sessions.get_mut(&self.crossing.origin) {
+            let departing_actor =
+                worlds.areas[&self.crossing.origin].zone.state().seats[self.crossing.seat].actor;
+            let next = progression_sequence
+                .checked_add(1)
+                .ok_or("Historique de progression trop long.")?;
+            if let Some(transfer) = origin
+                .carry_campaign_progression_to(&mut target, departing_actor, arriving_actor, next)
+                .map_err(|error| error.to_string())?
+            {
+                self.progression.push(transfer);
+            }
+        }
         state.sessions.insert(self.crossing.destination, target);
         state.residence[self.crossing.seat] = self.crossing.destination;
         state.seats[self.crossing.seat] = self.progress;
@@ -165,7 +250,10 @@ impl CommittedCrossing {
 }
 
 impl Server {
-    pub(super) fn prepare_crossing(&mut self) -> Option<CommittedCrossing> {
+    /// Consume the passage checks produced by the zones. A valid request takes
+    /// the single preparation slot or waits for it instead of being refused;
+    /// the newest request of a seat supersedes its older waiting one.
+    fn collect_crossings(&mut self) {
         for index in 0..self.keys.len() {
             let origin = self.worlds.residence[index];
             let check = self.worlds.area_mut(index).zone.state_mut().seats[index]
@@ -174,12 +262,22 @@ impl Server {
             let Some(check) = check else { continue };
             let route = self.passages.doors.get(&(origin, check.door)).copied();
             let peer = self.peers.iter().find(|peer| peer.seat == Some(index));
-            let (true, Some(destination), Some(peer), None) =
-                (check.permitted, route, peer, &self.passages.preparing)
-            else {
+            let (true, Some(destination), Some(peer)) = (check.permitted, route, peer) else {
+                self.passages.abandon(index);
                 self.refuse_crossing(index, check.sequence);
                 continue;
             };
+            if self.passages.preparing.is_some() {
+                self.passages.defer(Waiting {
+                    seat: index,
+                    sequence: check.sequence,
+                    door: check.door,
+                    origin,
+                    admission_revision: peer.admission_revision,
+                });
+                continue;
+            }
+            self.passages.abandon(index);
             let crossing = Crossing {
                 seat: index,
                 admission_revision: peer.admission_revision,
@@ -208,6 +306,15 @@ impl Server {
                 ..default()
             };
             self.passages.preparing = Some(Preparation { crossing, job });
+        }
+    }
+
+    pub(super) fn prepare_crossing(&mut self) -> Option<CommittedCrossing> {
+        self.collect_crossings();
+        if self.passages.preparing.is_none() {
+            // A waiting request goes back through Intent::Cross so reach and
+            // line of sight are checked when its slot is really granted.
+            self.passages.hand_off(&mut self.worlds, &self.peers);
         }
 
         let preparing = self.passages.preparing.take()?;
@@ -259,11 +366,13 @@ impl Server {
             heading: seat.input.heading,
             action: None,
             arrival: true,
+            pending_door: None,
         };
         Some(CommittedCrossing {
             crossing,
             progress,
             inventory: Vec::new(),
+            progression: Vec::new(),
         })
     }
 
@@ -301,13 +410,44 @@ impl Server {
         if !committed.inventory.is_empty() {
             target.published.inventory = target.zone.state().inventory_counts();
         }
+        for transfer in &committed.progression {
+            let origin = self
+                .worlds
+                .areas
+                .get_mut(&transfer.origin)
+                .expect("progression origin");
+            let applied = origin
+                .zone
+                .state_mut()
+                .session
+                .carry_campaign_progression_to(
+                    &mut target.zone.state_mut().session,
+                    transfer.departing_actor,
+                    transfer.arriving_actor,
+                    transfer.sequence,
+                )
+                .map_err(|error| error.to_string())?;
+            if applied.as_ref() != Some(transfer) {
+                return Err(
+                    "Le transfert de progression confirmé ne correspond plus à l’état de la campagne."
+                        .into(),
+                );
+            }
+            origin.published = origin.zone.state().durable_view();
+        }
+        if !committed.progression.is_empty() {
+            target.published = target.zone.state().durable_view();
+        }
         self.worlds.residence[crossing.seat] = crossing.destination;
         let origin = self
             .worlds
             .areas
             .get_mut(&crossing.origin)
             .expect("passage origin");
-        origin.zone.depart(crossing.seat);
+        if origin.zone.depart(crossing.seat) {
+            // The interrupted cast is live-only until the next campaign write.
+            origin.effects_pending = true;
+        }
         origin.occupied = self.worlds.residence.contains(&crossing.origin);
         target.zone.arrive(crossing.seat, committed.progress);
         target.occupied = true;

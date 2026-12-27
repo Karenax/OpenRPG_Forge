@@ -376,3 +376,57 @@ fn forged_unselected_duplicate_and_out_of_region_additions_fail_atomically() {
             .is_err()
     );
 }
+
+#[test]
+fn substitution_reports_unknown_evidence_and_rejects_an_impossibly_small_envelope() {
+    use forge_project::assistant::assets::{Comparison, PassageEnvelope};
+    let original = asset();
+    let mut narrow = original.clone();
+    narrow.asset_id = AssetId::deterministic("assistant-assets/narrow");
+    narrow.dimensions_m = [0.4, 2.0, 0.4];
+    narrow.family = "other-family".into();
+    narrow.license = "OTHER".into();
+    let revision = bytes_sha256(b"catalog-revision");
+    let catalog = AssetCatalog::new(revision, vec![original.clone(), narrow.clone()]).unwrap();
+    let result = catalog
+        .review_substitution(revision, original.asset_id, narrow.asset_id, 1.0, 1.0)
+        .unwrap();
+    assert_eq!(result.passage_envelope, PassageEnvelope::TooNarrow);
+    assert_eq!(result.family, Comparison::DifferentMetadata);
+    assert_eq!(result.licence_label, Comparison::DifferentMetadata);
+    assert_eq!(result.collision_package, Comparison::Unavailable);
+    assert!(
+        !result.style_verified && !result.rights_verified && !result.physical_crossing_verified
+    );
+    let enlarged = catalog
+        .review_substitution(revision, original.asset_id, narrow.asset_id, 1.0, 3.0)
+        .unwrap();
+    assert_eq!(enlarged.passage_envelope, PassageEnvelope::Unverified);
+    assert!(
+        catalog
+            .review_substitution(
+                bytes_sha256(b"stale"),
+                original.asset_id,
+                narrow.asset_id,
+                1.0,
+                1.0
+            )
+            .is_err()
+    );
+    assert!(
+        catalog
+            .review_substitution(
+                revision,
+                original.asset_id,
+                AssetId::deterministic("unselected"),
+                1.0,
+                1.0
+            )
+            .is_err()
+    );
+    assert!(
+        catalog
+            .review_substitution(revision, original.asset_id, narrow.asset_id, f64::NAN, 1.0)
+            .is_err()
+    );
+}

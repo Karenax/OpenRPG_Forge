@@ -25,6 +25,9 @@ pub struct Snapshot {
     pub project: String,
     pub selected: Option<String>,
     pub topic: u8,
+    /// Whether the authoritative editor currently has a map open.
+    #[serde(default)]
+    pub zone_open: bool,
     /// Main map view hides its editing panels only at the author's request.
     pub map_only: bool,
     pub dirty: bool,
@@ -34,6 +37,12 @@ pub struct Snapshot {
     pub catalog: Vec<CatalogItem>,
     pub catalog_selected: Option<String>,
     pub inspector: Option<ObjectInspector>,
+}
+
+/// Shared availability rule for main-window shortcuts and the secondary relay.
+#[must_use]
+pub const fn topic_available(index: usize, zone_open: bool) -> bool {
+    index < 8 && (zone_open || matches!(index, 0 | 7))
 }
 
 impl Snapshot {
@@ -103,7 +112,7 @@ pub enum Intent {
     PreviewTransform { draft: Box<TransformDraft> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Open,
@@ -119,6 +128,9 @@ pub enum Request {
     SaveDraft {
         expected: u64,
         draft: TransformDraft,
+    },
+    Recovery {
+        request: Box<crate::draft_recovery_protocol::Request>,
     },
 }
 
@@ -166,7 +178,8 @@ impl Relay {
                     .items
                     .iter()
                     .any(|item| &item.key == key) => {}
-            Intent::Topic { index } if *index < 8 => {}
+            Intent::Topic { index }
+                if topic_available(usize::from(*index), self.reply.snapshot.zone_open) => {}
             Intent::MapOnly { .. } => {}
             Intent::CatalogSelect { id }
                 if self.reply.snapshot.catalog.iter().any(|a| &a.id == id) => {}
@@ -215,6 +228,7 @@ mod tests {
     fn sample() -> Snapshot {
         Snapshot {
             project: "Village".into(),
+            zone_open: true,
             items: vec![SceneItem {
                 key: "placement:1".into(),
                 label: "Arche".into(),
@@ -223,6 +237,21 @@ mod tests {
             ..Snapshot::default()
         }
     }
+    #[test]
+    fn closed_map_rejects_topics_without_affecting_global_tools() {
+        let mut relay = Relay::default();
+        relay.set_open(true);
+        let mut snapshot = sample();
+        snapshot.zone_open = false;
+        relay.publish(snapshot).unwrap();
+        let revision = relay.read(true).revision;
+        for index in 1..=6 {
+            assert!(relay.submit(revision, Intent::Topic { index }).is_err());
+        }
+        assert!(relay.submit(revision, Intent::Topic { index: 0 }).is_ok());
+        assert!(relay.submit(revision, Intent::Topic { index: 7 }).is_ok());
+    }
+
     #[test]
     fn stale_and_unknown_selections_are_rejected() {
         let mut relay = Relay::default();
@@ -343,6 +372,7 @@ mod tests {
         use crate::{atelier_drafts::DraftScope, atelier_transform::TransformFields};
         let mut relay = Relay::default();
         let scope = DraftScope {
+            project: "project-a".into(),
             area: "area-a".into(),
             object: "object-a".into(),
             base_hash: "a".repeat(64),

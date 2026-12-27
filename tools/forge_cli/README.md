@@ -16,6 +16,26 @@ forge_cli compile-world-sketch <world-sketch.json> <new-output-directory>
 également un document invalide : une empreinte Forge ne certifie jamais des données non validées.
 `generate-proof` produit l'exemple procédural canonique et refuse d'écraser un fichier existant.
 
+## Propositions d’auteur
+
+Utiliser un dossier auteur existant et l’identifiant exact de la zone. Ajouter `--managed`
+pour une zone appartenant à un espace de travail. Le fichier de périmètre contient les
+champs `selection` et `region`, avec les structures `Selection` et `Region` de Forge.
+
+```text
+forge_cli assistant-context --root <racine> --area <uuid> --scope <scope.json>
+forge_cli assistant-preview --root <racine> --area <uuid> --scope <scope.json> --proposal <plan.json> --command-id <uuid> --proposer <nom> --at <date-UTC>
+forge_cli assistant-apply --root <racine> --area <uuid> --scope <scope.json> --proposal <plan.json> --command-id <uuid> --proposer <nom> --at <date-UTC> --approve-review <hash>
+forge_cli assistant-history --root <racine> --area <uuid> --expected-head <hash> --command-id <uuid> --actor <nom> --at <date-UTC> [--redo]
+```
+
+Le contexte fournit `context_hash` pour le plan. Relire le diff de prévisualisation
+avant de reprendre son `review_hash` dans la commande d’application. Le plan, le
+périmètre, l’identité et la date doivent rester identiques. Une modification de
+la zone invalide l’ancienne approbation. L’application et l’historique utilisent
+le service auteur commun puis sauvegardent la zone. Sans `--redo`, l’historique
+annule la dernière modification. Aucun fournisseur n’est contacté.
+
 ## Passerelle Aurora/NWN
 
 ```text

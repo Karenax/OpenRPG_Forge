@@ -339,11 +339,7 @@ fn prepare(
                 MODULE_LOCAL_LIGHTS_API_VERSION
             })
             .max(companions.api_version())
-            .max(if zone.has_wind_history() {
-                MODULE_SCENE_WIND_API_VERSION
-            } else {
-                orpmod::MODULE_API_VERSION
-            })
+            .max(minimum_zone_api(&zone))
             .max(if has_placement_packages {
                 MODULE_PLACEMENT_COMPANIONS_API_VERSION
             } else {
@@ -492,6 +488,7 @@ fn validate_models(
     scanned_debris: Option<&ModuleScannedDebrisBinding>,
     source_stall: Option<&ModuleSourceStallBinding>,
 ) -> Result<()> {
+    orpmod::validate_game_audio(head, catalog)?;
     let require = |id, pin| {
         if catalog.assets.iter().any(|asset| {
             asset.id == id && asset.payload.sha256 == pin && asset.kind == GovernedAssetKind::Mesh

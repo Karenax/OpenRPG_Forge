@@ -123,6 +123,12 @@ pub(super) fn condition_label(document: &GameplayDocument, condition: &Condition
                 .item(*item)
                 .map_or("Item absent", |item| item.name.as_str())
         ),
+        Condition::LacksItem { item } => format!(
+            "Ne pas posséder {}",
+            document
+                .item(*item)
+                .map_or("Objet absent du catalogue", |item| item.name.as_str())
+        ),
         Condition::Quest { quest, status } => format!(
             "{} : {}",
             document

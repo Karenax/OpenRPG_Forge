@@ -64,6 +64,7 @@ pub(super) fn PhysicsControls(
     view! {
         <details class="authoring-physics-settings">
             <summary>"Collisions de la scène"</summary>
+            <super::authoring_geometry_diagnostics::Controls state=state/>
             <p>"Choisir les interactions entre couches et l’épaisseur cible pour les objets importés avec collisions. Examiner, puis Appliquer en haut et Sauvegarder."</p>
             <output aria-live="polite">{move || accepted.get().and_then(|(_, settings)| settings).map_or_else(
                 || "Aucun réglage enregistré : l’aperçu des objets avec collisions attend une configuration explicite.".into(),

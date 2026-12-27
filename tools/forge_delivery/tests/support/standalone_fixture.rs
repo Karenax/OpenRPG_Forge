@@ -33,6 +33,8 @@ pub struct Game {
     pub archive_hash: ContentHash,
     pub head_hash: ContentHash,
     pub extra_area: Option<GameArea>,
+    pub linked: bool,
+    pub cooperative: bool,
 }
 
 #[derive(Clone)]
@@ -65,6 +67,8 @@ impl Fixture {
                 archive_hash: loaded.manifest.zones[0].archive_sha256,
                 head_hash: loaded.manifest.zones[0].head_hash,
                 extra_area: None,
+                linked: false,
+                cooperative: false,
             }
         };
         let first = game(&source.first, "harbor");
@@ -198,8 +202,31 @@ impl Fixture {
         let source = self.root().join(format!("standalone-source-{name}"));
         fs::create_dir_all(source.join("game")).unwrap();
         fs::write(source.join("game/launcher.json"), manifest).unwrap();
-        fs::write(source.join("launcher.bin"), b"inert launcher fixture").unwrap();
-        fs::write(source.join("module.bin"), b"inert runtime fixture").unwrap();
+        let (launcher, runtime) = if game.cooperative {
+            use forge_delivery::manifest;
+            fs::write(
+                source.join(manifest::LOCAL_COOPERATIVE_MARKER),
+                manifest::LOCAL_COOPERATIVE_MARKER_BYTES,
+            )
+            .unwrap();
+            (
+                manifest::COOPERATIVE_LAUNCHER_CONTRACT,
+                format!(
+                    "{} {}",
+                    manifest::COOPERATIVE_RUNTIME_CONTRACT,
+                    manifest::COOPERATIVE_PASSAGE_RUNTIME_CONTRACT
+                ),
+            )
+        } else if game.linked {
+            (
+                forge_delivery::manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT,
+                forge_delivery::manifest::SOLO_PASSAGE_RUNTIME_CONTRACT.to_owned(),
+            )
+        } else {
+            ("inert launcher fixture", "inert runtime fixture".to_owned())
+        };
+        fs::write(source.join("launcher.bin"), launcher).unwrap();
+        fs::write(source.join("module.bin"), runtime).unwrap();
         fs::write(source.join("LICENSE.txt"), b"Original fixture CC0-1.0").unwrap();
         let recipe = |executable: &str| Launch {
             executable: executable.into(),
@@ -300,17 +327,35 @@ impl Fixture {
 
     /// A real authored gameplay document for end-to-end save/resume tests.
     pub fn with_gameplay(&self, game: &Game) -> Game {
+        self.authored_gameplay(game, false, false)
+    }
+
+    pub fn with_solo_passage(&self, game: &Game) -> Game {
+        self.authored_gameplay(game, true, false)
+    }
+
+    pub fn with_legacy_coop_passages(&self, game: &Game) -> Game {
+        self.authored_gameplay(game, true, true)
+    }
+
+    fn authored_gameplay(&self, game: &Game, linked: bool, cooperative: bool) -> Game {
         use forge_core::{CommandId, EntityId, Vec3, canonical_json_sha256};
-        use forge_gameplay::{ActorDefinition, ActorRole, GameplayDocument, RulesProfile};
+        use forge_gameplay::{
+            ActorDefinition, ActorRole, GameplayDocument, ObjectDefinition, ObjectKind,
+            ObjectPhysics, RulesProfile,
+        };
         use forge_project::{
-            module_package::ModulePackageManifest,
-            zone_authoring::session::{ZoneAction, ZoneEditSession, ZoneRequest},
+            module_package::{MODULE_PASSAGES_API_VERSION, ModulePackageManifest, ModulePassage},
+            zone_authoring::session::ZoneEditSession,
         };
         assert!(game.extra_area.is_none());
         let stem = game.archive.file_stem().unwrap().to_str().unwrap();
         let source = self.root().join(stem);
-        let zone_path = source.join("zones/start.json");
-        let mut zone = ZoneEditSession::from_archive_bytes(&fs::read(&zone_path).unwrap()).unwrap();
+        let mut output = if linked {
+            self.with_extra_area(game)
+        } else {
+            game.clone()
+        };
         let player = EntityId::deterministic("standalone/fixture-player");
         let document = GameplayDocument {
             narrative: None,
@@ -318,6 +363,7 @@ impl Fixture {
             simulation: None,
             scripting: None,
             cinematics: None,
+            audio: None,
             creator: None,
             schema: forge_gameplay::GAMEPLAY_SCHEMA.into(),
             version: forge_gameplay::GAMEPLAY_VERSION,
@@ -334,6 +380,7 @@ impl Fixture {
                 max_stamina: 100,
                 max_action_receipts: 512,
                 max_events_per_tick: 128,
+                environment: None,
             },
             actors: vec![ActorDefinition {
                 id: player,
@@ -353,49 +400,88 @@ impl Fixture {
             dialogues: vec![],
             quests: vec![],
         };
-        let mut corrections = zone.head().corrections.clone();
-        corrections.gameplay = Some(Box::new(document.clone()));
-        zone.execute(&ZoneRequest {
-            command_id: CommandId::deterministic("standalone/fixture-gameplay"),
-            expected_revision: zone.head().revision,
-            expected_hash: zone.head().content_hash().unwrap(),
-            action: ZoneAction::edit(corrections),
-        })
-        .unwrap();
-        let bytes = zone.archive_bytes().unwrap();
-        let archive_hash = forge_core::bytes_sha256(&bytes);
-        let head_hash = zone.head().content_hash().unwrap();
-        fs::write(&zone_path, &bytes).unwrap();
         let manifest_path = source.join("module.json");
         let mut manifest =
             ModulePackageManifest::from_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
         manifest.module_version = "2.0.0-gameplay".into();
-        let zone_entry = manifest
-            .zones
-            .iter_mut()
-            .find(|entry| entry.area_id == game.area)
-            .unwrap();
-        zone_entry.archive_sha256 = archive_hash;
-        zone_entry.head_hash = head_hash;
-        zone_entry.gameplay_sha256 = Some(canonical_json_sha256(&document).unwrap());
-        let file = manifest
-            .files
-            .iter_mut()
-            .find(|file| file.path == "zones/start.json")
-            .unwrap();
-        file.bytes = bytes.len() as u64;
-        file.sha256 = archive_hash;
+        if let Some(target) = &output.extra_area {
+            manifest.compatibility.module_api_version = MODULE_PASSAGES_API_VERSION;
+            manifest.passages.push(ModulePassage {
+                required_quest: None,
+                source: game.area,
+                destination: target.area,
+                door: EntityId::deterministic("standalone/fixture-door"),
+                arrival: None,
+            });
+            if cooperative {
+                manifest.passages.push(ModulePassage {
+                    required_quest: None,
+                    source: target.area,
+                    destination: game.area,
+                    door: EntityId::deterministic("standalone/fixture-door-return"),
+                    arrival: None,
+                });
+            }
+        }
+        for entry in &mut manifest.zones {
+            let path = source.join(&entry.archive_path);
+            let mut zone = ZoneEditSession::from_archive_bytes(&fs::read(&path).unwrap()).unwrap();
+            let mut document = document.clone();
+            document.area_id = entry.area_id;
+            if let Some(link) = manifest
+                .passages
+                .iter()
+                .find(|link| link.source == entry.area_id)
+            {
+                document.objects.push(ObjectDefinition {
+                    id: link.door,
+                    name: "Vers la cour".into(),
+                    position: Vec3::new(0.0, 1.0, -2.0),
+                    kind: ObjectKind::Door {
+                        initially_open: true,
+                    },
+                    physics: ObjectPhysics::default(),
+                });
+            }
+            entry.gameplay_sha256 = Some(canonical_json_sha256(&document).unwrap());
+            let edit = zone
+                .head()
+                .prepare_gameplay(
+                    Some(document),
+                    CommandId::deterministic("standalone/fixture-gameplay"),
+                )
+                .unwrap();
+            zone.execute(&edit).unwrap();
+            let bytes = zone.archive_bytes().unwrap();
+            fs::write(&path, &bytes).unwrap();
+            entry.archive_sha256 = forge_core::bytes_sha256(&bytes);
+            entry.head_hash = zone.head().content_hash().unwrap();
+            let file = manifest
+                .files
+                .iter_mut()
+                .find(|f| f.path == entry.archive_path)
+                .unwrap();
+            file.bytes = bytes.len() as u64;
+            file.sha256 = entry.archive_sha256;
+            if entry.area_id == game.area {
+                output.archive_hash = entry.archive_sha256;
+                output.head_hash = entry.head_hash;
+            } else {
+                let extra = output.extra_area.as_mut().unwrap();
+                extra.archive_hash = entry.archive_sha256;
+                extra.head_hash = entry.head_hash;
+            }
+        }
         fs::write(&manifest_path, manifest.to_bytes().unwrap()).unwrap();
         let (mut descriptor, _) = archive::inspect(&game.archive).unwrap();
         descriptor.version.clone_from(&manifest.module_version);
         let archive = self.root().join("harbor-gameplay.orpmod");
         let (_, revision) = orpmod::pack(&source, descriptor, &archive, false).unwrap();
-        let mut game = game.clone();
-        game.archive = archive;
-        game.revision = revision;
-        game.archive_hash = archive_hash;
-        game.head_hash = head_hash;
-        game
+        output.archive = archive;
+        output.revision = revision;
+        output.linked = linked;
+        output.cooperative = cooperative;
+        output
     }
 
     pub fn prepare_new(&self, game: &Game, name: &str, title: &str) -> install::Plan {

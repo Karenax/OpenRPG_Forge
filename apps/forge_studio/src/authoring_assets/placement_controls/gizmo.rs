@@ -46,8 +46,8 @@ pub(super) fn GizmoControls(
             });
             if let Err(error) = result { on_command.run(Err(error)); }
         }>"Déplacer · X / Y / Z"</button>
-        <p>"Repère local : pas de grille appliqué à la distance depuis le départ, sur l’axe choisi, en mètres indépendants de l’échelle. Désactiver l’alignement surface ; il imposerait un déplacement hors de cet axe. Réactiver les poignées après un changement de réglage."</p>
-        <p>"Glisser une poignée rouge X, verte Y ou bleue Z. Relâcher puis Appliquer. Échap annule. En repère mondial : grille sur l’axe X/Z actif seulement, selon les réglages de Position précise au départ. Désactiver la surface pour déplacer Y. Tourner la caméra si un axe est vu de face."</p>
+        <p>"En repère local, le pas s’applique à la distance depuis le départ, en mètres. Désactivez l’alignement sur la surface pour rester sur l’axe choisi. Réactivez les poignées après modification des réglages."</p>
+        <p>"Glissez une poignée : X rouge, Y verte ou Z bleue. Relâchez puis appliquez ; Échap annule. En repère mondial, la grille suit l’axe X ou Z actif. Désactivez la surface pour déplacer Y. Tournez la caméra si nécessaire."</p>
         <label>"Pas angulaire des anneaux (degrés)"
             <select prop:value=move || angular_step.get()
                 on:change=move |ev| angular_step.set(event_target_value(&ev))>
@@ -72,11 +72,11 @@ pub(super) fn GizmoControls(
             })();
             if let Err(error) = result { on_command.run(Err(error)); }
         }>"Tourner · X / Y / Z"</button>
-        <p>"Glisser un anneau autour du pivot : position et échelle conservées. Le repère et le pas sont capturés à l’activation. L’angle reste relatif au départ, sans cumul par frame. Réactiver les anneaux après un changement de réglage. Anneau vu de profil : tourner la caméra. Relâcher puis Appliquer ; Échap annule."</p>
+        <p>"Glissez un anneau autour du pivot, puis appliquez ; Échap annule. Position et échelle sont conservées. Réactivez les anneaux après modification du repère ou du pas. Si l’anneau est vu de profil, tournez la caméra."</p>
         <button disabled=locked on:click=move |_| {
             if let Err(error) = arm(state, id, Mode::Scale, PlacementSnap::default(), on_command) { on_command.run(Err(error)); }
         }>"Échelle · X / Y / Z"</button>
-        <p>"Glisser une poignée cubique : échelle relative sur cet axe local, pivot et rotation conservés. Une longueur de poignée ajoute 100 % à l’échelle de départ. Échelle nulle/négative refusée, aucun miroir. Relâcher puis Appliquer ; Échap annule."</p>
+        <p>"Glissez une poignée cubique pour changer l’échelle sur son axe local. Une longueur ajoute 100 %. Le pivot et la rotation sont conservés ; l’échelle doit rester positive. Relâchez puis appliquez ; Échap annule."</p>
         <output id="forge-placement-gizmo-diagnostic" aria-live="off">"{\"schema\":\"forge-placement-gizmo-diagnostic\",\"version\":1,\"state\":\"idle\"}"</output>
         </div>
     }

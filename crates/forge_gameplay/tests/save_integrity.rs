@@ -88,6 +88,7 @@ fn fixture() -> (GameplayDocument, FixtureIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -103,6 +104,7 @@ fn fixture() -> (GameplayDocument, FixtureIds) {
             max_stamina: 100,
             max_action_receipts: 32,
             max_events_per_tick: 32,
+            environment: None,
         },
         player: ids.player,
         actors: vec![ActorDefinition {
@@ -118,6 +120,7 @@ fn fixture() -> (GameplayDocument, FixtureIds) {
             flees_danger: false,
         }],
         items: vec![ItemDefinition {
+            rules: None,
             id: ids.item,
             name: "Token".into(),
             max_stack: 4,
@@ -319,6 +322,29 @@ fn save_with_one_receipt() -> (GameplayDocument, FixtureIds, ContentHash, Vec<u8
     (document, ids, source_hash, bytes)
 }
 
+fn save_with_one_pickup() -> (GameplayDocument, FixtureIds, ContentHash, Vec<u8>) {
+    let (document, ids) = fixture();
+    let source_hash = source_hash();
+    let mut session = GameSession::new(document.clone(), source_hash).unwrap();
+    session
+        .execute(
+            &GameRequest {
+                command_id: CommandId::deterministic("save-integrity/pickup"),
+                expected_sequence: 0,
+                actor: ids.player,
+                action: GameAction::Pickup { object: ids.pickup },
+            },
+            ActionObservation {
+                line_of_sight: true,
+                confirmed_contact: false,
+                water_contact: false,
+            },
+        )
+        .unwrap();
+    let bytes = session.save_bytes().unwrap();
+    (document, ids, source_hash, bytes)
+}
+
 fn rewrite_state<F>(bytes: &[u8], mutate: F) -> Vec<u8>
 where
     F: FnOnce(&mut GameState),
@@ -380,6 +406,22 @@ fn receipt_expected_sequence_gap_is_rejected_after_rehashed_tamper() {
             .unwrap()
             .request
             .expected_sequence = 7;
+    });
+    assert_resume_rejects(&document, source_hash, &bytes);
+}
+
+#[test]
+fn inventory_beyond_the_retained_pickup_is_rejected_after_rehashed_tamper() {
+    let (document, ids, source_hash, bytes) = save_with_one_pickup();
+    GameSession::resume(document.clone(), source_hash, &bytes, false)
+        .expect("the untampered v1 save must still resume");
+    let bytes = rewrite_state(&bytes, |state| {
+        state
+            .actors
+            .get_mut(&ids.player)
+            .unwrap()
+            .inventory
+            .insert(ids.item, 2);
     });
     assert_resume_rejects(&document, source_hash, &bytes);
 }

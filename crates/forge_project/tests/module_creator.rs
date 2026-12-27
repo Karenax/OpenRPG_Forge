@@ -314,6 +314,7 @@ fn inspector_capabilities_include_hidden_content_and_refuse_future_or_duplicate_
     let zone = workspace.read_zone(areas[1]).unwrap();
     let mut document = zone.head().corrections.gameplay.as_deref().unwrap().clone();
     let item = ItemDefinition {
+        rules: None,
         id: EntityId::deterministic("requirements/item"),
         name: "Hidden item".into(),
         max_stack: 2,
@@ -977,4 +978,123 @@ fn corrupt_definition_preserves_saved_head_and_is_checked_in_undo_history() {
     assert!(FileWorkspaceSession::open(&root).is_err());
     assert_eq!(files(&root), before);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn apply_exported_rules(
+    workspace: &mut FileWorkspaceSession,
+    module: ModuleId,
+    doc: &GameplayDocument,
+) {
+    use forge_gameplay::RuleKey;
+    let mut profile = ModuleCreatorProfile::for_documents(
+        module,
+        definition(module).profile,
+        vec![CreatorSurface::Rules],
+        &[doc],
+    )
+    .unwrap();
+    profile.profile = profile
+        .profile
+        .with_rule_text(RuleKey::AttackStaminaCost, "9")
+        .unwrap()
+        .with_rule_text(RuleKey::ImpactDamagePercent, "50")
+        .unwrap()
+        .with_rule_text(RuleKey::FleeDistance, "7.25")
+        .unwrap();
+    let review = workspace
+        .preview_module_creator(profile, CommandId::deterministic("rules/profile"))
+        .unwrap();
+    workspace.apply_module_creator(&review).unwrap();
+}
+
+#[test]
+fn legacy_and_edited_modules_keep_distinct_costs_in_exported_zone_archives() {
+    use forge_gameplay::{ActionObservation, ActorRole, GameAction, GameRequest, GameSession};
+    use forge_project::zone_authoring::session::ZoneEditSession;
+
+    fn run(key: &str, edited: bool) -> (u32, u32) {
+        let (root, mut workspace, module, areas) = setup(key);
+        let area = areas[0];
+        let zone = workspace.read_zone(area).unwrap();
+        let mut doc = zone.head().corrections.gameplay.as_deref().unwrap().clone();
+        let mut enemy = doc.actors[0].clone();
+        let target = EntityId::deterministic("rules/target");
+        enemy.id = target;
+        enemy.name = "Target".into();
+        enemy.role = ActorRole::Enemy;
+        enemy.position.x = 1.0;
+        doc.actors.push(enemy);
+        let request = zone
+            .head()
+            .prepare_gameplay(Some(doc.clone()), CommandId::deterministic("rules/target"))
+            .unwrap();
+        let (review, _) = workspace
+            .preview_zone_edit(area, &request, CommandId::deterministic("rules/zone"))
+            .unwrap();
+        workspace
+            .apply_zone_edit(&review.request, &request)
+            .unwrap();
+        if edited {
+            apply_exported_rules(&mut workspace, module, &doc);
+        }
+        workspace.save().unwrap();
+        drop(workspace);
+        let workspace = FileWorkspaceSession::open(&root).unwrap();
+        let snapshot = workspace
+            .module_export_snapshot(
+                module,
+                area,
+                workspace
+                    .read_zone(area)
+                    .unwrap()
+                    .head()
+                    .content_hash()
+                    .unwrap(),
+                workspace.session().head().content_hash().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(snapshot.creator.is_some(), edited);
+        let archive = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.area_id == area)
+            .unwrap();
+        let zone = ZoneEditSession::from_archive_bytes(&archive.bytes).unwrap();
+        let doc = zone.head().corrections.gameplay.as_deref().unwrap().clone();
+        assert_eq!(doc.profile.environment.is_some(), edited);
+        if edited {
+            assert_eq!(doc.profile.environment.unwrap().impact_damage_percent, 50);
+            assert!((doc.profile.flee_distance_m() - 7.25).abs() < 0.0001);
+        }
+        let player = doc.player;
+        let mut game = GameSession::new(doc.clone(), archive.head_hash).unwrap();
+        game.execute(
+            &GameRequest {
+                command_id: CommandId::deterministic("rules/attack"),
+                expected_sequence: 0,
+                actor: player,
+                action: GameAction::Attack { target },
+            },
+            ActionObservation {
+                line_of_sight: true,
+                confirmed_contact: true,
+                water_contact: false,
+            },
+        )
+        .unwrap();
+        let resumed =
+            GameSession::resume(doc, archive.head_hash, &game.save_bytes().unwrap(), false)
+                .unwrap();
+        assert_eq!(game.state(), resumed.state());
+        drop(workspace);
+        std::fs::remove_dir_all(root).unwrap();
+        (
+            resumed.state().actors[&target].vitality,
+            resumed.state().actors[&player].stamina,
+        )
+    }
+    let legacy = run("rules-legacy", false);
+    assert_eq!(legacy, (80, 95));
+    assert_eq!(run("rules-edited", true), (63, 91));
+    assert_eq!(run("rules-legacy", false), legacy);
 }

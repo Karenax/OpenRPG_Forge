@@ -2,6 +2,8 @@
 
 Contrat opératoire obligatoire : [stockage et clôture des assets](../../docs/ASSET_STORAGE_POLICY.md).
 Il indique les chemins du poste courant, la publication et le retrait vérifié des copies.
+Le [suivi des conversions](../../docs/ASSET_STORAGE_POLICY.md#suivi-des-conversions)
+donne le classeur commun et les mises à jour attendues pendant le lot.
 Pour conserver une copie de travail d’un modèle livré, justifier son usage encore
 fonctionnel ou le retirer après comparaison et contrôle des références.
 Les caches de décodage des nouveaux plans de réouverture utilisent
@@ -12,7 +14,11 @@ Il n'y a aucun quota arbitraire de fichiers ou de volume ajouté.
 
 Voir [ADR-0058](../../docs/ADR/ADR-0058-shared-vault-storage.md). Les lecteurs
 et le migrateur sont implémentés ; une bascule physique exige le reçu de
-déploiement compatible. Le Vault de référence est sur G: et les temporaires de conversion sur H:.
+déploiement compatible. Le Vault de référence est `H:/OpenRPG/OpenRPG_AssetVault`.
+Depuis le 16 décembre 2026, les travaux de conversion sont en pause et conservés
+sous `G:/OpenRPG_Forge/Conversion-en-pause-20261216`. Suivre le
+[guide de reprise](../../docs/ASSET_STORAGE_POLICY.md#pause-des-conversions-depuis-le-16-décembre-2026)
+pour restaurer les lots utiles dans leurs chemins de travail sur H:.
 
 ## Format et lecture
 
@@ -106,8 +112,109 @@ publication réussie : contrôler et justifier les copies de travail avant de
 clôturer le lot selon le contrat. La publication ne purgera jamais implicitement
 des sources ou des répertoires mixtes.
 
+La révision d’un modèle sous un owner consolidé suit une route dédiée. Le
+publisher refuse un stage v2 sans son plan d’entrée exact et refuse aussi un
+marqueur de migration owner dans un stage générique. Exemple de forme, après
+revue et coordination de la publication :
+
+```text
+python scripts/assets/publish_assets.py --vault H:/OpenRPG/OpenRPG_AssetVault --stage H:/OpenRPG/.build/asset-conversion/STAGE_V2 --migration-plan H:/OpenRPG/.build/tmp/owner-migration-input.v2.json
+python scripts/assets/publish_assets.py --vault H:/OpenRPG/OpenRPG_AssetVault --stage H:/OpenRPG/.build/asset-conversion/STAGE_V2 --migration-plan H:/OpenRPG/.build/tmp/owner-migration-input.v2.json --recover-token TRANSACTION_TOKEN --recovery-mode resume
+```
+
+Cette voie revalide le reçu, le plan, les pins du registre et l’identité owner
+sous les verrous importeur et storage, puis délègue le changement de snapshot à
+l’importeur canonique. La garde de hash owner est aussi dans `asset_import.apply` :
+un appel direct ou un stage générique ne reçoit pas l’exception sans le sceau v2
+complet. Le nonce/PID du lease est stocké dans un JSON séparé du fichier mutex OS
+pour que l’importeur puisse relire la preuve pendant le verrou Windows.
+Une réentrée avec le seul token déjà présent dans le verrou reste refusée par
+`asset_import.locked`, y compris pour un autre processus appelant les commandes
+génériques `apply` ou `rollback`. La réentrée n’est acceptée que si l’appel
+canonique prouve le lease v2 vivant, le stage et le plan scellés correspondants.
+Le processus propriétaire peut imbriquer un contexte de verrou non writer avec
+son PID et son token. Cela ne donne pas une exception aux commandes génériques.
+`source_support_import.shared_import_lock` refuse aussi un writer d’un processus
+enfant qui ne présente que le token. `release_transaction_lock` et le cleanup du
+publisher migrateur comparent PID et token avant de retirer un verrou.
+Le journal de transaction épingle le pointeur de base complet et la liste
+intégrale des modèles ; le progrès mutable est séparé de ces pins. La reprise
+valide le `prepared` canonique unique : avant le swap elle applique son pointeur
+exact, après le swap elle finalise ce même event en `committed`. Elle ne crée pas
+de second événement pour une migration interrompue. Le journal de transaction
+permet reprise ou rollback.
+Le résultat note l’index sémantique comme `pending_full_active_catalog_refresh`
+et ne qualifie ni l’index, ni Studio/runtime. Ne pas l’exécuter sur le Vault de
+référence tant que la revue indépendante et le chemin de reconstruction/vérification
+de l’index actif entier ne sont pas opérationnels.
+
+Une revue GLB hors ligne peut être épinglée au plan sans changer le plan de base :
+`offline_glb_review.receipt` porte son chemin et son SHA-256, et
+`offline_glb_review.reviewed_input_plan` épingle le plan original. Le préparateur
+revalide le reçu, le stage examiné, les GLB par LOD, les source frames et les PNG
+de rendu Blender. Il remplace dans les descriptions toute affirmation de vue
+Forge par la vue hors ligne effectivement reçue et copie la source, le SHA et la
+portée dans les notes d’opération. Cette preuve ne qualifie ni la visibilité
+Studio, ni les ancres/placement, la physique, le runtime ou l’import complet ;
+leurs flags restent faux.
+
+Les 40 tests synthétiques du pilote et du préparateur couvrent également les deux
+crashs de l’importeur canonique, la contention entre processus, les IDs owner du
+journal altérés, le refus d’un appel direct non scellé, la tentative multiprocess
+de réentrée générique `apply`/`rollback` et la tentative de libération du verrou
+avec le token identique mais sans PID propriétaire ou lease scellé. `test_reader_publication_guard.py`
+vérifie aussi la réentrée de contexte same-PID et le refus d’un writer source-support
+enfant avec token identique. La suite préparateur couvre aussi la revue Blender
+épinglée, les descriptions hors ligne, l’absence de promotion de qualification et
+le refus d’un reçu ou d’un modèle désaccordé. Ces suites n’écrivent que dans des
+Vault synthétiques.
+
 Les modèles trop petits et les lots gagnant moins de 1 % ou 1 Mio restent
 bruts. Le calcul inclut enveloppes, packs, index et manifests de secours.
+
+## Attestations de textures dérivées
+
+`publish_derived_texture_attestations.py` ajoute une seule attestation de
+textures dérivées à une fiche déjà publiée, sans republier le pack :
+
+```text
+python scripts/assets/publish_derived_texture_attestations.py --vault H:/OpenRPG/OpenRPG_AssetVault --plan PLAN.v1.json
+python scripts/assets/test_publish_derived_texture_attestations.py
+```
+
+Le plan épingle le Vault, le pack, l'identifiant exact de la fiche, la révision
+et les deux fichiers actifs, les octets du sidecar et les pins du contrat
+(révision, schémas et SHA-256 des modules du checkout utilisés pour la compilation). Il suit
+le schéma versionné
+`openrpg.vault.derived-texture-attestation-publication-plan.v1`, refuse toute clé
+inconnue et se prépare hors Vault ; il n'est jamais déduit du GLB. Avant
+toute écriture, le pilote revalide ces pins, la liaison pack/fiche/GUID/modèle,
+la déclaration de liaisons, les géométries, mips, samplers, cartes de canaux,
+chemins `originals/` confinés et les identités recalculées. Ce miroir Python
+refuse un sidecar que le lecteur Rust n'admettrait pas ; il reste un second
+témoin, pas un verdict produit.
+
+Sous le verrou `metadata/asset-import.lock`, le pilote installe un nouveau
+répertoire de révision immuable (profils, détails et sidecar), écrit un journal
+`prepared`, change le seul pointeur du pack, puis marque le journal `committed`.
+Les deux pins de `files` restent `profiles.v1.json` et `details.v1.json`.
+La révision de cette route est un domaine distinct et déterministe
+(`openrpg.vault.derived-texture-attestation-revision.v1`) : le chemin du sidecar
+contient la révision, donc réutiliser le hash canonique des détails serait
+autoréférent. Le registre épingle les octets exacts des détails, puis le
+pointeur, puis le sidecar.
+
+Un rejeu sur l'état déjà publié retourne `unchanged` sans écriture. Un crash
+après l'installation du répertoire mais avant le swap réutilise les octets
+identiques. Après un swap suivi d'un crash, préparer un nouveau plan contre
+l'état publié : le rejeu retourne `unchanged`.
+
+Limites : opération de métadonnées seulement (`scope=metadata_only`,
+`qualification=not_qualified`, `semantic_index=not_updated`). Elle ne publie
+aucun modèle, ne qualifie ni HDRP, GPU, Studio ou runtime, et ne remplace pas
+`verify_trusted_identity`. Une réimportation générique reconstruit les détails
+sans ce pointeur ; rejouer la route après une telle publication. Ne pas
+l'exécuter sur le Vault de référence sans plan revu.
 
 ## Promotion d'une identité source identique au modèle
 
@@ -239,8 +346,9 @@ pas, à lui seul, le retrait de leurs fichiers physiques.
 
 ## Reprise des extractions Unity historiques
 
-L’arbre Unity de reprise se trouve sous
-`H:/OpenRPG/OpenRPG_ImportWork/hivemind-run`. Les anciens manifestes de
+À la reprise, restaurer l’arbre Unity de travail sous
+`H:/OpenRPG/OpenRPG_ImportWork/hivemind-run` à partir du dépôt de conversion
+en pause sur G:. Les anciens manifestes de
 partage, de restauration depuis les archives et de protection des copies
 n’ont pas été retrouvés lors de la reprise du 4 décembre. Leurs pointeurs
 inactifs ont été retirés. Les archives Unity conservées restent disponibles

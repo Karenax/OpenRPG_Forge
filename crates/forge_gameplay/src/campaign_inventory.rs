@@ -13,6 +13,10 @@ pub struct CampaignInventoryTransfer {
     pub departing_actor: EntityId,
     pub arriving_actor: EntityId,
     pub items: BTreeMap<EntityId, u32>,
+    /// Explicit carried slots for the versioned bidirectional solo contract.
+    /// Absent retains the historical transfer representation and behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipment: Option<crate::EquippedItems>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -74,7 +78,7 @@ impl GameSession {
             if self
                 .document
                 .item(item)
-                .is_none_or(|source| source.max_stack != stack.max_stack)
+                .is_none_or(|source| !source.compatible_inventory_item(stack))
             {
                 continue;
             }
@@ -99,8 +103,115 @@ impl GameSession {
             departing_actor,
             arriving_actor,
             items,
+            equipment: None,
         };
         self.apply_campaign_inventory_transfer(destination, &transfer)?;
+        Ok(Some(transfer))
+    }
+
+    /// A one-way passage cannot leave even part of the bag behind. Unlike a
+    /// cooperative campaign, neither the pair nor the selected actors can vary.
+    pub(crate) fn carry_linked_solo(
+        &mut self,
+        destination: &mut Self,
+    ) -> Result<Option<CampaignInventoryTransfer>, GameplayError> {
+        self.document.validate()?;
+        destination.document.validate()?;
+        if self.document.module_id != destination.document.module_id
+            || self.document.area_id == destination.document.area_id
+            || !self.state.inventory_transfers.is_empty()
+            || !destination.state.inventory_transfers.is_empty()
+        {
+            return Err(GameplayError::ActionRefused(
+                "invalid fresh solo edge".into(),
+            ));
+        }
+        let departing_actor = self.document.player;
+        let arriving_actor = destination.document.player;
+        let items = &self.state.actors[&departing_actor].inventory;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let capacity = destination
+            .document
+            .actor(arriving_actor)
+            .ok_or_else(|| GameplayError::MissingReference(arriving_actor.to_string()))?
+            .inventory_capacity;
+        let transfer = CampaignInventoryTransfer {
+            sequence: 1,
+            origin: self.document.area_id,
+            destination: destination.document.area_id,
+            departing_actor,
+            arriving_actor,
+            items: items.clone(),
+            equipment: None,
+        };
+        self.apply_checked(destination, &transfer, capacity)?;
+        Ok(Some(transfer))
+    }
+
+    /// Move the complete solo bag and its equipped slots with a shared passage sequence.
+    /// Both snapshots remain unchanged if any item, slot, ability or capacity is invalid.
+    pub fn carry_linked_solo_v2(
+        &mut self,
+        destination: &mut Self,
+        sequence: u64,
+    ) -> Result<Option<CampaignInventoryTransfer>, GameplayError> {
+        self.document.validate()?;
+        destination.document.validate()?;
+        if self.document.module_id != destination.document.module_id
+            || self.document.area_id == destination.document.area_id
+            || sequence == 0
+            || self
+                .campaign_inventory_transfers()
+                .next_back()
+                .is_some_and(|prior| prior.sequence >= sequence)
+            || destination
+                .campaign_inventory_transfers()
+                .next_back()
+                .is_some_and(|prior| prior.sequence >= sequence)
+        {
+            return Err(GameplayError::ActionRefused("invalid solo edge".into()));
+        }
+        let departing_actor = self.document.player;
+        let arriving_actor = destination.document.player;
+        let items = self.state.actors[&departing_actor].inventory.clone();
+        let equipment = self.state.actors[&departing_actor].equipped.clone();
+        let arrival = &destination.state.actors[&arriving_actor];
+        if !arrival.inventory.is_empty() || !arrival.equipped.is_empty() {
+            return Err(GameplayError::ActionRefused(
+                "destination already owns inventory or equipment".into(),
+            ));
+        }
+        if items.is_empty() {
+            if !equipment.is_empty() {
+                return Err(GameplayError::ActionRefused(
+                    "equipped item is absent from the bag".into(),
+                ));
+            }
+            return Ok(None);
+        }
+        let capacity = destination
+            .document
+            .actor(arriving_actor)
+            .ok_or_else(|| GameplayError::MissingReference(arriving_actor.to_string()))?
+            .inventory_capacity;
+        let transfer = CampaignInventoryTransfer {
+            sequence,
+            origin: self.document.area_id,
+            destination: destination.document.area_id,
+            departing_actor,
+            arriving_actor,
+            items,
+            equipment: Some(equipment),
+        };
+        let mut origin = self.clone();
+        let mut target = destination.clone();
+        origin.apply_checked(&mut target, &transfer, capacity)?;
+        origin.validate_linked_inventory_ledger()?;
+        target.validate_linked_inventory_ledger()?;
+        *self = origin;
+        *destination = target;
         Ok(Some(transfer))
     }
 
@@ -112,6 +223,15 @@ impl GameSession {
     ) -> Result<(), GameplayError> {
         let capacity = destination.player_inventory_capacity(transfer.arriving_actor)?;
         self.player_inventory_capacity(transfer.departing_actor)?;
+        self.apply_checked(destination, transfer, capacity)
+    }
+
+    fn apply_checked(
+        &mut self,
+        destination: &mut Self,
+        transfer: &CampaignInventoryTransfer,
+        capacity: u32,
+    ) -> Result<(), GameplayError> {
         if transfer.sequence == 0
             || transfer.origin != self.document.area_id
             || transfer.destination != destination.document.area_id
@@ -143,7 +263,7 @@ impl GameSession {
                     .document
                     .item(item)
                     .zip(destination.document.item(item))
-                    .is_none_or(|(left, right)| left.max_stack != right.max_stack)
+                    .is_none_or(|(left, right)| !left.compatible_inventory_item(right))
             {
                 return Err(GameplayError::ActionRefused(
                     "incompatible campaign item".into(),
@@ -152,16 +272,47 @@ impl GameSession {
             withdraw(&mut before, item, quantity)?;
             insert_units(&destination.document, &mut after, capacity, item, quantity)?;
         }
-        for (session, actor, inventory) in [
-            (self, transfer.departing_actor, before),
-            (destination, transfer.arriving_actor, after),
+        // Compute both equipment states before mutating either session.
+        let source_equipment = &self.state.actors[&transfer.departing_actor].equipped;
+        let mut destination_equipment = destination.state.actors[&transfer.arriving_actor]
+            .equipped
+            .clone();
+        if let Some(carried) = &transfer.equipment {
+            if carried != source_equipment
+                || self.state.actors[&transfer.departing_actor].inventory != transfer.items
+                || !destination.state.actors[&transfer.arriving_actor]
+                    .inventory
+                    .is_empty()
+                || !destination_equipment.is_empty()
+            {
+                return Err(GameplayError::ActionRefused(
+                    "incompatible solo equipment state".into(),
+                ));
+            }
+            for (&slot, &item) in carried {
+                destination.document.change_equipment(
+                    transfer.arriving_actor,
+                    &after,
+                    &mut destination_equipment,
+                    slot,
+                    Some(item),
+                )?;
+            }
+        }
+        for (session, actor, inventory, receiving) in [
+            (self, transfer.departing_actor, before, false),
+            (destination, transfer.arriving_actor, after, true),
         ] {
-            session
+            let owner = session
                 .state
                 .actors
                 .get_mut(&actor)
-                .expect("validated cooperative actor")
-                .inventory = inventory;
+                .expect("validated player");
+            owner.equipped.retain(|_, id| inventory.contains_key(id));
+            owner.inventory = inventory;
+            if receiving && transfer.equipment.is_some() {
+                owner.equipped = destination_equipment.clone();
+            }
             session.state.inventory_transfers.push(TransferReceipt {
                 after_action: session.state.sequence,
                 transfer: transfer.clone(),

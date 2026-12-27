@@ -13,6 +13,40 @@ use forge_project::{
 };
 
 #[test]
+fn shared_source_restores_two_historical_references_and_rejects_mismatched_pin() {
+    let root = std::env::temp_dir().join(format!(
+        "forge-bib34-shared-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let store = SourceBlobStore::open(&root).unwrap();
+    let bytes = b"fixture source originale, licence et retouche conservees";
+    let hash = bytes_sha256(bytes);
+    let historical_references = [hash, hash];
+    store.publish(hash, bytes).unwrap();
+    store.publish(hash, bytes).unwrap();
+    for reference in historical_references {
+        assert_eq!(store.read(reference, bytes.len()).unwrap(), bytes);
+    }
+    let entries: Vec<_> = std::fs::read_dir(root.join("source-blobs"))
+        .unwrap()
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].as_ref().unwrap().metadata().unwrap().len(),
+        bytes.len() as u64
+    );
+    assert!(store.publish(hash, b"contenu altere").is_err());
+    assert_eq!(store.read(hash, bytes.len()).unwrap(), bytes);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn workspace_requires_current_and_historical_blobs_and_never_overwrites_corruption() {
     let root = std::env::temp_dir().join(format!("forge-source-blobs-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();

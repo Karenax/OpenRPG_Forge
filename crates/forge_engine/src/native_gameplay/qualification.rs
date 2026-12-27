@@ -1,4 +1,6 @@
 //! Opt-in, pinned application-level replay. No OS automation or direct state edits.
+mod route;
+
 use super::{CommandResult, NativeGameplayCommand, observations::ObservationSink};
 use crate::{
     PendingPlayerControlCommand, PlayerControlCommand, PlayerRuntimeSnapshot,
@@ -55,6 +57,11 @@ enum Step {
         tolerance_m: f32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sprint: bool,
+        timeout_s: u32,
+    },
+    Passage {
+        door: forge_core::EntityId,
+        expect: route::Expect,
         timeout_s: u32,
     },
     Action {
@@ -118,6 +125,7 @@ impl Step {
             | Self::Move { timeout_s, .. }
             | Self::SwimVertical { timeout_s, .. }
             | Self::MoveTo { timeout_s, .. }
+            | Self::Passage { timeout_s, .. }
             | Self::Action { timeout_s, .. }
             | Self::Save { timeout_s }
             | Self::ResumeNextLaunch { timeout_s, .. }
@@ -169,8 +177,8 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
     if forge_core::bytes_sha256(&bytes) != expected {
         return Err("Scenario hash mismatch".into());
     }
-    let plan: Plan = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    validate(&plan)?;
+    let leg = route::leg_index()?;
+    let plan = route::select(&bytes, leg)?;
     let runtime = app.world().resource::<GameplayRuntime>();
     if runtime.session().source_hash() != plan.source_hash {
         return Err("Scenario source differs from native launch".into());
@@ -200,7 +208,7 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
         expected,
         0,
         "prepared",
-        &serde_json::json!({"steps":plan.steps.len(),"max_duration_s":plan.max_duration_s,
+        &serde_json::json!({"steps":plan.steps.len(),"max_duration_s":plan.max_duration_s,"leg":leg,
                            "frame_observations":!markers_only}),
     )?;
     let now = Instant::now();
@@ -245,7 +253,8 @@ fn install_driver(app: &mut App) {
     );
     app.add_systems(
         Last,
-        finish_exit
+        (route::observe_handoff, finish_exit)
+            .chain()
             .after(super::NativeScenarioEvidenceSet)
             .before(bevy::diagnostic::update_frame_count),
     );
@@ -267,19 +276,30 @@ fn focus_swim_input(
     }
 }
 
+fn is_terminal(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Exit
+            | Step::Passage {
+                expect: route::Expect::Cross,
+                ..
+            }
+    )
+}
+
 fn validate(plan: &Plan) -> Result<(), String> {
     if plan.schema != "forge.native-gameplay.scenario"
         || plan.version != 1
         || !(1..=600).contains(&plan.max_duration_s)
         || plan.steps.is_empty()
         || plan.steps.len() > 128
-        || !matches!(plan.steps.last(), Some(Step::Exit))
+        || !plan.steps.last().is_some_and(is_terminal)
     {
         return Err("Invalid bounded native scenario".into());
     }
     for (index, step) in plan.steps.iter().enumerate() {
         if !(1..=300).contains(&step.timeout())
-            || matches!(step, Step::Exit) && index + 1 != plan.steps.len()
+            || is_terminal(step) && index + 1 != plan.steps.len()
         {
             return Err("Invalid scenario step budget".into());
         }
@@ -643,6 +663,7 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
             )?;
             Ok(false)
         }
+        Step::Passage { door, expect, .. } => route::drive(world, scenario, door, expect),
         Step::Action { action, .. } => {
             if !scenario.submitted {
                 if !world.resource::<GameplayRuntime>().is_ready() {
@@ -716,6 +737,17 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                 }
                 if path.exists() {
                     return Err("Scenario capture already exists".into());
+                }
+                if let Some(frame) = world
+                    .get_resource::<bevy::diagnostic::FrameCount>()
+                    .map(|frame| frame.0)
+                {
+                    world.insert_resource(crate::ScenarioCaptureMarker {
+                        frame,
+                        step: scenario.step,
+                        name: name.clone(),
+                        scenario_hash: scenario.hash,
+                    });
                 }
                 world
                     .spawn(Screenshot::primary_window())
@@ -1158,7 +1190,7 @@ mod tests {
         }));
     }
 
-    fn action_scenario(action: &GameAction) -> Scenario {
+    pub(super) fn action_scenario(action: &GameAction) -> Scenario {
         let now = Instant::now();
         Scenario {
             plan: Plan {

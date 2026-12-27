@@ -3,7 +3,8 @@ use crate::temporal::{
     AbilityEffect, EffectStacking, EncounterRearm, MAX_ABILITIES, MAX_ABILITY_EFFECTS,
     MAX_ABILITY_ITEM_COSTS, MAX_ABILITY_POINTS, MAX_ABILITY_RANGE_M, MAX_ACTOR_ABILITIES,
     MAX_CALENDAR_EVENTS, MAX_EFFECT_DURATION_MS, MAX_EFFECT_EXCLUSIONS, MAX_ENCOUNTER_PARTICIPANTS,
-    MAX_ENCOUNTERS, MAX_TIMED_EFFECT_DEFINITIONS, SimulationDefinition,
+    MAX_ENCOUNTERS, MAX_EXPERIENCE_REWARD, MAX_EXPERIENCE_THRESHOLD, MAX_RANKS,
+    MAX_TIMED_EFFECT_DEFINITIONS, SimulationDefinition,
 };
 use crate::{ActorRole, GameplayDocument, GameplayError};
 use forge_core::EntityId;
@@ -49,7 +50,81 @@ impl SimulationDefinition {
         self.validate_abilities(document, ids)?;
         self.validate_assignments(document)?;
         self.validate_events(ids)?;
-        self.validate_encounters(document, ids)
+        self.validate_encounters(document, ids)?;
+        self.validate_progression()?;
+        if self.door_gestures.len() > crate::MAX_GAMEPLAY_ENTRIES {
+            return Err(invalid("too many door gestures"));
+        }
+        for (door, gesture) in &self.door_gestures {
+            if !document
+                .object(*door)
+                .is_some_and(|object| matches!(object.kind, crate::ObjectKind::Door { .. }))
+                || gesture.version != 1
+                || !(1..=60_000).contains(&gesture.duration_ms)
+                || gesture.contact_ms == 0
+                || gesture.contact_ms > gesture.duration_ms
+            {
+                return Err(invalid("invalid door gesture or door reference"));
+            }
+        }
+        if let Some(village) = &self.village {
+            village.validate(document)?;
+        }
+        if let Some(party_combat) = &self.party_combat {
+            party_combat.validate(document)?;
+        }
+        if let Some(profile) = self.navigation_profile
+            && (profile.version != 1
+                || [
+                    profile.radius_m,
+                    profile.height_m,
+                    profile.speed_mps,
+                    profile.step_m,
+                    profile.snap_m,
+                    profile.max_slope_radians,
+                ]
+                .iter()
+                .any(|value| !value.is_finite())
+                || !(0.05..=2.0).contains(&profile.radius_m)
+                || !(profile.radius_m * 2.0..=8.0).contains(&profile.height_m)
+                || !(0.0..=20.0).contains(&profile.speed_mps)
+                || !(0.0..=profile.height_m).contains(&profile.step_m)
+                || !(0.0..=profile.height_m).contains(&profile.snap_m)
+                || !(0.0..std::f32::consts::FRAC_PI_2).contains(&profile.max_slope_radians))
+        {
+            return Err(invalid("invalid NPC navigation profile"));
+        }
+        Ok(())
+    }
+
+    fn validate_progression(&self) -> Result<(), GameplayError> {
+        if self.encounter_experience.len() > MAX_ENCOUNTERS
+            || self.encounter_experience.iter().any(|(encounter, reward)| {
+                self.encounter(*encounter).is_none()
+                    || *reward == 0
+                    || *reward > MAX_EXPERIENCE_REWARD
+            })
+        {
+            return Err(invalid(
+                "encounter experience must reference a bounded known encounter",
+            ));
+        }
+        if let Some(progression) = &self.progression {
+            if progression.thresholds.is_empty() || progression.thresholds.len() + 1 > MAX_RANKS {
+                return Err(invalid("progression rank table is empty or too large"));
+            }
+            let mut previous = 0;
+            for threshold in &progression.thresholds {
+                if *threshold == 0
+                    || *threshold <= previous
+                    || *threshold > MAX_EXPERIENCE_THRESHOLD
+                {
+                    return Err(invalid("progression thresholds must increase from rank 2"));
+                }
+                previous = *threshold;
+            }
+        }
+        Ok(())
     }
 
     fn validate_effects(&self, ids: &mut BTreeSet<EntityId>) -> Result<(), GameplayError> {

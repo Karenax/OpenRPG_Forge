@@ -1,5 +1,5 @@
 //! Scoped to the authoring workspace; text fields keep their native editing keys.
-use super::editor_shortcut::{EditorShortcut, Modifiers, resolve};
+use super::editor_shortcut::{EditorShortcut, Modifiers, resolve, resolve_navigation};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -44,6 +44,20 @@ pub(super) fn handle(event: &web_sys::KeyboardEvent) {
         return;
     }
     if event.key() == "Escape" {
+        // A dialog or native select owns Escape until that level is dismissed.
+        let local_control = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            .and_then(|target| {
+                target
+                    .closest("dialog[open],[role=\"dialog\"][aria-modal=\"true\"],[role=\"alertdialog\"],select")
+                    .ok()
+                    .flatten()
+            })
+            .is_some();
+        if local_control {
+            return;
+        }
         if !event.repeat() {
             cancel_preview();
         }
@@ -58,14 +72,14 @@ pub(super) fn handle(event: &web_sys::KeyboardEvent) {
     };
     // Conservative: custom editable descendants retain their local keyboard history.
     let editing_text = target.closest("input,textarea,select,[contenteditable]:not([contenteditable=\"false\"]),[role=\"textbox\"]").ok().flatten().is_some();
-    let Some(shortcut) = resolve(
-        &event.key(),
-        Modifiers {
-            control: event.ctrl_key(),
-            shift: event.shift_key(),
-            other: event.alt_key() || event.meta_key(),
-        },
-    ) else {
+    let modifiers = Modifiers {
+        control: event.ctrl_key(),
+        shift: event.shift_key(),
+        other: event.alt_key() || event.meta_key(),
+    };
+    let Some(shortcut) =
+        resolve_navigation(&event.code(), modifiers).or_else(|| resolve(&event.key(), modifiers))
+    else {
         return;
     };
     if editing_text && !super::editor_shortcut::allowed_in_text(shortcut) {

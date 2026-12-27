@@ -12,6 +12,9 @@ pub const MAX_CALENDAR_EVENTS: usize = 64;
 pub const MAX_ENCOUNTERS: usize = 64;
 pub const MAX_ENCOUNTER_PARTICIPANTS: usize = 16;
 pub const MAX_ENCOUNTER_ACTIVATIONS: usize = 128;
+pub const MAX_RANKS: usize = 64;
+pub const MAX_EXPERIENCE_REWARD: u32 = 1_000_000;
+pub const MAX_EXPERIENCE_THRESHOLD: u32 = 1_000_000_000;
 pub const MAX_SIMULATION_STEP_NS: u64 = 1_000_000_000;
 pub const MAX_ABILITY_EFFECTS: usize = 8;
 pub const MAX_ABILITY_ITEM_COSTS: usize = 8;
@@ -132,6 +135,39 @@ pub struct EncounterDefinition {
     pub rearm: EncounterRearm,
 }
 
+/// Cumulative experience totals for ranks after the initial rank 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressionDefinition {
+    /// Rank 2 at the first total, rank 3 at the second, and so on.
+    pub thresholds: Vec<u32>,
+}
+
+impl ProgressionDefinition {
+    /// Rank 1 starts at zero experience; later ranks depend only on this table.
+    #[must_use]
+    pub fn rank_for(&self, experience: u32) -> u32 {
+        let reached = self
+            .thresholds
+            .iter()
+            .take_while(|threshold| experience >= **threshold)
+            .count();
+        u32::try_from(reached).map_or(u32::MAX, |rank| rank + 1)
+    }
+
+    #[must_use]
+    pub fn experience_for_rank(&self, rank: u32) -> Option<u32> {
+        match rank {
+            0 => None,
+            1 => Some(0),
+            rank => self
+                .thresholds
+                .get(usize::try_from(rank - 2).ok()?)
+                .copied(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationDefinition {
@@ -142,6 +178,56 @@ pub struct SimulationDefinition {
     pub actor_abilities: BTreeMap<EntityId, Vec<EntityId>>,
     pub events: Vec<CalendarEventDefinition>,
     pub encounters: Vec<EncounterDefinition>,
+    /// Optional reward keyed by encounter; an absent entry means no experience.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub encounter_experience: BTreeMap<EntityId, u32>,
+    /// Optional derived rank table; disabling it preserves the authored identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progression: Option<ProgressionDefinition>,
+    /// Optional party combat rules. Absent keeps every previous byte and hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party_combat: Option<crate::PartyCombatDefinition>,
+    /// Optional common NPC envelope for this zone; absent preserves the legacy profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_profile: Option<NpcNavigationProfile>,
+    /// Local time and the accepted inventory journal drive all village projections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub village: Option<crate::VillageDefinition>,
+    /// Optional per-door gesture; empty preserves instant historic interactions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_gestures: BTreeMap<EntityId, DoorGestureDefinition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorGestureDefinition {
+    pub version: u32,
+    pub duration_ms: u32,
+    pub contact_ms: u32,
+}
+
+/// A pending action is retained across save/reload; it has not changed the door.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorGesturePlayback {
+    pub actor: EntityId,
+    pub door: EntityId,
+    pub open: bool,
+    pub cause: CommandId,
+    pub started_at_ns: u64,
+}
+
+/// Engine-neutral, versioned envelope shared by NPC collision and navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NpcNavigationProfile {
+    pub version: u32,
+    pub radius_m: f32,
+    pub height_m: f32,
+    pub speed_mps: f32,
+    pub step_m: f32,
+    pub snap_m: f32,
+    pub max_slope_radians: f32,
 }
 
 impl Default for SimulationDefinition {
@@ -158,6 +244,12 @@ impl Default for SimulationDefinition {
             actor_abilities: BTreeMap::new(),
             events: Vec::new(),
             encounters: Vec::new(),
+            encounter_experience: BTreeMap::new(),
+            progression: None,
+            party_combat: None,
+            navigation_profile: None,
+            village: None,
+            door_gestures: BTreeMap::new(),
         }
     }
 }
@@ -193,12 +285,54 @@ pub struct EncounterActivation {
     pub previous_vitality: BTreeMap<EntityId, u32>,
 }
 
+/// One settled encounter cycle. At most one award exists per encounter/cycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperienceAward {
+    pub encounter: EntityId,
+    pub cycle: u64,
+    /// Authored reward for this encounter; retained even when nobody was eligible.
+    pub reward: u32,
+    /// Eligible seats in authoritative order, credited once each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<EntityId>,
+    /// Positive amounts parallel to `recipients`; together they equal `reward`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<u32>,
+}
+
+impl ExperienceAward {
+    #[must_use]
+    pub fn credited(&self) -> u32 {
+        self.shares
+            .iter()
+            .fold(0, |total, share| total.saturating_add(*share))
+    }
+
+    #[must_use]
+    pub fn share_for(&self, actor: EntityId) -> u32 {
+        self.recipients
+            .iter()
+            .position(|recipient| *recipient == actor)
+            .and_then(|index| self.shares.get(index))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationState {
     pub elapsed_ns: u64,
     pub effects: BTreeMap<EntityId, ActiveEffect>,
     pub activations: Vec<EncounterActivation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awards: Vec<ExperienceAward>,
+    /// Optional party combat bookkeeping, present exactly when the rules are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party_combat: Option<crate::PartyCombatState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_gesture: Option<DoorGesturePlayback>,
 }
 
 impl SimulationDefinition {
@@ -258,6 +392,24 @@ mod clock_tests {
                 minute: 0
             })
         );
+    }
+
+    #[test]
+    fn rank_one_starts_at_zero_and_later_ranks_follow_the_authored_totals() {
+        let progression = ProgressionDefinition {
+            thresholds: vec![10, 30, 60],
+        };
+        assert_eq!(progression.rank_for(0), 1);
+        assert_eq!(progression.rank_for(9), 1);
+        assert_eq!(progression.rank_for(10), 2);
+        assert_eq!(progression.rank_for(29), 2);
+        assert_eq!(progression.rank_for(30), 3);
+        assert_eq!(progression.rank_for(60), 4);
+        assert_eq!(progression.rank_for(u32::MAX), 4);
+        assert_eq!(progression.experience_for_rank(1), Some(0));
+        assert_eq!(progression.experience_for_rank(4), Some(60));
+        assert_eq!(progression.experience_for_rank(5), None);
+        assert_eq!(progression.experience_for_rank(0), None);
     }
 
     #[test]

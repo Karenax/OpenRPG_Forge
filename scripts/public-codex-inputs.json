@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "site_files": {
+    "assets/accueil-decouverte.css": [
+      "0a82267f2c9cf476764b7dcc2adf0bcdd9ea37aa53a9d4e3fd544e1f291f8ea9"
+    ],
+    "assets/accueil-decouverte.js": [
+      "9a046ec68d50b8800abb931f7f0f8f4973b80cb1f4dd6efbec42a24b06ba479a"
+    ],
+    "assets/app.js": [
+      "3a51a0a5ea0570129fdce5752bec63a4c17d10ec7035892e097f990574aa8253",
+      "456afeabfc3fe47c6c1d4b4dc34dd195c5d83de0ed1b1991e04b18d828f1a883"
+    ],
+    "assets/avancement.css": [
+      "b2c2559f80989a8c2c91dec9ec8de4eee317afd8c9ca76f7eafab8dada60b403"
+    ],
+    "assets/avancement.js": [
+      "8c2237186a6cdd2d2f6ae115161a6337d93ae3b4bb97eaa32616d55e8e3b5031"
+    ],
+    "assets/bestiaire.js": [
+      "6b28309f71d2acc0df12af0c262db31ba04466d1024ac8cc7940c99ea809df7a"
+    ],
+    "assets/brumaille-accueil.webm": [
+      "033377c4c6372e97fab93222171f50c83f4e54c77f0ebcf4fe5c8dca65a96382"
+    ],
+    "assets/brumaille-accueil.webp": [
+      "6fa8a9e9049ced76bb89682bf086109afbf583baf13811b5c9002e3dc1d9c190"
+    ],
+    "assets/captures.js": [
+      "44a375d3757625d22727ed3e6c5b392ea3958509bb98d8b6f30fbd2d2e77c516"
+    ],
+    "assets/captures/foret-full.webp": [
+      "77dd564968e4084a6ec11f43a18c58061f7efdb38607161f4b7080f32ade86fa"
+    ],
+    "assets/captures/foret-original.png": [
+      "fbc2aa664d81c662a6aaffd7669214bc148f4077f8c60f5818a1283d28851682"
+    ],
+    "assets/captures/foret-preview.webp": [
+      "e8b59924111901e8991f92c8df91b0eb248529cd96ab41f179e3121bbec2ba0e"
+    ],
+    "assets/captures/ocean-full.webp": [
+      "f111180d2fd17cbb2727898c11143f976177ed51dc63e7dada901daebe8959c3"
+    ],
+    "assets/captures/ocean-original.jpg": [
+      "21495873ff28ec8a3e02275484b524530fa8339cd4165bddf64f4b7a154732d7"
+    ],
+    "assets/captures/ocean-preview.webp": [
+      "f28c9d94df8eabdde8f6421e3c2945a612302adb4189bf1c7e5d87f681bed751"
+    ],
+    "assets/captures/plage-full.webp": [
+      "50da5116df1c989520e352ecca227b8b22d63d796cdd99ed9126b9fad3e97d62"
+    ],
+    "assets/captures/plage-original.jpg": [
+      "4966a13b130b8005b377927b4f45cc768991cb1d5a294123983e457b09ca9f4e"
+    ],
+    "assets/captures/plage-preview.webp": [
+      "307a260a7c2f37af9d7bfd8dcf81f4096b29f7b71453601c24c00357cbff14ec"
+    ],
+    "assets/captures/provenance.json": [
+      "8f39d820482bf697923178499c9565ccecbc50de6e836214a3cff92e823656a3"
+    ],
+    "assets/captures/studio-full.webp": [
+      "f6dde7eab8cab69dae1e74366be5a3b11fe3433d6f8dac866b629901415d909a"
+    ],
+    "assets/captures/studio-original.png": [
+      "90cdd33bd73f786eed06d0e514edac1bb84792d2cfce1703e81ade46b9ed5497"
+    ],
+    "assets/captures/studio-preview.webp": [
+      "cecb1ef46c631570cbd0bb455f4a9889c5825a0faa3e673750376fd45d16dcaa"
+    ],
+    "assets/fiches-animation.css": [
+      "9e4b1bbf2b682d3b51237402d7e8b3f5d77397d409c08a2d45b679c5f7949dfd"
+    ],
+    "assets/forge-mark.svg": [
+      "6773b15d682c6cd7ee1d5580db0d1be799aff0e31b88a8f4512b790be60089f5"
+    ],
+    "assets/jeu.css": [
+      "8b8ae09e94468375e0dd5a7a787b2ce5c82a1d83d3ab3860afdf6c1a1aa131ae"
+    ],
+    "assets/navigation.css": [
+      "3460975412a912419f6c173f58159741f555e6b010c7dcab2245b0e5e3861c25"
+    ],
+    "assets/navigation.js": [
+      "f7bd1f13d4929256bb0e146ab7e4c9c43457c1fb354dece023a25d59f2747186"
+    ],
+    "assets/parcours.css": [
+      "1a3e83bb56096b1ff812e368cf207e3a0fa0e87a3bac6db5372de216efc83267"
+    ],
+    "assets/parcours.js": [
+      "f4e71c527795af8003bc280ca689313dd05231f10518c576ab6165ec6307f74e"
+    ],
+    "assets/studio.js": [
+      "4702821ad700c4e1e230154186ec8de9942ef07bef2e0b645b3a57388cae1b86"
+    ],
+    "assets/style.css": [
+      "f56144c81b6edcb0b25be1542e16389e2ea6eecbd02eb53c23887c2ab8892946"
+    ],
+    "assets/world-valley.webp": [
+      "f0d47f3db6089af71305c46ca0b8d6b763aca5a39dae02df77f9ca9113d7c0d5"
+    ],
+    "avancement.html": [
+      "ad0e3c7d200c4112a923b4ee54e39bc9e9070e9a660d8319c7f052731ca3abc8"
+    ],
+    "codex/app.js": [
+      "7f677d210de64ffb6206f8f1fbb7b4b3e62920bf67ff7598c15c748670dee1d6",
+      "82d604549247716c7e6f69dc6a790f8d9fcae79e297d991bf20321222061a663"
+    ],
+    "codex/codex-core.js": [
+      "8b54b0078261b34e6aa54a1570fb3e4a1fe66cf368929b805480d71c792bcc81"
+    ],
+    "codex/content.js": [
+      "4cda00e3523ba1a56de78e09c62722cebffa5348b2df9dc47cc74cd23614dbe9"
+    ],
+    "codex/index.html": [
+      "db580461a922f5d64e33de1d5ea7be69fd0e2e0e3842d20598ba3ddeee24af0b",
+      "f84214dfa943eda68dc3a87b43d7848430291520cc1094f2ee393be372fd853d"
+    ],
+    "codex/sources/bestiary-asset-provenance.json": [
+      "09fca94a4f7d030853a6fd2f5549274c8424aab874e41cc3a38d45e662456341"
+    ],
+    "codex/sources/bestiary-research.md": [
+      "8d0d0bd285f48b168b6e558edfc04fa5c4f09bc1faf0c67c6849c20167799e4b"
+    ],
+    "codex/sources/manifest.json": [
+      "5f0f7e480ad957a9bfcda6e3169014b048d1142506ba7ef32aad3a58182a3560"
+    ],
+    "codex/sources/player-handbook-asset-provenance.json": [
+      "f485c13ac98d924f83b96479725a701be8a91b37c9af5195934390a4dbeba187"
+    ],
+    "codex/sources/provenance/provenance-01-04.json": [
+      "cce44bbd68bd4a17aad68ddbd9e31fcf1f3375aefef751617c0abb90296dfa04"
+    ],
+    "codex/sources/provenance/provenance-05-08.json": [
+      "1b3d6a7f41b258dcc808d8c87d4d16f3eba4f3d1ade07c111e549184dffbb592"
+    ],
+    "codex/sources/provenance/provenance-09-12.json": [
+      "d1ff7ffbeb6bc75b9b0082f98d39f87b0b4a5d92ad32e065cbdf258932d9cf49"
+    ],
+    "codex/sources/provenance/provenance-13-15-gobelins.json": [
+      "dde3e7a2ae8a98b66c9fe210f30d72267f73aff31a5d496007419ad9ff54a6e6"
+    ],
+    "codex/sources/provenance/provenance-16-18-gnolls.json": [
+      "069db81c018f30d710d1c0f71951ec01b10982f9ffe4dbbbe8ca6ab32b128766"
+    ],
+    "codex/sources/provenance/provenance-19-21-orcs.json": [
+      "5625d0a973d6e9998172e36de0fbcbcf67670e387bdc535b9826540bffa5dfe2"
+    ],
+    "codex/sources/provenance/provenance-cover.json": [
+      "7f228df1187b2fadd9143cd475c8d16e4c4e384e69e412f4e2800192d7a936fb"
+    ],
+    "codex/sources/provenance/provenance-horizons-art-01.json": [
+      "9297297543f9684adf24b24303e180cccbf27167601556030a7086f39a3b979f"
+    ],
+    "codex/sources/provenance/provenance-horizons-art-02.json": [
+      "1df2bc54c81d48b0cbd4ab75d70141ac14fcb100003eafa3e625e46453157b11"
+    ],
+    "codex/sources/web-derivatives.json": [
+      "e99c30d689b37302ce19e2e147792747d027eb7a3bb91bc73553b8649c8851e8"
+    ],
+    "codex/styles.css": [
+      "15488913f8ef8fa890f77543735ab27524cd45215f8de5ac863d64b3565f1da5"
+    ],
+    "index.html": [
+      "8a168dc5ac61e249eccf922245007f1044e24be5e2c1b0727027f811461be5c7",
+      "9f1f0e460ed2931712f7d8c886c5e3f9d3599f860db460289d204c88ba3d8070"
+    ],
+    "manifeste.html": [
+      "741615ebe7f83211a07f9007427eb08d2d5e1d13df99775a60870ff79536b578",
+      "cb7735962d094db86f4cae60399495cb15c005d3f55404c1bf5efd0a50962afb"
+    ],
+    "studio.html": [
+      "2c8a6fa87947053be3e09567e7ded051d6df87502d1c6d416b689b511931116c"
+    ]
+  },
+  "canonical_files": {
+    "content.js": "07923b7b29aa96099e826672f11272c7cc336482b264624ddcb15d96c4d34af3",
+    "app.js": "fccaf4c66390f1b1ab7721a9926be790357d45bdb2a18d938661e931758d7977",
+    "codex-core.js": "3975957760698c46e03b27025cf76899bc0d2071f16bd95054afca16c3389c7b",
+    "styles.css": "51ecf0ba99bd2f9218098b35cbb90214ef5b7139ef20f8fc3ef04473c4287a1c",
+    "public-codex.css": "0914c1178dc94e930d5de60f195bd98938dc164240b193f9a67812e65be8c604"
+  },
+  "renderer_files": {
+    "render-public-pages.mjs": "6a344807e4ee92f48da53fc4639878d60b421512cc7c798ea4e5031854d97cd1",
+    "split-codex-content.mjs": "82f90727716314703979aa12b9bf3b32faa6a44f6d579bac024db3cdbd17771f"
+  }
+}

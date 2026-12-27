@@ -70,6 +70,79 @@ fn keep_saved_archives_truncated_candidate_and_allows_next_save() {
     store.save(Some(saved), b"next").unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn replacement_waits_out_a_reader_closing_without_delete_sharing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    // FILE_SHARE_READ | FILE_SHARE_WRITE: no FILE_SHARE_DELETE.
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+
+    let root = directory();
+    let store = DocumentStore::open(&root).unwrap();
+    let first = store.save(None, b"first").unwrap();
+    let committed = root.join("authoring.json");
+    let reader = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(&committed)
+        .unwrap();
+    let probe = root.join("probe");
+    fs::write(&probe, b"probe").unwrap();
+    let denied = fs::rename(&probe, &committed).unwrap_err();
+    assert!(matches!(denied.raw_os_error(), Some(5 | 32 | 33)));
+    fs::remove_file(&probe).unwrap();
+
+    let started = Instant::now();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(reader);
+    });
+    let second = store.save(Some(first), b"second").unwrap();
+    releaser.join().unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(40));
+    let stored = store.load().unwrap().unwrap();
+    assert_eq!(stored.bytes, b"second");
+    assert_eq!(stored.hash, second);
+    assert!(store.pending().unwrap().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn replacement_reports_a_denial_that_outlasts_the_bounded_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+
+    let root = directory();
+    let store = DocumentStore::open(&root).unwrap();
+    let first = store.save(None, b"first").unwrap();
+    let reader = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(root.join("authoring.json"))
+        .unwrap();
+
+    let started = Instant::now();
+    let error = store.save(Some(first), b"second").unwrap_err();
+    let elapsed = started.elapsed();
+    match error {
+        StoreError::Io(error) => {
+            assert!(matches!(error.raw_os_error(), Some(5 | 32 | 33)));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert_eq!(store.load().unwrap().unwrap().bytes, b"first");
+    assert!(store.pending().unwrap().is_none());
+    drop(reader);
+}
+
 fn directory() -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "forge-store-{}-{}",

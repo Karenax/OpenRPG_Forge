@@ -90,8 +90,12 @@ fn plan(scope: &SelectionScope, content: ContentAddition) -> PlanProposal {
     }
 }
 fn apply_content(session: &mut ZoneEditSession) {
+    apply_addition(session, addition());
+}
+
+fn apply_addition(session: &mut ZoneEditSession, content: ContentAddition) {
     let scope = scope(session, true);
-    let request = plan(&scope, addition())
+    let request = plan(&scope, content)
         .compile(
             session.head(),
             &scope,
@@ -251,6 +255,10 @@ fn act(game: &mut GameSession, key: &str, action: GameAction) {
 fn both_authored_solutions_are_playable_and_the_consequence_survives_a_save_without_a_provider() {
     let mut session = session();
     apply_content(&mut session);
+    play_solutions(&session, &["bring-proof", "reason"]);
+}
+
+fn play_solutions(session: &ZoneEditSession, solutions: &[&str]) {
     let document = session
         .head()
         .corrections
@@ -259,7 +267,7 @@ fn both_authored_solutions_are_playable_and_the_consequence_survives_a_save_with
         .unwrap()
         .clone();
     let hash = session.head().content_hash().unwrap();
-    for solution in ["bring-proof", "reason"] {
+    for &solution in solutions {
         let mut game = GameSession::new(document.clone(), hash).unwrap();
         act(
             &mut game,
@@ -270,7 +278,7 @@ fn both_authored_solutions_are_playable_and_the_consequence_survives_a_save_with
                 choice: id("accept"),
             },
         );
-        if solution == "bring-proof" {
+        if solution != "reason" {
             act(
                 &mut game,
                 "pickup",
@@ -278,7 +286,8 @@ fn both_authored_solutions_are_playable_and_the_consequence_survives_a_save_with
                     object: id("pickup"),
                 },
             );
-        } else {
+        }
+        if solution != "bring-proof" {
             act(
                 &mut game,
                 "learn",
@@ -309,6 +318,108 @@ fn both_authored_solutions_are_playable_and_the_consequence_survives_a_save_with
         );
         assert_eq!(resumed.state(), game.state());
     }
+}
+
+#[test]
+fn repeated_quest_completion_is_rejected_only_within_the_same_choice() {
+    let session = session();
+    let before = session.archive_bytes().unwrap();
+    let scope = scope(&session, true);
+    let command = CommandId::deterministic("content/repeated-completion");
+    let content = addition();
+    for other in [1, 2] {
+        let mut duplicate = content.clone();
+        let choices = &mut duplicate.dialogues[0].nodes[0].choices;
+        let effect = choices[other].effects[0].clone();
+        let label = choices[1].text.clone();
+        choices[1].effects.push(effect);
+        let error = plan(&scope, duplicate)
+            .compile(session.head(), &scope, command)
+            .unwrap_err();
+        assert!(
+            error.contains(&label) && error.contains("deux fois la même quête"),
+            "{error}"
+        );
+        assert_eq!(session.archive_bytes().unwrap(), before);
+    }
+    plan(&scope, content)
+        .compile(session.head(), &scope, command)
+        .unwrap();
+}
+
+#[test]
+fn conditional_quest_variant_rejects_blocked_paths_and_preserves_three_playable_solutions() {
+    use forge_gameplay::{Condition, DialogueEffect};
+
+    let mut session = session();
+    let before = session.archive_bytes().unwrap();
+    let scope = scope(&session, true);
+    let command = CommandId::deterministic("content/conditional-variant");
+    let mut content = addition();
+    let flow = &mut content.narrative.as_mut().unwrap().quests[0];
+    let mut combined = flow.solutions[0].clone();
+    combined.id = id("combined");
+    combined.name = "Proof and testimony".into();
+    combined.condition = Condition::All {
+        conditions: flow.solutions.iter().map(|s| s.condition.clone()).collect(),
+    };
+    flow.solutions.push(combined);
+    let choices = &mut content.dialogues[0].nodes[0].choices;
+    let mut branch = choices[1].clone();
+    branch.id = id("choice-combined");
+    branch.text = "Both accounts".into();
+    branch.effects[0] = DialogueEffect::CompleteQuestSolution {
+        quest: id("quest"),
+        solution: id("combined"),
+    };
+    let completed = Condition::Quest {
+        quest: id("quest"),
+        status: QuestStatus::Completed,
+    };
+    branch.condition = Condition::Any {
+        conditions: vec![completed.clone(), branch.condition],
+    };
+    choices.push(branch);
+
+    let mut blocked = content.clone();
+    blocked.dialogues[0].nodes[0].choices[3].condition = Condition::All {
+        conditions: vec![Condition::Always, completed.clone()],
+    };
+    let error = plan(&scope, blocked)
+        .compile(session.head(), &scope, command)
+        .unwrap_err();
+    assert!(error.contains("Both accounts"));
+    let mut blocked = content.clone();
+    blocked.narrative.as_mut().unwrap().quests[0].solutions[2].condition = Condition::Any {
+        conditions: vec![
+            completed,
+            Condition::Quest {
+                quest: id("quest"),
+                status: QuestStatus::Failed,
+            },
+        ],
+    };
+    let error = plan(&scope, blocked)
+        .compile(session.head(), &scope, command)
+        .unwrap_err();
+    assert!(error.contains("Proof and testimony"));
+    assert_eq!(session.archive_bytes().unwrap(), before);
+
+    let mut immediate = content.clone();
+    let choice = &mut immediate.dialogues[0].nodes[0].choices[3];
+    choice.condition = Condition::Quest {
+        quest: id("quest"),
+        status: QuestStatus::Available,
+    };
+    choice
+        .effects
+        .insert(0, DialogueEffect::AcceptQuest { quest: id("quest") });
+    plan(&scope, immediate)
+        .compile(session.head(), &scope, command)
+        .unwrap();
+    apply_addition(&mut session, content);
+    let reopened = ZoneEditSession::from_archive_bytes(&session.archive_bytes().unwrap()).unwrap();
+    play_solutions(&reopened, &["bring-proof", "reason", "combined"]);
 }
 
 #[test]
@@ -514,6 +625,106 @@ fn concise_quest_command_expands_into_editable_content_with_deterministic_identi
         "{}",
         json!({"concise_bytes":compact,"expanded_bytes":expanded})
     );
+}
+
+#[test]
+fn new_quest_links_are_atomic_and_undo_redo_restore_the_group() {
+    use forge_gameplay::DialogueEffect;
+
+    let mut session = session();
+    let before = session.head().corrections.clone();
+    let archive_before = session.archive_bytes().unwrap();
+    let scope = scope(&session, true);
+    let command = CommandId::deterministic("linked-quest");
+    let content = quest_draft().expand(command).unwrap();
+    let flow = &content.narrative.as_ref().unwrap().quests[0];
+    let quest = flow.quest;
+    let door = content
+        .objects
+        .iter()
+        .find(|object| matches!(object.kind, forge_gameplay::ObjectKind::Door { .. }))
+        .unwrap()
+        .id;
+    assert_eq!(flow.solutions.len(), 2);
+    for (choice, solution) in content.dialogues[0].nodes[0]
+        .choices
+        .iter()
+        .skip(1)
+        .zip(&flow.solutions)
+    {
+        assert!(choice.effects.iter().any(|effect| matches!(effect, DialogueEffect::CompleteQuestSolution { quest: q, solution: s } if *q == quest && *s == solution.id)));
+        assert!(choice.effects.iter().any(|effect| matches!(effect, DialogueEffect::SetDoor { object, open: true } if *object == door)));
+    }
+
+    let mut broken = content.clone();
+    let last = broken
+        .dialogues
+        .iter_mut()
+        .flat_map(|dialogue| &mut dialogue.nodes)
+        .flat_map(|node| &mut node.choices)
+        .filter(|choice| {
+            choice
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, DialogueEffect::SetDoor { .. }))
+        })
+        .last()
+        .unwrap();
+    for effect in &mut last.effects {
+        if let DialogueEffect::SetDoor { object, .. } = effect {
+            *object = id("missing-door");
+        }
+    }
+    let rejected = plan(&scope, broken)
+        .compile(session.head(), &scope, command)
+        .and_then(|request| {
+            assistant::prepare(
+                &session,
+                &request,
+                scope.policy(),
+                AuditStamp::ai("linked-quest-test", "2026-10-22T20:00:00Z").unwrap(),
+            )
+        });
+    assert!(rejected.is_err());
+    assert_eq!(session.head().corrections, before);
+    assert_eq!(session.archive_bytes().unwrap(), archive_before);
+
+    let plan = plan(&scope, content);
+    let request = plan.compile(session.head(), &scope, command).unwrap();
+    let review = assistant::prepare(
+        &session,
+        &request,
+        scope.policy(),
+        AuditStamp::ai("linked-quest-test", "2026-10-22T20:00:00Z").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(review.receipt().inverse, before);
+    let approval = review.approve(review.content_hash().unwrap()).unwrap();
+    assistant::apply(&mut session, scope.policy(), &review, &approval).unwrap();
+    let applied = session.head().corrections.clone();
+    let document = applied.gameplay.as_ref().unwrap();
+    assert_eq!(
+        document.object(id("human-door")),
+        before.gameplay.as_ref().unwrap().object(id("human-door"))
+    );
+    assert!(document.object(door).is_some());
+    assert!(document.quests.iter().any(|q| q.id == quest));
+    for (key, action) in [("undo", ZoneAction::Undo), ("redo", ZoneAction::Redo)] {
+        let request = ZoneRequest {
+            command_id: CommandId::deterministic(format!("linked-quest/{key}")),
+            expected_revision: session.head().revision,
+            expected_hash: session.head().content_hash().unwrap(),
+            action,
+        };
+        session.execute(&request).unwrap();
+        if key == "undo" {
+            assert_eq!(session.head().corrections, before);
+        } else {
+            assert_eq!(session.head().corrections, applied);
+        }
+    }
+    let reopened = ZoneEditSession::from_archive_bytes(&session.archive_bytes().unwrap()).unwrap();
+    assert_eq!(reopened.head().corrections, applied);
 }
 
 #[test]
@@ -756,4 +967,515 @@ fn play_saved_solutions(
         branches.push(json!({"solution":solution.id,"name":solution.name,"steps":game.state().sequence,"saved_bytes":saved.len(),"consequence":"door open; one reward; replay identical"}));
     }
     branches
+}
+
+#[test]
+fn model_addition_resolves_nested_keys_and_replays_legacy_ids() {
+    let session = session();
+    let scope = scope(&session, true);
+    let command = CommandId::deterministic("keys");
+    let original = plan(&scope, addition());
+    let archive = serde_json::to_vec(&original).unwrap();
+    let read = PlanProposal::from_bytes(&archive).unwrap();
+    assert_eq!(read, original);
+    assert_eq!(
+        read.compile(session.head(), &scope, command).unwrap(),
+        original.compile(session.head(), &scope, command).unwrap()
+    );
+    let parse =
+        |bytes: &[u8]| PlanProposal::from_model(bytes, original.context_hash, Some(id("player")));
+    assert!(parse(&archive).is_err());
+    let mut text = String::from_utf8(archive).unwrap();
+    for key in [
+        "giver",
+        "witness",
+        "proof",
+        "reward",
+        "door",
+        "pickup",
+        "village",
+        "forest",
+        "interior",
+        "dialogue",
+        "node",
+        "accept",
+        "choice-bring-proof",
+        "choice-reason",
+        "testimony",
+        "witness-node",
+        "learn",
+        "quest",
+        "knows",
+        "bring-proof",
+        "reason",
+    ] {
+        text = text.replace(&id(key).to_string(), key);
+    }
+    let duplicate = text.replacen(r#""id":"giver""#, r#""id":"bogus","id":"giver""#, 1);
+    assert!(parse(duplicate.as_bytes()).is_err());
+    let resolved = parse(text.as_bytes()).unwrap();
+    let request = resolved.compile(session.head(), &scope, command).unwrap();
+    let replay = PlanProposal::from_bytes(&serde_json::to_vec(&resolved).unwrap()).unwrap();
+    assert_eq!(
+        request,
+        replay.compile(session.head(), &scope, command).unwrap()
+    );
+    let PlannedOperation::AddContent { content } = &resolved.operations[0] else {
+        panic!()
+    };
+    assert_eq!(content.actors[0].name, "giver");
+    assert_ne!(content.actors[0].id, id("giver"));
+    assert_eq!(content.quests[0].giver, content.actors[0].id);
+    let mut wire: serde_json::Value = serde_json::from_str(&text).unwrap();
+    wire["operations"][0]["content"]["actors"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let reordered = parse(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    let PlannedOperation::AddContent { content: other } = &reordered.operations[0] else {
+        panic!()
+    };
+    assert_eq!(other.actors[1], content.actors[0]);
+    assert_eq!(other.quests, content.quests);
+    for field in ["definition", "subject", "observer", "scope"] {
+        let mut bad = wire.clone();
+        bad["operations"][0]["content"]["narrative"]["quests"][0][field] = json!("personal");
+        assert!(parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+    for invalid in ["quest", "@player", "bad key", ""] {
+        let mut bad = wire.clone();
+        bad["operations"][0]["content"]["items"][0]["id"] = json!(invalid);
+        assert!(parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+    wire["operations"][0]["content"]["quests"][0]["giver"] = json!("unknown");
+    assert!(parse(&serde_json::to_vec(&wire).unwrap()).is_err());
+}
+
+#[test]
+#[ignore = "Reads a saved Gate 6 job and source archive from the supplied qualification root"]
+fn historical_addition_preserves_the_original_transaction_and_rejects_stale_replay() {
+    use forge_project::zone_authoring::session::ZoneReceipt;
+    let root = std::path::PathBuf::from(std::env::var("OPENRPG_GATE6_TEST_ROOT").unwrap());
+    let read = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(root.join(file)).unwrap()).unwrap()
+    };
+    let archive = read("source.archive.json");
+    let job = read("assistant-jobs/b8709d6e-3686-562f-bdcb-25c6ebdd8335/authoring.json");
+    let bytes = serde_json::to_vec(&job["events"][1]["result"]["proposal"]).unwrap();
+    let saved = PlanProposal::from_bytes(&bytes).unwrap();
+    let receipt: ZoneReceipt = serde_json::from_value(archive["receipts"][1].clone()).unwrap();
+    let after =
+        ZoneEditSession::from_archive_bytes(&serde_json::to_vec(&archive).unwrap()).unwrap();
+    let command = receipt.request.command_id;
+    assert_eq!(after.head().content_hash().unwrap(), receipt.resulting_hash);
+    assert!(
+        saved
+            .compile(after.head(), &scope(&after, true), command)
+            .is_err()
+    );
+    let mut before = after.head().clone();
+    before.revision = receipt.request.expected_revision;
+    before.corrections = receipt.inverse;
+    assert_eq!(
+        before.content_hash().unwrap(),
+        receipt.request.expected_hash
+    );
+    let current = SelectionScope::new(
+        &before,
+        &Selection {
+            create_content: true,
+            ..Selection::default()
+        },
+        region(),
+    )
+    .unwrap();
+    // The historical grant predates create_places. Confirm that this is the
+    // only change before comparing a fresh, in-memory preview on the same base.
+    let mut prior = current.context().clone();
+    prior
+        .supported_operations
+        .retain(|name| name != "create_places");
+    assert_eq!(saved.context_hash, prior.content_hash().unwrap());
+    let preview = PlanProposal {
+        context_hash: current.context().content_hash().unwrap(),
+        ..saved.clone()
+    };
+    assert_eq!(
+        preview.compile(&before, &current, command).unwrap(),
+        receipt.request
+    );
+    assert_eq!(PlanProposal::from_bytes(&bytes).unwrap(), saved);
+    assert_eq!(after.head().content_hash().unwrap(), receipt.resulting_hash);
+}
+
+#[test]
+fn quest_choice_checks_acceptance_and_terminal_effects_in_order() {
+    use forge_gameplay::{Condition, DialogueEffect};
+    let session = session();
+    let before = session.archive_bytes().unwrap();
+    let scope = scope(&session, true);
+    let command = CommandId::deterministic("content/quest-order");
+    let quest = id("quest");
+    let accept = DialogueEffect::AcceptQuest { quest };
+    let fail = DialogueEffect::FailQuest { quest };
+    let mut valid = addition();
+    valid.narrative.as_mut().unwrap().quests[0].failure_condition = Some(Condition::Always);
+    let finish = valid.dialogues[0].nodes[0].choices[1].effects[0].clone();
+    for (status, effects, hint) in [
+        (QuestStatus::Active, vec![accept.clone()], "À découvrir"),
+        (QuestStatus::Available, vec![fail.clone()], "En cours"),
+        (
+            QuestStatus::Available,
+            vec![accept.clone(), accept.clone()],
+            "une seule acceptation",
+        ),
+        (
+            QuestStatus::Active,
+            vec![finish.clone(), accept],
+            "avant tout effet de fin",
+        ),
+        (
+            QuestStatus::Active,
+            vec![fail.clone(), finish],
+            "un seul effet de fin",
+        ),
+    ] {
+        let mut bad = valid.clone();
+        let choice = &mut bad.dialogues[0].nodes[0].choices[0];
+        let label = choice.text.clone();
+        choice.condition = Condition::All {
+            conditions: vec![Condition::Always, Condition::Quest { quest, status }],
+        };
+        choice.effects = effects;
+        let error = plan(&scope, bad)
+            .compile(session.head(), &scope, command)
+            .unwrap_err();
+        assert!(error.contains(&label) && error.contains(hint), "{error}");
+        assert_eq!(session.archive_bytes().unwrap(), before);
+    }
+    valid.dialogues[0].nodes[0].choices[1].effects = vec![fail];
+    plan(&scope, valid)
+        .compile(session.head(), &scope, command)
+        .unwrap();
+    assert_eq!(session.archive_bytes().unwrap(), before);
+}
+
+#[test]
+fn selected_blocked_quest_status_repairs_only_one_leaf_and_keeps_three_solutions_playable() {
+    let (mut session, blocked, target) = blocked_quest_fixture();
+    let selection = Selection {
+        quest_statuses: vec![target.clone()],
+        ..Selection::default()
+    };
+    let scope = SelectionScope::new(session.head(), &selection, region()).unwrap();
+    let candidates = forge_project::assistant::quest_repair::candidates(&blocked, region());
+    assert!(candidates.iter().any(|entry| entry.target == target));
+    let plan = PlanProposal {
+        context_hash: scope.context().content_hash().unwrap(),
+        summary: "Unblock one condition".into(),
+        missing_capabilities: vec![],
+        operations: vec![PlannedOperation::RepairQuestStatus {
+            target: target.clone(),
+        }],
+    };
+    let request = plan
+        .compile(
+            session.head(),
+            &scope,
+            CommandId::deterministic("quest-repair/fix"),
+        )
+        .unwrap();
+    let review = assistant::prepare(
+        &session,
+        &request,
+        scope.policy(),
+        AuditStamp::ai("test", "2026-10-22T20:00:00Z").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(review.changes().len(), 1);
+    assert!(review.changes()[0].path.ends_with("/conditions/0/status"));
+    let rejected = PlanProposal {
+        operations: vec![PlannedOperation::SetDialogueText {
+            dialogue_id: id("human-dialogue"),
+            node_id: id("human-node"),
+            text: "forbidden".into(),
+        }],
+        ..plan.clone()
+    };
+    assert!(
+        rejected
+            .compile(
+                session.head(),
+                &scope,
+                CommandId::deterministic("quest-repair/forbidden")
+            )
+            .is_err()
+    );
+    let approval = review.approve(review.content_hash().unwrap()).unwrap();
+    assistant::apply(&mut session, scope.policy(), &review, &approval).unwrap();
+    let fixed = session.head().corrections.gameplay.as_deref().unwrap();
+    assert_eq!(fixed.dialogues, blocked.dialogues);
+    assert_eq!(
+        &fixed.narrative.as_ref().unwrap().quests[0].solutions[..2],
+        &blocked.narrative.as_ref().unwrap().quests[0].solutions[..2]
+    );
+    let applied = session.head().corrections.clone();
+    for (name, action) in [("undo", ZoneAction::Undo), ("redo", ZoneAction::Redo)] {
+        let command = ZoneRequest {
+            command_id: CommandId::deterministic(format!("quest-repair/{name}")),
+            expected_revision: session.head().revision,
+            expected_hash: session.head().content_hash().unwrap(),
+            action,
+        };
+        session.execute(&command).unwrap();
+    }
+    assert_eq!(session.head().corrections, applied);
+    let reopened = ZoneEditSession::from_archive_bytes(&session.archive_bytes().unwrap()).unwrap();
+    assert_three_playable_solutions(&reopened);
+}
+
+#[test]
+fn quest_facts_are_selected_revision_bound_and_never_trust_a_forged_summary() {
+    use forge_project::assistant::quest_facts;
+    let mut session = session();
+    let scope = scope(&session, true);
+    let request = plan(&scope, addition())
+        .compile(
+            session.head(),
+            &scope,
+            CommandId::deterministic("quest-facts/create"),
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+    let base = session.head().content_hash().unwrap();
+    let facts = quest_facts::inspect(session.head(), base, &[id("quest")]).unwrap();
+    assert_eq!(facts.quests.len(), 1);
+    assert_eq!(facts.quests[0].solutions.len(), 2);
+    assert!(
+        !serde_json::to_string(&facts)
+            .unwrap()
+            .contains("PRIVATE_HUMAN_LINE")
+    );
+    assert!(quest_facts::verify(session.head(), &facts, &[id("quest")]).is_ok());
+    assert_quest_guide(&mut facts.quests[0].clone());
+    let mut forged = facts.clone();
+    forged.quests[0].name = "Invented".into();
+    assert!(quest_facts::verify(session.head(), &forged, &[id("quest")]).is_err());
+    assert!(quest_facts::verify(session.head(), &facts, &[id("missing")]).is_err());
+    assert!(quest_facts::inspect(session.head(), base, &[id("quest"), id("quest")]).is_err());
+    assert!(quest_facts::inspect(session.head(), base, &[id("missing")]).is_err());
+    let rename = session
+        .head()
+        .prepare_terrain_action(
+            forge_project::terrain_edit::TerrainAction::Edit(
+                forge_project::terrain_edit::TerrainEdit::Rename {
+                    name: "Changed".into(),
+                },
+            ),
+            CommandId::deterministic("quest-facts/change"),
+        )
+        .unwrap();
+    session.execute(&rename).unwrap();
+    assert!(quest_facts::verify(session.head(), &facts, &[id("quest")]).is_err());
+}
+
+fn blocked_quest_fixture() -> (
+    ZoneEditSession,
+    GameplayDocument,
+    forge_project::assistant::quest_repair::QuestStatusTarget,
+) {
+    use forge_gameplay::{Condition, DialogueEffect};
+    use forge_project::assistant::quest_repair::QuestStatusTarget;
+    let mut session = session();
+    let mut content = addition();
+    let flow = &mut content.narrative.as_mut().unwrap().quests[0];
+    let mut third = flow.solutions[1].clone();
+    third.id = id("third-solution");
+    third.name = "Third".into();
+    third.condition = Condition::All {
+        conditions: vec![
+            Condition::Quest {
+                quest: id("quest"),
+                status: QuestStatus::Active,
+            },
+            Condition::Always,
+        ],
+    };
+    flow.solutions.push(third);
+    let dialogue = content
+        .dialogues
+        .iter_mut()
+        .find(|dialogue| dialogue.id == id("dialogue"))
+        .unwrap();
+    let mut choice = dialogue.nodes[0]
+        .choices
+        .iter()
+        .find(|choice| choice.id == id("choice-reason"))
+        .unwrap()
+        .clone();
+    choice.id = id("choice-third");
+    choice.text = "Third".into();
+    for effect in &mut choice.effects {
+        if let DialogueEffect::CompleteQuestSolution { solution, .. } = effect {
+            *solution = id("third-solution");
+        }
+    }
+    dialogue.nodes[0].choices.push(choice);
+    let scope = scope(&session, true);
+    let add = plan(&scope, content)
+        .compile(
+            session.head(),
+            &scope,
+            CommandId::deterministic("quest-repair/create"),
+        )
+        .unwrap();
+    session.execute(&add).unwrap();
+    let mut blocked = session
+        .head()
+        .corrections
+        .gameplay
+        .as_deref()
+        .unwrap()
+        .clone();
+    let solution = blocked.narrative.as_mut().unwrap().quests[0]
+        .solutions
+        .iter_mut()
+        .find(|solution| solution.id == id("third-solution"))
+        .unwrap();
+    solution.condition = Condition::All {
+        conditions: vec![
+            Condition::Quest {
+                quest: id("quest"),
+                status: QuestStatus::Completed,
+            },
+            Condition::Always,
+        ],
+    };
+    let request = session
+        .head()
+        .prepare_gameplay(
+            Some(blocked.clone()),
+            CommandId::deterministic("quest-repair/block"),
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+    let target = QuestStatusTarget {
+        quest: id("quest"),
+        solution: id("third-solution"),
+        path: vec![0],
+    };
+    (session, blocked, target)
+}
+
+fn assert_three_playable_solutions(reopened: &ZoneEditSession) {
+    use forge_gameplay::DialogueEffect;
+    let document = reopened.head().corrections.gameplay.as_deref().unwrap();
+    for chosen in [id("bring-proof"), id("reason"), id("third-solution")] {
+        let mut game =
+            GameSession::new(document.clone(), reopened.head().content_hash().unwrap()).unwrap();
+        let quest = &document.quests[0];
+        let accept = real_choice(
+            document,
+            quest.giver,
+            |effect| matches!(effect, DialogueEffect::AcceptQuest { quest: id } if *id == quest.id),
+        );
+        real_action(&mut game, document, accept);
+        if chosen == id("bring-proof") {
+            real_action(
+                &mut game,
+                document,
+                GameAction::Pickup {
+                    object: id("pickup"),
+                },
+            );
+        }
+        if chosen == id("reason") {
+            let witness = document.actor(id("witness")).unwrap();
+            let listen = real_choice(document, witness.id, |effect| {
+                matches!(effect, DialogueEffect::SetVariable { .. })
+            });
+            real_action(&mut game, document, listen);
+        }
+        let finish = real_choice(
+            document,
+            quest.giver,
+            |effect| matches!(effect, DialogueEffect::CompleteQuestSolution { solution, .. } if *solution == chosen),
+        );
+        real_action(&mut game, document, finish);
+        let bytes = game.save_bytes().unwrap();
+        let resumed = GameSession::resume(
+            document.clone(),
+            reopened.head().content_hash().unwrap(),
+            &bytes,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resumed.quest_journal()[0].solution, Some(chosen));
+    }
+}
+
+fn assert_quest_guide(guided: &mut forge_project::assistant::quest_facts::QuestFact) {
+    use forge_project::assistant::quest_facts::{self, GuideObservation};
+    assert_eq!(
+        quest_facts::guide_observation(1, guided),
+        Some(GuideObservation::MissingDistinctCosts)
+    );
+    guided.solutions[0].consume = vec![forge_gameplay::QuestConsumption {
+        item: id("proof-a"),
+        quantity: 1,
+    }];
+    guided.solutions[1].consume = vec![forge_gameplay::QuestConsumption {
+        item: id("proof-b"),
+        quantity: 1,
+    }];
+    assert_eq!(
+        quest_facts::guide_observation(1, guided),
+        Some(GuideObservation::DistinctCosts)
+    );
+    guided.solutions[1].consume[0].item = id("proof-a");
+    assert_eq!(
+        quest_facts::guide_observation(1, guided),
+        Some(GuideObservation::MissingDistinctCosts)
+    );
+    guided.solutions[0].condition = forge_gameplay::Condition::Always;
+    guided.solutions[1].condition = forge_gameplay::Condition::Always;
+    assert_eq!(
+        quest_facts::guide_observation(3, guided),
+        Some(GuideObservation::MissingItemCondition)
+    );
+    guided.solutions[1].condition = forge_gameplay::Condition::HasItem {
+        item: id("proof-b"),
+        quantity: 1,
+    };
+    assert_eq!(
+        quest_facts::guide_observation(3, guided),
+        Some(GuideObservation::ItemCondition)
+    );
+    guided.solutions[0].condition = forge_gameplay::Condition::All {
+        conditions: vec![
+            forge_gameplay::Condition::HasItem {
+                item: id("proof-a"),
+                quantity: 1,
+            },
+            forge_gameplay::Condition::LacksItem {
+                item: id("proof-b"),
+            },
+        ],
+    };
+    guided.solutions[1].condition = forge_gameplay::Condition::All {
+        conditions: vec![
+            forge_gameplay::Condition::HasItem {
+                item: id("proof-b"),
+                quantity: 1,
+            },
+            forge_gameplay::Condition::LacksItem {
+                item: id("proof-a"),
+            },
+        ],
+    };
+    assert_eq!(
+        quest_facts::guide_observation(3, guided),
+        Some(GuideObservation::ExclusiveItemConditions)
+    );
+    assert_eq!(quest_facts::guide_observation(4, guided), None);
 }

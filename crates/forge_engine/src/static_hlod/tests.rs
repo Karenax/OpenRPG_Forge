@@ -926,3 +926,120 @@ fn disabling_and_resuming_restores_detail_and_requires_a_new_gpu_acknowledgement
             .all(|&entity| source_is_covered(app.world(), entity))
     );
 }
+
+fn check_hidden_collider(world: &mut World, source: Entity) {
+    use bevy::ecs::system::SystemState;
+    use bevy_rapier3d::prelude::{QueryFilter, ReadRapierContext};
+    let mut state = SystemState::<ReadRapierContext>::new(world);
+    let contexts = state.get(world).unwrap();
+    let context = contexts.single().unwrap();
+    let predicate = |entity| entity == source;
+    let hit = context
+        .with_query_pipeline(QueryFilter::default().predicate(&predicate), |queries| {
+            queries.cast_ray(Vec3::new(72.0, 10.0, 72.0), Vec3::NEG_Y, 20.0, true)
+        });
+    let (entity, distance) = hit.expect("source collider lost");
+    assert_eq!(entity, source);
+    assert!((distance - 8.5).abs() < 0.001);
+}
+
+#[test]
+fn partial_view_keeps_the_aggregate_and_the_hidden_source_still_receives_a_rapier_hit() {
+    use bevy::{
+        camera::{
+            CameraProjection,
+            primitives::{Frustum, MeshAabb},
+        },
+        math::primitives::ViewFrustum,
+        time::TimeUpdateStrategy,
+    };
+    use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin};
+
+    fn in_view(world: &World, frustum: &Frustum, entity: Entity) -> bool {
+        let mesh = world.get::<Mesh3d>(entity).unwrap();
+        let bounds = world
+            .resource::<Assets<Mesh>>()
+            .get(&mesh.0)
+            .unwrap()
+            .compute_aabb()
+            .unwrap();
+        let pose = world.get::<GlobalTransform>(entity).unwrap();
+        frustum.intersects_obb(&bounds, &pose.affine(), true, false)
+    }
+
+    let (mut app, sources) = streamed_fixture();
+    app.add_plugins((
+        TransformPlugin,
+        RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule(),
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f64(1.0 / 60.0),
+    ));
+    app.world_mut()
+        .entity_mut(sources[0])
+        .insert(Collider::cuboid(0.5, 0.5, 0.5));
+    wait_for(&mut app, |world| !world.resource::<State>().live.is_empty());
+    let state = app.world().resource::<State>();
+    assert_eq!(state.live.len(), 1);
+    let proxy = state.live[0].entity;
+    let mesh = state.live[0].mesh.id();
+    let generation = state.generation;
+    let mut cameras = app.world_mut().query_filtered::<Entity, With<Camera3d>>();
+    let camera = cameras.single(app.world()).unwrap();
+    let projection = PerspectiveProjection {
+        fov: 0.1,
+        aspect_ratio: 4.0 / 3.0,
+        ..default()
+    };
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(Projection::Perspective(projection.clone()));
+    check_hidden_collider(app.world_mut(), sources[0]);
+
+    for (target, x) in [(0, 72.0), (1, 74.0), (0, 72.0)] {
+        let pose =
+            Transform::from_xyz(73.0, 1.0, 80.0).looking_at(Vec3::new(x, 1.0, 72.0), Vec3::Y);
+        app.world_mut().entity_mut(camera).insert(pose);
+        // Synthetic GPU acknowledgement, as in the existing static HLOD fixture.
+        gpu::acknowledge(app.world_mut(), generation);
+        app.update();
+        let world = app.world();
+        assert!(world.resource::<State>().active);
+        let clip = projection.get_clip_from_view()
+            * world
+                .get::<GlobalTransform>(camera)
+                .unwrap()
+                .to_matrix()
+                .inverse();
+        let frustum = Frustum(ViewFrustum::from_clip_from_world(&clip));
+        assert!(in_view(world, &frustum, sources[target]));
+        assert!(!in_view(world, &frustum, sources[1 - target]));
+        assert!(in_view(world, &frustum, proxy));
+        assert_ne!(world.get::<Visibility>(proxy), Some(&Visibility::Hidden));
+        for &source in &sources {
+            assert_eq!(world.get::<Visibility>(source), Some(&Visibility::Hidden));
+            assert!(source_is_covered(world, source));
+        }
+        check_hidden_collider(app.world_mut(), sources[0]);
+    }
+
+    app.world_mut()
+        .resource_mut::<crate::cell_streaming::CellStreamingObserver>()
+        .position_xz_m = [72.0; 2];
+    wait_for(&mut app, |world| {
+        world
+            .resource::<State>()
+            .request
+            .as_ref()
+            .is_some_and(|request| request.groups.is_empty())
+    });
+    assert!(app.world().get_entity(proxy).is_err());
+    assert!(app.world().resource::<Assets<Mesh>>().get(mesh).is_none());
+    for &source in &sources {
+        assert_eq!(
+            app.world().get::<Visibility>(source),
+            Some(&Visibility::Inherited)
+        );
+    }
+    check_hidden_collider(app.world_mut(), sources[0]);
+}

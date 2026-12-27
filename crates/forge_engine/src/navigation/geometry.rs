@@ -528,6 +528,95 @@ mod tests {
     };
 
     #[test]
+    fn installed_arch_step_and_slope_generate_navigation_without_visual_only_support() {
+        use bevy_rapier3d::prelude::{
+            Collider, DefaultRapierContext, NoUserData, RapierPhysicsPlugin,
+        };
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule(),
+        ))
+        .init_resource::<super::super::NavigationPolicy>();
+        let floor = app
+            .world_mut()
+            .spawn((
+                Collider::cuboid(12.0, 0.5, 12.0),
+                Transform::from_xyz(12.0, -0.5, 12.0),
+            ))
+            .id();
+        let step = app
+            .world_mut()
+            .spawn((
+                Collider::cuboid(1.0, 0.15, 2.0),
+                Transform::from_xyz(8.0, 0.15, 8.0),
+            ))
+            .id();
+        let slope = app
+            .world_mut()
+            .spawn((
+                Collider::cuboid(2.0, 0.15, 2.0),
+                Transform::from_xyz(16.0, 0.5, 8.0).with_rotation(Quat::from_rotation_z(0.2)),
+            ))
+            .id();
+        let arch = app
+            .world_mut()
+            .spawn((
+                Collider::compound(vec![
+                    (
+                        Vec3::new(-2.0, 1.0, 0.0),
+                        Quat::IDENTITY,
+                        Collider::cuboid(0.5, 1.0, 0.5),
+                    ),
+                    (
+                        Vec3::new(2.0, 1.0, 0.0),
+                        Quat::IDENTITY,
+                        Collider::cuboid(0.5, 1.0, 0.5),
+                    ),
+                    (
+                        Vec3::new(0.0, 2.5, 0.0),
+                        Quat::IDENTITY,
+                        Collider::cuboid(2.5, 0.5, 0.5),
+                    ),
+                ]),
+                Transform::from_xyz(12.0, 0.0, 16.0),
+            ))
+            .id();
+        let visual = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::<Mesh>::default()),
+                Transform::from_xyz(12.0, 1.0, 12.0),
+            ))
+            .id();
+        app.update();
+        app.world_mut().run_schedule(FixedUpdate);
+        let context = app
+            .world_mut()
+            .query_filtered::<Entity, With<DefaultRapierContext>>()
+            .single(app.world())
+            .unwrap();
+        let key = TileKey { x: 0, z: 0 };
+        let profile = AgentProfile::default();
+        let mut input = collect(app.world(), context, key, profile, 1, 1).unwrap();
+        assert!(!input.triangles.is_empty());
+        input.source_hash = forge_navigation::source_hash(&input).unwrap();
+        let built = forge_navigation::generate_tile(input).unwrap();
+        assert!(built.polygon.polygon_count() > 0);
+        for entity in [floor, step, slope, arch] {
+            app.world_mut().despawn(entity);
+        }
+        app.world_mut().run_schedule(FixedUpdate);
+        assert!(app.world().entities().contains(visual));
+        let empty = collect(app.world(), context, key, profile, 2, 2).unwrap();
+        assert!(
+            empty.triangles.is_empty(),
+            "a visible mesh cannot supply physical navigation support"
+        );
+    }
+
+    #[test]
     fn prepared_heightfield_scale_diagonal_and_removed_cell_are_consumed_exactly() {
         let mut field = HeightField::new(
             Array2::new(3, 3, vec![0.0, 0.1, 0.3, 0.2, 0.8, 0.4, 0.7, 0.5, 0.9]),

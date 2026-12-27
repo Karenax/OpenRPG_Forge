@@ -13,6 +13,7 @@ pub enum SourceGraphImportedTextureFormat {
     Bc4RUnorm,
     Rgb8Unorm,
     Rgba8Unorm,
+    Rgba8UnormSrgb,
     Rgb10a2Unorm,
 }
 
@@ -26,6 +27,7 @@ impl SourceGraphImportedTextureFormat {
             Self::Bc4RUnorm => (TextureFormat::Bc4RUnorm, 8, true),
             Self::Rgb8Unorm => (TextureFormat::Rgba8Unorm, 3, false),
             Self::Rgba8Unorm => (TextureFormat::Rgba8Unorm, 4, false),
+            Self::Rgba8UnormSrgb => (TextureFormat::Rgba8UnormSrgb, 4, false),
             Self::Rgb10a2Unorm => (TextureFormat::Rgb10a2Unorm, 4, false),
         }
     }
@@ -212,6 +214,33 @@ mod tests {
         );
         assert_eq!(prepared.image().texture_descriptor.mip_level_count, 3);
     }
+
+    #[test]
+    fn rgba8_srgb_storage_keeps_texels_and_does_not_require_bc() {
+        let (_, mut metadata) = fixture();
+        let data: Vec<u8> = (0..84).collect();
+        metadata.format = SourceGraphImportedTextureFormat::Rgba8UnormSrgb;
+        metadata.storage_sha256 = bytes_sha256(&data);
+        metadata.mips = [(4, 4, 0, 64), (2, 2, 64, 16), (1, 1, 80, 4)]
+            .map(|(width, height, offset, bytes)| SourceGraphImportedMip {
+                width,
+                height,
+                offset,
+                bytes,
+                sha256: bytes_sha256(&data[offset..offset + bytes]),
+            })
+            .to_vec();
+
+        let prepared = prepare_source_graph_imported_texture(&data, &metadata).unwrap();
+        assert!(!prepared.requires_texture_compression_bc);
+        assert_eq!(prepared.image().data.as_ref(), Some(&data));
+        assert_eq!(
+            prepared.image().texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(prepared.image().texture_descriptor.mip_level_count, 3);
+    }
+
     #[test]
     fn rgb10a2_keeps_packed_odd_extent_mips_and_refuses_truncation() {
         let (_, mut metadata) = fixture();

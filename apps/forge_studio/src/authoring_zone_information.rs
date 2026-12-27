@@ -24,11 +24,11 @@ fn content(document: Option<TerrainDocument>) -> AnyView {
             <dt>"Nom accepté"</dt>
             <dd>{document.name}</dd>
             <dt>"Dimensions"</dt>
-            <dd>{format!("{:.1} × {:.1} m (X × Z)", document.extent_m.size_x_m, document.extent_m.size_z_m)}</dd>
+            <dd>{format!("{:.1} × {:.1} m (X × Z)", document.extent_m.size_x_m, document.extent_m.size_z_m).replace('.', ",")}</dd>
             <dt>"Seed terrain"</dt>
             <dd>{document.seed}</dd>
             <dt>"Pas d’échantillonnage"</dt>
-            <dd>{format!("{:.2} m", document.height_sampling.sample_spacing_m)}</dd>
+            <dd>{format!("{:.2} m", document.height_sampling.sample_spacing_m).replace('.', ",")}</dd>
         </dl>
         <details>
             <summary>"Identités techniques"</summary>

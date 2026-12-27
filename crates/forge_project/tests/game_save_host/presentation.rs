@@ -36,6 +36,7 @@ fn configured(host: &mut AuthoringHost, fixture: &Fixture) -> (GameplayDocument,
         })
         .unwrap()
         .with_cinematic_definition(CinematicDefinition {
+            finish_script: None,
             id: id("host/presentation/sequence"),
             name: "Arrival".into(),
             cues: vec![CinematicCue {

@@ -189,7 +189,7 @@ fn describe(detail: &LibraryDetail) -> Result<AssetReference, String> {
         family: card.family.clone(),
         asset_type: card.asset_type.clone(),
         license: detail.license.clone(),
-        dimensions_m: card.dimensions,
+        dimensions_m: card.size.metres,
         triangles: card.triangles,
         metadata_ready: card.metadata_ready,
         runtime_qualified: card.runtime_qualified,

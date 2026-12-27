@@ -1,0 +1,14 @@
+{
+  "model": "mistral-vibe/deepseek-v4-1-flash-1017#high",
+  "agent": {
+    "title": {
+      "model": "mistral-vibe/deepseek-v4-1-flash-1017"
+    },
+    "summary": {
+      "model": "mistral-vibe/deepseek-v4-1-flash-1017"
+    },
+    "compaction": {
+      "model": "mistral-vibe/deepseek-v4-1-flash-1017"
+    }
+  }
+}

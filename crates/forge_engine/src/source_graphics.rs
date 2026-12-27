@@ -35,6 +35,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod admission;
 mod controls;
+mod lighting_probe;
+pub use lighting_probe::LightingProbe;
 pub mod quality_policy;
 pub use controls::Control;
 
@@ -325,6 +327,7 @@ pub fn apply(
     if world.get_entity(camera).is_err() {
         return Err("Graphics camera is absent".into());
     }
+    let scene_ev = crate::scene_look::grade_offset(world, values.auto_exposure > 0.5);
     let exposure = if pipeline == Pipeline::Reference
         && quality.tonemapping_enabled
         && values.auto_exposure > 0.5
@@ -418,7 +421,7 @@ pub fn apply(
     }
     if pipeline == Pipeline::Reference && quality.tonemapping_enabled {
         let mut grading = ColorGrading::default();
-        grading.global.exposure = values.exposure_ev;
+        grading.global.exposure = values.exposure_ev + scene_ev;
         grading.global.post_saturation = values.saturation;
         grading.midtones.contrast = values.contrast;
         view.insert((
@@ -598,8 +601,11 @@ pub fn reference_matches(
     };
     world.get::<Tonemapping>(camera) == Some(&Tonemapping::AcesFitted)
         && grading.is_some_and(|actual| {
-            same(actual.global.exposure, values.exposure_ev)
-                && same(actual.global.post_saturation, values.saturation)
+            same(
+                actual.global.exposure,
+                values.exposure_ev
+                    + crate::scene_look::grade_offset(world, values.auto_exposure > 0.5),
+            ) && same(actual.global.post_saturation, values.saturation)
                 && same(actual.midtones.contrast, values.contrast)
         })
         && world

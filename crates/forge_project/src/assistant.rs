@@ -17,9 +17,13 @@ use std::collections::BTreeSet;
 
 pub mod assets;
 pub mod content;
+pub mod diagnostics;
 pub mod jobs;
+pub mod model_json;
 pub mod planning;
 pub mod provider;
+pub mod quest_facts;
+pub mod quest_repair;
 pub mod selection;
 
 const MAX_REVIEW_BYTES: usize = 512 * 1024;

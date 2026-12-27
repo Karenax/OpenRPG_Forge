@@ -1,5 +1,5 @@
-//! Exact translation editing; orientation and non-uniform scale are preserved.
-use super::{ManualPlacement, PlacementEdit, SendCommand, edit, head};
+//! Placement properties and revision-bound transform proposals.
+use super::{ManualPlacement, PlacementEdit, SendCommand, edit, head, number};
 use crate::authoring_scene::terrain as projected_terrain;
 use forge_core::{EntityId, Vec3};
 use forge_project::authoring::{AuthoringRequest, AuthoringState};
@@ -14,11 +14,16 @@ fn snap_settings(
     Ok(forge_world::placement_snap::PlacementSnap {
         grid_step_m: grid_enabled
             .get_untracked()
-            .then(|| alignment_number(grid_step))
+            .then(|| number(&grid_step.get_untracked(), "Pas de grille"))
             .transpose()?,
         surface_offset_m: surface_enabled
             .get_untracked()
-            .then(|| alignment_number(surface_offset))
+            .then(|| {
+                number(
+                    &surface_offset.get_untracked(),
+                    "Hauteur au-dessus du terrain",
+                )
+            })
             .transpose()?,
     })
 }
@@ -47,28 +52,34 @@ pub(super) fn PlacedObjectControls(
     let coordinates =
         [translation.x, translation.y, translation.z].map(|value| RwSignal::new(value.to_string()));
     let transform = placement.transform;
-    let source = format!(
-        "Source acceptée : asset {} · SHA-256 {}. Position, rotation et échelle sont une retouche absolue de ce placement {}, conservée lors des régénérations de zone. Verrou du placement entier : {}. Les champs sont un brouillon jusqu’à Appliquer ; ce hash ne prouve pas à lui seul la licence.",
-        placement.asset_id,
-        placement.asset_hash,
-        id,
-        if locked { "actif" } else { "inactif" }
-    );
     let pivot = super::pivot::PivotSettings::new(transform.translation_m);
     let grid_enabled = RwSignal::new(false);
     let grid_step = RwSignal::new("1".to_owned());
     let surface_enabled = RwSignal::new(false);
     let surface_offset = RwSignal::new("0".to_owned());
     let snap = move || snap_settings(grid_enabled, grid_step, surface_enabled, surface_offset);
-    let advanced = RwSignal::new(false);
+    let revision = Memo::new(move |_| {
+        state.with(|current| current.as_ref()?.zone_head.as_ref()?.content_hash().ok())
+    });
+    let derived_pin = Memo::new(move |_| {
+        state.with(|current| {
+            current
+                .as_ref()
+                .and_then(|current| current.zone_head.as_ref())
+                .and_then(|head| super::super::placements::derived_pin(head, id))
+        })
+    });
+    let dimensions = move || {
+        super::super::map_shelf::dimensions_for(revision.get()?, id)
+            .map(super::super::dimensions_label)
+    };
     let prepare = move |duplicate| -> Result<AuthoringRequest, String> {
-        let values = coordinates.map(|signal| signal.get_untracked().trim().parse::<f32>());
-        let [x, y, z] = values;
+        let [x, y, z] = coordinates;
         let mut target = transform;
         target.translation_m = Vec3::new(
-            x.map_err(|_| "X invalide")?,
-            y.map_err(|_| "Y invalide")?,
-            z.map_err(|_| "Z invalide")?,
+            number(&x.get_untracked(), "Position X")?,
+            number(&y.get_untracked(), "Altitude Y")?,
+            number(&z.get_untracked(), "Position Z")?,
         );
         target.validate().map_err(|e| e.to_string())?;
         if grid_enabled.get_untracked() || surface_enabled.get_untracked() {
@@ -94,79 +105,73 @@ pub(super) fn PlacedObjectControls(
         edit(state.get_untracked(), action)
     };
     view! {
-        <section on:input=move |_| crate::authoring_shortcuts::cancel_preview()
+        <section class="gold-placement-inspector" aria-label="Propriétés de l’instance"
+            on:input=move |_| crate::authoring_shortcuts::cancel_preview()
             on:change=move |_| crate::authoring_shortcuts::cancel_preview()>
-            <p>{format!("{} · ({:.2}, {:.2}, {:.2}) m · {}", name,
-                translation.x, translation.y, translation.z, if locked { "verrouillé" } else { "modifiable" })}</p>
-            <button on:click=move |_| super::super::placements::focus(id)>"Cadrer cet objet dans la carte"</button>
-            {physical_reference}
-            <Show when=move ||has_effect>
-                <super::super::source_graph_particles::SourceParticleControls
-                    target=super::super::source_graph_particles::ControlTarget::Placement(id)/>
-            </Show>
-            <div hidden=move || advanced.get()>
+            <header>
+                <h3>{name}</h3><span>{if locked { "Instance verrouillée" } else { "Cette instance" }}</span>
+                {move || dimensions().map(|value| view! {
+                    <span title="Enveloppe des parties visibles sur les axes de la zone">{format!("Encombrement X × Y × Z · {value}")}</span>
+                })}
+            </header>
+            <div class="gold-placement-actions">
+                <button on:click=move |_| super::super::placements::focus(id)>"Cadrer l’objet"</button>
+                <button on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::SetLocked { id, locked: !locked }))>{if locked { "Déverrouiller…" } else { "Verrouiller…" }}</button>
+            </div>
+            <details><summary>"Poignées sur la carte"</summary>
                 <super::gizmo::GizmoControls state=state id=id locked=locked pivot=pivot alignment=Callback::new(move |()| snap()) on_command=on_command/>
                 <button disabled=locked on:click=move |_| {
                     if let Err(error) = snap().and_then(|snap| super::drag::arm(state, id, snap, on_command)) {
                         on_command.run(Err(error));
                     }
                 }>"Déplacer sur le terrain"</button>
-                <p>"Glisser une poignée, puis Appliquer. Échap annule le geste."</p>
-                <div class="gold-subtools">
-                    <button on:click=move |_| on_command.run(prepare(true))>"Dupliquer"</button>
-                    <button disabled=locked on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::Remove { id }))>"Supprimer…"</button>
-                </div>
-                <p class="authoring-hint">"Copie ou suppression : un aperçu est présenté avant application."</p>
-                <button on:click=move |_| advanced.set(true)>"Réglages avancés →"</button>
-            </div>
-            <div class="gold-advanced-view" hidden=move || !advanced.get()>
-            <button on:click=move |_| advanced.set(false)>"← Retour à l’objet"</button>
-            <details><summary>"Position précise et duplication"</summary>
-                <p>"Coordonnées absolues en mètres. Rotation et échelle conservées. Une copie reçoit un nouvel identifiant et n’est pas verrouillée ; l’original reste intact."</p>
-                {coordinates.into_iter().zip(["X (m)", "Y (m)", "Z (m)"]).map(|(value, label)| view! {
+                <p class="authoring-hint">"Glisser, relâcher pour prévisualiser. Échap annule le geste."</p>
+            </details>
+            <div class="gold-placement-fields" role="group" aria-label="Position dans la zone">
+                {coordinates.into_iter().zip(["X (m)", "Altitude Y (m)", "Z (m)"]).map(|(value, label)| view! {
                     <label>{label}<input type="number" step="0.01" prop:value=move || value.get()
                         on:input=move |ev| value.set(event_target_value(&ev))/></label>
                 }).collect_view()}
-                <label><input type="checkbox" prop:checked=move || grid_enabled.get()
-                    on:change=move |ev| grid_enabled.set(event_target_checked(&ev))/>
-                    "Aligner X/Z sur la grille mondiale"</label>
-                <label>"Pas de grille (m)"<input type="number" min="0.01" max="128" step="0.01"
+            </div>
+            <details>
+                <summary>"Magnétisme et terrain"</summary>
+                <label><input type="checkbox" prop:checked=move || grid_enabled.get() on:change=move |ev| grid_enabled.set(event_target_checked(&ev))/>
+                    "Aligner X/Z sur la grille"</label>
+                <label hidden=move || !grid_enabled.get()>"Pas de grille (m)"<input type="number" min="0.01" max="128" step="0.01"
                     disabled=move || !grid_enabled.get() prop:value=move || grid_step.get()
                     on:input=move |ev| grid_step.set(event_target_value(&ev))/></label>
                 <label><input type="checkbox" prop:checked=move || surface_enabled.get()
                     on:change=move |ev| surface_enabled.set(event_target_checked(&ev))/>
-                    "Poser le pivot sur le terrain"</label>
-                <label>"Décalage depuis la surface (m)"<input type="number" step="0.01"
+                    "Suivre l’altitude du terrain"</label>
+                <label hidden=move || !surface_enabled.get()>"Hauteur au-dessus du terrain (m)"<input type="number" step="0.01"
                     disabled=move || !surface_enabled.get() prop:value=move || surface_offset.get()
                     on:input=move |ev| surface_offset.set(event_target_value(&ev))/></label>
-                <p>"Grille horizontale puis altitude du terrain. Alignement ponctuel : la position appliquée reste absolue après régénération. Aucun alignement automatique sur les autres objets."</p>
-                <button disabled=locked on:click=move |_| on_command.run(prepare(false))>"Prévisualiser le déplacement"</button>
-                <button disabled=locked on:click=move |_| {
-                    if let Err(error) = snap().and_then(|snap| super::drag::arm(state, id, snap, on_command)) {
-                        on_command.run(Err(error));
-                    }
-                }>"Déplacer cet objet par glissement sur le terrain"</button>
-                <p>"Glissement horizontal relatif : le pivot ne saute pas sous le pointeur. L’objet est prévisualisé au relâchement, puis Appliquer. Les options grille/surface ci-dessus s’appliquent ; sinon altitude conservée."</p>
-                <button on:click=move |_| on_command.run(prepare(true))>"Prévisualiser une copie à ces coordonnées"</button>
-                <p class="forge-wrap-content">{format!("Objet {id} · asset {} · contenu {}", placement.asset_id, placement.asset_hash)}</p>
+                <p class="authoring-hint" hidden=move || !surface_enabled.get()>"L’altitude du terrain remplace la valeur Y saisie."</p>
             </details>
-            <super::pivot::PivotControls settings=pivot/>
-            <super::replacement::ReplacementControls state=state id=id locked=locked catalog=catalog selected=selected busy=busy on_command=on_command/>
-            <super::path_array::PathArrayControls state=state source_id=id draft=path_array on_command=on_command/>
+            <button class="authoring-primary" disabled=locked on:click=move |_| on_command.run(prepare(false))>"Prévisualiser le déplacement"</button>
             <super::orientation::OrientationControls state=state id=id transform=transform locked=locked pivot=pivot on_command=on_command/>
-            <super::local_translation::LocalTranslationControls state=state id=id locked=locked alignment=Callback::new(move |()| snap()) on_command=on_command/>
-            <details><summary>"Provenance et conservation"</summary><p class="forge-wrap-content">{source}</p></details>
-            <button on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::SetLocked { id, locked: !locked }))>{if locked { "Prévisualiser le déverrouillage" } else { "Prévisualiser le verrouillage" }}</button>
-            <button disabled=locked on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::Remove { id }))>"Prévisualiser la suppression"</button>
+            <div class="gold-placement-actions">
+                <button on:click=move |_| on_command.run(prepare(true))>"Dupliquer à ces coordonnées…"</button>
+                <button disabled=locked on:click=move |_| on_command.run(edit(state.get_untracked(), PlacementEdit::Remove { id }))>"Supprimer…"</button>
             </div>
+            <details><summary>"Options de l’instance"</summary>
+                <super::pivot::PivotControls settings=pivot/>
+                <super::replacement::ReplacementControls state=state id=id locked=locked catalog=catalog selected=selected busy=busy on_command=on_command/>
+                <super::path_array::PathArrayControls state=state source_id=id draft=path_array on_command=on_command/>
+                <super::local_translation::LocalTranslationControls state=state id=id locked=locked alignment=Callback::new(move |()| snap()) on_command=on_command/>
+                {physical_reference}
+                <Show when=move || has_effect>
+                    <super::super::source_graph_particles::SourceParticleControls
+                        target=super::super::source_graph_particles::ControlTarget::Placement(id)/>
+                </Show>
+                <details><summary>"Référence du modèle"</summary>
+                    <p class="forge-wrap-content">{format!("Modèle {} · SHA-256 {}", placement.asset_id, placement.asset_hash)}</p>
+                    {move || derived_pin.get().map(|pin| view! {
+                        <p class="forge-wrap-content">{super::super::vault::derived_pin_summary(&pin)}</p>
+                        <p class="forge-wrap-content">{format!("Catalogue {} · contrat {}", pin.reference.catalog_revision, pin.reference.contract_revision)}</p>
+                    })}
+                </details>
+            </details>
         </section>
     }
-}
-
-fn alignment_number(signal: RwSignal<String>) -> Result<f32, String> {
-    signal
-        .get_untracked()
-        .trim()
-        .parse::<f32>()
-        .map_err(|_| "Paramètre d’alignement invalide".to_owned())
 }

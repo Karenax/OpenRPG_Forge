@@ -266,3 +266,73 @@ fn readiness_requires_exact_identity_and_live_entities_and_assets() {
     clear(&mut world);
     assert!(!ready(&world, hash, terrain, &ids));
 }
+
+#[test]
+fn streamed_terrain_gates_river_resources_on_exact_live_cells() {
+    use crate::cell_streaming::{CellStreamingStats, ProceduralCellStreamingPlugin};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let head = head();
+    let batch = PreparedAuthoringWater::prepare(&head).unwrap();
+    let terrain_hash = batch.terrain_hash();
+    let source_hash = batch.source_hash();
+    let plan =
+        Arc::new(forge_world::TerrainGenerationPlan::from_document(batch.terrain()).unwrap());
+    let policy = crate::StreamedTerrainPlugin::procedural_policy(&plan).unwrap();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin))
+        .insert_resource(Assets::<Mesh>::default())
+        .insert_resource(Assets::<StandardMaterial>::default())
+        .insert_resource(Assets::<VisualValleyWaterMaterial>::default())
+        .insert_resource(Assets::<crate::VisualValleyTerrainMaterial>::default())
+        .insert_resource(Assets::<Image>::default())
+        .init_resource::<AuthoringWaterState>()
+        .add_plugins(
+            ProceduralCellStreamingPlugin::new(
+                plan,
+                policy,
+                EntityId::deterministic("water-stream-test"),
+                StandardMaterial::default(),
+                [0.0, 0.0],
+            )
+            .unwrap()
+            .with_terrain_hlod(),
+        );
+    crate::sampled_terrain_physics::register(&mut app);
+    assert!(!terrain_accepted(app.world(), terrain_hash));
+    let before = PreparedAuthoringWater::prepare(&head).unwrap();
+    assert!(replace(app.world_mut(), source_hash, before).is_err());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !terrain_accepted(app.world(), terrain_hash) {
+        app.update();
+        assert!(
+            app.world()
+                .resource::<CellStreamingStats>()
+                .last_error
+                .is_none()
+        );
+        assert!(Instant::now() < deadline, "streaming did not synchronize");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!terrain_accepted(
+        app.world(),
+        head.base.terrain.content_hash().unwrap()
+    ));
+    replace(app.world_mut(), source_hash, batch).unwrap();
+    let ids: Vec<_> = head
+        .corrections
+        .rivers
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(ready(app.world(), source_hash, terrain_hash, &ids));
+    app.world_mut()
+        .resource_mut::<CellStreamingStats>()
+        .last_error = Some("controlled".into());
+    assert!(!ready(app.world(), source_hash, terrain_hash, &ids));
+}

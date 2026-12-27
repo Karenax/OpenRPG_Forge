@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, r'E:\CodexData\skills\openrpg-import-assets\scripts')
-candidate = Path(r'E:\OpenRPG_Forge\.build\asset-conversion\asset-import-guard-candidate-v65.py')
+scripts = Path.home() / '.codex/skills/openrpg-import-assets/scripts'
+sys.path.insert(0, str(scripts))
+candidate = scripts / 'asset_import.py'
 spec = importlib.util.spec_from_file_location('canonical_guard_candidate', candidate)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

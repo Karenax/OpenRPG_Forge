@@ -20,6 +20,7 @@ pub(super) fn CreatorControls(
     let surfaces = RwSignal::new(BTreeSet::<CreatorSurface>::new());
     let capabilities = RwSignal::new(BTreeSet::<GameplayCapability>::new());
     let creator_notice = super::draft::bind(
+        "editor.creator_controls.1",
         move || {
             (
                 "creator".into(),
@@ -131,6 +132,7 @@ fn RulesControls(
     let profile_id = RwSignal::new(String::new());
     let profile_version = RwSignal::new(String::new());
     let profile_notice = super::draft::bind(
+        "editor.creator_controls.2",
         move || {
             (
                 "profile".into(),
@@ -161,6 +163,7 @@ fn RulesControls(
         })
     };
     let rule_notice = super::draft::bind(
+        "editor.creator_controls.3",
         move || {
             (
                 rule_index.get().to_string(),

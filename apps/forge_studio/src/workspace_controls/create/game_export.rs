@@ -30,6 +30,7 @@ pub(super) fn GameExportControls(
         }
     });
     let status = RwSignal::new(String::new());
+    let active = RwSignal::new(None);
     let error = RwSignal::new(String::new());
     let previous_project = StoredValue::new(selected.get_untracked());
     Effect::new(move |_| {
@@ -69,6 +70,7 @@ pub(super) fn GameExportControls(
                     "Autoriser la redistribution du jeu"
                 </label>
             </Show>
+            <p>"Jeu avec son launcher et son installateur : exports/game-… dans l’espace auteur."</p>
             <button type="button" disabled=move || blocked.get() || controls.busy.get() || needs_save() || needs_review() || !has_game()
                 on:click=move |_| {
                     status.set(String::new());
@@ -96,13 +98,15 @@ pub(super) fn GameExportControls(
                     };
                     controls.busy.set(true);
                     status.set("Vérification du jeu, des médias et des composants…".into());
-                    wasm_bindgen_futures::spawn_local(report_export(request, controls.busy, status, error));
+                    let id = crate::export_cancel_ui::begin(active);
+                    wasm_bindgen_futures::spawn_local(report_export(request, controls.busy, status, error,active,id));
                 }>{move || if can_redistribute.get() && redistributable.get() {
                     "Créer les paquets redistribuables"
                 } else {
                     "Créer les paquets privés"
                 }}</button>
             </fieldset>
+            <crate::export_cancel_ui::CancelExport active=active status=status/>
             <Show when=move || !error.get().is_empty()><p role="alert">{move || error.get()}</p></Show>
             <output aria-live="polite">{move || status.get()}</output>
         </details>
@@ -122,8 +126,11 @@ async fn report_export(
     busy: RwSignal<bool>,
     status: RwSignal<String>,
     error: RwSignal<String>,
+    active: RwSignal<Option<u32>>,
+    id: u32,
 ) {
-    let result = export(&request).await;
+    let result = export(&request, id).await;
+    let _ = active.try_set(None);
     let _ = busy.try_set(false);
     match result {
         Ok(result) => {
@@ -139,14 +146,18 @@ async fn report_export(
             let _ = status.try_set(message);
         }
         Err(reason) => {
-            let _ = status.try_set(String::new());
-            let _ = error.try_set(format!("Export impossible : {reason}"));
+            if let Some(message) = crate::game_export_protocol::cancellation_message(&reason) {
+                let _ = status.try_set(message.to_owned());
+            } else {
+                let _ = status.try_set(String::new());
+                let _ = error.try_set(format!("Export impossible : {reason}"));
+            }
         }
     }
 }
 
-async fn export(request: &GameExportRequest) -> Result<GameExportResult, String> {
-    let arguments = js_sys::Object::new();
+async fn export(request: &GameExportRequest, id: u32) -> Result<GameExportResult, String> {
+    let arguments = crate::export_cancel_ui::arguments(id)?;
     js_sys::Reflect::set(
         &arguments,
         &JsValue::from_str("request"),

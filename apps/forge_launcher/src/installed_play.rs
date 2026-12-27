@@ -608,6 +608,10 @@ fn launch_at(
     launch_request(root, game, request, expected, expected_user_root)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Preflight, dispatch and child tracking stay under the same game lock"
+)]
 fn launch_request(
     root: &Path,
     game: &Mutex<GameProcess>,

@@ -218,9 +218,11 @@ impl FileWorkspaceSession {
         )
     }
 
-    pub fn module_content_hash(&self, module: ModuleId) -> Result<ContentHash, String> {
-        let (project, entry) = self
-            .session()
+    fn export_entry(
+        &self,
+        module: ModuleId,
+    ) -> Result<(&super::ProjectEntry, &super::ModuleEntry), String> {
+        self.session()
             .head()
             .projects
             .iter()
@@ -231,7 +233,11 @@ impl FileWorkspaceSession {
                     .find(|entry| entry.id == module)
                     .map(|entry| (project, entry))
             })
-            .ok_or("Module is absent from workspace")?;
+            .ok_or_else(|| "Module is absent from workspace".into())
+    }
+
+    pub fn module_content_hash(&self, module: ModuleId) -> Result<ContentHash, String> {
+        let (project, entry) = self.export_entry(module)?;
         module_revision_hash(
             project.id,
             module,
@@ -247,28 +253,11 @@ impl FileWorkspaceSession {
         primary_head: ContentHash,
         expected: ContentHash,
     ) -> Result<ModuleExportSnapshot, String> {
-        if self
-            .session()
-            .head()
-            .content_hash()
-            .map_err(|error| error.to_string())?
-            != expected
-        {
+        let head = self.session().head();
+        if head.content_hash().map_err(|error| error.to_string())? != expected {
             return Err("Module changed since the export was reviewed".into());
         }
-        let (project, entry) = self
-            .session()
-            .head()
-            .projects
-            .iter()
-            .find_map(|project| {
-                project
-                    .modules
-                    .iter()
-                    .find(|entry| entry.id == module)
-                    .map(|entry| (project, entry))
-            })
-            .ok_or("Module is absent from workspace")?;
+        let (project, entry) = self.export_entry(module)?;
         if !entry
             .zones
             .iter()
@@ -278,11 +267,40 @@ impl FileWorkspaceSession {
         }
         let mut remaining = 256 * 1024 * 1024;
         let mut zones = Vec::new();
+        let mut area_names = BTreeMap::new();
+        let mut door_names = BTreeMap::new();
+        let mut invalid_passage = None;
         let creator = self.module_creator(module)?;
         for reference in &entry.zones {
             let bytes = self.read_export_area(project.id, reference, remaining)?;
             remaining -= bytes.len();
             let zone = ZoneEditSession::from_archive_bytes(&bytes)?;
+            let head = zone.head();
+            area_names.insert(
+                reference.area_id,
+                head.corrections
+                    .name
+                    .as_ref()
+                    .unwrap_or(&head.base.terrain.name)
+                    .clone(),
+            );
+            for passage in entry.passages.iter().filter(|passage| {
+                passage.source == reference.area_id || passage.destination == reference.area_id
+            }) {
+                let gameplay = head.corrections.gameplay.as_deref();
+                if let Err(reason) = crate::module_package::passages::validate_area(
+                    std::slice::from_ref(passage),
+                    reference.area_id,
+                    gameplay,
+                ) {
+                    invalid_passage.get_or_insert((*passage, reason));
+                }
+                if passage.source == reference.area_id
+                    && let Some(door) = gameplay.and_then(|document| document.object(passage.door))
+                {
+                    door_names.insert((passage.source, passage.door), door.name.clone());
+                }
+            }
             if let Some(document) = zone.head().corrections.gameplay.as_deref() {
                 if document.module_id != module {
                     return Err("Area gameplay belongs to another module".into());
@@ -298,6 +316,25 @@ impl FileWorkspaceSession {
                 head_hash: reference.head_hash,
                 bytes,
             });
+        }
+        if let Some((passage, reason)) = invalid_passage {
+            let source = area_names
+                .get(&passage.source)
+                .map_or("Carte de départ absente", String::as_str);
+            let destination = area_names
+                .get(&passage.destination)
+                .map_or("Carte d’arrivée absente", String::as_str);
+            let door = door_names
+                .get(&(passage.source, passage.door))
+                .map_or("Porte absente", String::as_str);
+            let detail = match reason {
+                "passage area has no gameplay document" => "une carte ne contient plus de joueur",
+                _ => "la porte de départ est absente",
+            };
+            return Err(format!(
+                "Passage « {source} · {door} → {destination} » à réparer, {detail}. \
+                 Ouvrez Modules > Passages entre les cartes du module."
+            ));
         }
         let mut snapshot = ModuleExportSnapshot {
             module_id: module,

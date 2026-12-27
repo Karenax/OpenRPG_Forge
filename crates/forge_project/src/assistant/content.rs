@@ -4,13 +4,14 @@ use super::selection::SelectionScope;
 use crate::zone_authoring::{ZoneAuthoringHead, session::ZoneRequest};
 use forge_core::{CommandId, EntityId, Vec3};
 use forge_gameplay::{
-    ActorDefinition, ActorRole, CreatorSurface, DialogueDefinition, GameplayCapability,
-    GameplayDocument, ItemDefinition, NarrativeDefinition, ObjectDefinition, PlaceDefinition,
-    QuestDefinition, RulesProfile,
+    ActorDefinition, ActorRole, Condition, CreatorSurface, DialogueDefinition, DialogueEffect,
+    GameplayCapability, GameplayDocument, ItemDefinition, NarrativeDefinition, ObjectDefinition,
+    PlaceDefinition, QuestDefinition, QuestStatus, RulesProfile,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod keys;
 pub mod quest;
 pub(crate) mod schema;
 
@@ -181,11 +182,35 @@ impl ContentAddition {
         }
         self.append_to(&mut isolated)?;
         isolated.validate().map_err(|error| error.to_string())?;
+        self.check_quest_conditions()?;
         let mut candidate = source.clone();
         self.append_to(&mut candidate)?;
         // Duplicate identities (including nested IDs), incompatible profiles,
         // foreign references and invalid dialogue/quest graphs fail atomically.
         head.prepare_gameplay(Some(candidate), command)
+    }
+
+    fn check_quest_conditions(&self) -> Result<(), String> {
+        if let Some(narrative) = &self.narrative {
+            for flow in &narrative.quests {
+                for solution in &flow.solutions {
+                    if !allows_quest_status(&solution.condition, flow.quest, QuestStatus::Active) {
+                        return Err(format!(
+                            "La condition de la solution « {} » exclut une quête active.",
+                            solution.name
+                        ));
+                    }
+                }
+            }
+        }
+        for dialogue in &self.dialogues {
+            for node in &dialogue.nodes {
+                for choice in &node.choices {
+                    check_choice_transitions(choice)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_budget(&self) -> Result<(), String> {
@@ -283,5 +308,70 @@ impl ContentAddition {
             narrative.quests.extend(addition.quests.iter().cloned());
         }
         Ok(())
+    }
+}
+
+// Only rule out contradictions on this quest. Other predicates depend on play state.
+// A choice checks its condition once, then applies effects in authored order.
+// Never infer a different branch or alter a saved dialogue during review.
+fn check_choice_transitions(choice: &forge_gameplay::DialogueChoice) -> Result<(), String> {
+    let mut accepted = BTreeSet::new();
+    let mut finished = BTreeSet::new();
+    for effect in &choice.effects {
+        let (quest, required) = match effect {
+            DialogueEffect::AcceptQuest { quest } => {
+                if finished.contains(quest) || !accepted.insert(*quest) {
+                    return Err(format!(
+                        "Le choix « {} » ne peut pas accepter cette quête. Gardez une seule acceptation avant tout effet de fin.",
+                        choice.text
+                    ));
+                }
+                (*quest, QuestStatus::Available)
+            }
+            DialogueEffect::CompleteQuest { quest }
+            | DialogueEffect::CompleteQuestSolution { quest, .. }
+            | DialogueEffect::FailQuest { quest } => {
+                if !finished.insert(*quest) {
+                    return Err(format!(
+                        "Le choix « {} » termine deux fois la même quête. Gardez un seul effet de fin pour cette quête.",
+                        choice.text
+                    ));
+                }
+                if accepted.contains(quest) {
+                    // Its initial state was checked at acceptance.
+                    continue;
+                }
+                (*quest, QuestStatus::Active)
+            }
+            _ => continue,
+        };
+        if !allows_quest_status(&choice.condition, quest, required) {
+            return Err(format!(
+                "Le choix « {} » bloque la quête. Autorisez l’état « {} » dans sa condition.",
+                choice.text,
+                required.label()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn allows_quest_status(
+    condition: &Condition,
+    quest: EntityId,
+    status: QuestStatus,
+) -> bool {
+    match condition {
+        Condition::Quest {
+            quest: target,
+            status: required,
+        } => *target != quest || *required == status,
+        Condition::All { conditions } => conditions
+            .iter()
+            .all(|c| allows_quest_status(c, quest, status)),
+        Condition::Any { conditions } => conditions
+            .iter()
+            .any(|c| allows_quest_status(c, quest, status)),
+        _ => true,
     }
 }

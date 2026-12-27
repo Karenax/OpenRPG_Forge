@@ -639,3 +639,352 @@ fn a_recurrent_encounter_requires_future_calendar_occurrences() {
     document.simulation.as_mut().unwrap().events[0].repeat_every_minutes = None;
     assert!(document.validate().is_err());
 }
+
+#[test]
+fn rpg25_solo_suspension_compared_with_continuous_encounter() {
+    // Test harness only: withholding frames models a suspended solo simulation.
+    // It does not activate or validate a product pause or a server protocol.
+    let mut baseline = None;
+    for trial in 1..=3 {
+        let mut paused = prepared(fixture());
+        let mut continuous = prepared(fixture());
+        protect(&mut paused).unwrap();
+        protect(&mut continuous).unwrap();
+        step(&mut paused, 50_000_000);
+        step(&mut continuous, 50_000_000);
+        let frozen = paused.save_bytes().unwrap();
+        // The continuous driver advances two seconds explicitly; this does not
+        // measure real decision time or the product scheduler.
+        let mut continuous_expirations = 0;
+        for _ in 0..20 {
+            continuous_expirations += step(&mut continuous, 100_000_000)
+                .events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::TimedEffectEnded {
+                            reason: EffectEndReason::Expired,
+                            ..
+                        }
+                    )
+                })
+                .count();
+        }
+        assert_eq!(paused.save_bytes().unwrap(), frozen);
+        assert_eq!(paused.state().tick, 1);
+        assert_eq!(
+            paused.state().simulation.as_ref().unwrap().elapsed_ns,
+            50_000_000
+        );
+        assert_eq!(continuous.state().tick, 21);
+        assert_eq!(
+            continuous.state().simulation.as_ref().unwrap().elapsed_ns,
+            2_050_000_000
+        );
+        assert_eq!(paused.effective_attack_protection(id("player")), Some(13));
+        assert_eq!(
+            continuous.effective_attack_protection(id("player")),
+            Some(3)
+        );
+        assert_eq!(continuous_expirations, 1);
+        let attack = GameAction::Attack {
+            target: id("player"),
+        };
+        let paused_attack = act_as(&mut paused, id("enemy"), attack.clone()).unwrap();
+        let continuous_attack = act_as(&mut continuous, id("enemy"), attack).unwrap();
+        assert_eq!(paused.state().actors[&id("player")].vitality, 93);
+        assert_eq!(continuous.state().actors[&id("player")].vitality, 83);
+        let before_retry = paused.save_bytes().unwrap();
+        assert_eq!(
+            paused
+                .execute(&paused_attack.request, ActionObservation::default())
+                .unwrap(),
+            paused_attack
+        );
+        assert_eq!(paused.save_bytes().unwrap(), before_retry);
+        for game in [&paused, &continuous] {
+            assert_eq!(game.state().actors[&id("enemy")].vitality, 1000);
+            assert_eq!(game.state().actors[&id("player")].stamina, 95);
+            assert_eq!(game.state().actors[&id("player")].inventory[&id("herb")], 7);
+        }
+        let expiry = step(&mut paused, 50_000_000);
+        assert_eq!(
+            expiry
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameplayEvent::TimedEffectEnded {
+                        reason: EffectEndReason::Expired,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(paused.effective_attack_protection(id("player")), Some(3));
+        let result = (
+            paused.save_bytes().unwrap(),
+            continuous.save_bytes().unwrap(),
+        );
+        if let Some(expected) = &baseline {
+            assert_eq!(&result, expected);
+        } else {
+            baseline = Some(result);
+        }
+        println!(
+            "RPG-25 trial={trial} paused_attack={:?} continuous_attack={:?} paused_expiry={:?}",
+            paused_attack.events, continuous_attack.events, expiry.events
+        );
+    }
+}
+
+fn gear_document() -> GameplayDocument {
+    let source = fixture();
+    let mut charm = source.item(id("herb")).unwrap().clone();
+    charm.rules = Some(ItemRules {
+        version: 1,
+        equipment: Some(EquipmentDefinition {
+            slot: EquipmentSlot::Accessory,
+            attack_protection_bonus: 4,
+            required_ability: Some(id("protect")),
+        }),
+        unit_price: None,
+    });
+    source.with_item_definition(charm).unwrap()
+}
+
+fn wear_charm(equip: bool) -> GameAction {
+    GameAction::SetEquipment {
+        slot: EquipmentSlot::Accessory,
+        item: equip.then(|| id("herb")),
+    }
+}
+
+#[test]
+fn equipment_and_timed_protection_have_independent_causes_across_resume() {
+    let source = gear_document();
+    let player = id("player");
+    let mut game = prepared(source.clone());
+    let observe = |g: &GameSession, bonus: u32| {
+        assert_eq!(g.document().actor(player).unwrap().protection, 3);
+        assert_eq!(g.effective_attack_protection(player), Some(3 + bonus));
+        assert_eq!(g.effective_attack_protection(id("enemy")), Some(0));
+    };
+    observe(&game, 0);
+    let equip = act(&mut game, wear_charm(true)).unwrap();
+    assert_eq!(game.state().actors[&player].inventory[&id("herb")], 8);
+    observe(&game, 4);
+    protect(&mut game).unwrap();
+    observe(&game, 14);
+    let bytes = game.save_bytes().unwrap();
+    let mut game = GameSession::resume(source.clone(), game.source_hash(), &bytes, false).unwrap();
+    observe(&game, 14);
+    let removal = act(&mut game, wear_charm(false)).unwrap();
+    let after = game.state().clone();
+    assert_eq!(
+        game.execute(&removal.request, ActionObservation::default())
+            .unwrap(),
+        removal
+    );
+    assert_eq!(
+        game.execute(&equip.request, ActionObservation::default())
+            .unwrap(),
+        equip
+    );
+    assert!(act(&mut game, wear_charm(false)).is_err());
+    assert_eq!(game.state(), &after);
+    observe(&game, 10);
+    step(&mut game, 100_000_000);
+    observe(&game, 0);
+    let after = game.save_bytes().unwrap();
+    let restored = GameSession::resume(source.clone(), game.source_hash(), &after, false).unwrap();
+    observe(&restored, 0);
+    assert_eq!(restored.save_bytes().unwrap(), after);
+
+    let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    tampered["state"]["actors"][player.to_string()]
+        .as_object_mut()
+        .unwrap()
+        .remove("equipped");
+    tampered["state_hash"] = json!(forge_core::canonical_json_sha256(&tampered["state"]).unwrap());
+    assert!(
+        GameSession::resume(
+            source,
+            game.source_hash(),
+            &serde_json::to_vec(&tampered).unwrap(),
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn equipment_requires_ownership_slot_and_skill_then_releases_the_last_unit() {
+    let mut source = gear_document();
+    let mut empty = session(source.clone());
+    assert!(act(&mut empty, wear_charm(true)).is_err());
+    let mut unskilled = source.clone();
+    unskilled
+        .simulation
+        .as_mut()
+        .unwrap()
+        .actor_abilities
+        .remove(&id("player"));
+    assert!(act(&mut prepared(unskilled), wear_charm(true)).is_err());
+    source.objects[0].kind = ObjectKind::Pickup {
+        item: id("herb"),
+        quantity: 1,
+    };
+    let mut game = prepared(source.clone());
+    let before = game.state().clone();
+    assert!(
+        act(
+            &mut game,
+            GameAction::SetEquipment {
+                slot: EquipmentSlot::Head,
+                item: Some(id("herb"))
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(game.state(), &before);
+    act(&mut game, wear_charm(true)).unwrap();
+    protect(&mut game).unwrap();
+    assert!(game.state().actors[&id("player")].equipped.is_empty());
+    assert_eq!(game.effective_attack_protection(id("player")), Some(13));
+    let bytes = game.save_bytes().unwrap();
+    assert_eq!(
+        GameSession::resume(source.clone(), game.source_hash(), &bytes, false)
+            .unwrap()
+            .state(),
+        game.state()
+    );
+    let mut bad = source.items[0].clone();
+    bad.rules.as_mut().unwrap().version += 1;
+    assert!(source.with_item_definition(bad).is_err());
+    let mut bad = source.items[0].clone();
+    bad.rules
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap()
+        .required_ability = Some(id("absent"));
+    assert!(source.with_item_definition(bad).is_err());
+    let legacy = fixture();
+    assert!(legacy.items[0].rules.is_none());
+    assert!(
+        serde_json::to_value(&legacy.items[0])
+            .unwrap()
+            .get("rules")
+            .is_none()
+    );
+    let old = prepared(legacy);
+    let old_save = old.save_bytes().unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&old_save).unwrap();
+    assert_eq!(value["version"], 5);
+    assert!(
+        value["state"]["actors"][id("player").to_string()]
+            .get("equipped")
+            .is_none()
+    );
+}
+
+#[test]
+fn solo_v2_carries_equipment_both_ways_and_rejects_missing_ability_atomically() {
+    let source = gear_document();
+    let mut origin = prepared(source.clone());
+    act(&mut origin, wear_charm(true)).unwrap();
+    let mut target_document = source.clone();
+    target_document.area_id = AreaId::deterministic("temporal/other-zone");
+    let mut incompatible = target_document.clone();
+    incompatible
+        .simulation
+        .as_mut()
+        .unwrap()
+        .actor_abilities
+        .get_mut(&id("player"))
+        .unwrap()
+        .retain(|ability| *ability != id("protect"));
+    let mut denied = session(incompatible);
+    let before_origin = origin.state().clone();
+    let before_denied = denied.state().clone();
+    assert!(origin.carry_linked_solo_v2(&mut denied, 1).is_err());
+    assert_eq!(origin.state(), &before_origin);
+    assert_eq!(denied.state(), &before_denied);
+
+    let mut mismatched = target_document.clone();
+    mismatched
+        .items
+        .iter_mut()
+        .find(|item| item.id == id("herb"))
+        .unwrap()
+        .rules
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap()
+        .attack_protection_bonus += 1;
+    let mut denied = session(mismatched);
+    let before_denied = denied.state().clone();
+    assert!(origin.carry_linked_solo_v2(&mut denied, 1).is_err());
+    assert_eq!(origin.state(), &before_origin);
+    assert_eq!(denied.state(), &before_denied);
+
+    let mut limited = target_document.clone();
+    limited
+        .actors
+        .iter_mut()
+        .find(|actor| actor.id == id("player"))
+        .unwrap()
+        .inventory_capacity = 4;
+    let mut denied = session(limited);
+    let before_denied = denied.state().clone();
+    assert!(origin.carry_linked_solo_v2(&mut denied, 1).is_err());
+    assert_eq!(origin.state(), &before_origin);
+    assert_eq!(denied.state(), &before_denied);
+
+    let mut target = session(target_document);
+    let before_target = target.state().clone();
+    assert!(origin.carry_linked_solo_v2(&mut target, 0).is_err());
+    assert_eq!(origin.state(), &before_origin);
+    assert_eq!(target.state(), &before_target);
+    let first = origin
+        .carry_linked_solo_v2(&mut target, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first
+            .equipment
+            .as_ref()
+            .unwrap()
+            .get(&EquipmentSlot::Accessory),
+        Some(&id("herb"))
+    );
+    assert!(origin.state().actors[&id("player")].inventory.is_empty());
+    assert!(origin.state().actors[&id("player")].equipped.is_empty());
+    assert_eq!(
+        target.state().actors[&id("player")]
+            .equipped
+            .get(&EquipmentSlot::Accessory),
+        Some(&id("herb"))
+    );
+    target
+        .carry_linked_solo_v2(&mut origin, 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        origin.state().actors[&id("player")].inventory[&id("herb")],
+        8
+    );
+    assert_eq!(
+        origin.state().actors[&id("player")]
+            .equipped
+            .get(&EquipmentSlot::Accessory),
+        Some(&id("herb"))
+    );
+    assert!(target.state().actors[&id("player")].inventory.is_empty());
+}

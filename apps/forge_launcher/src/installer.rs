@@ -143,6 +143,43 @@ fn rejection(reason: impl std::fmt::Display) -> LauncherResponse {
     }
 }
 
+/// Refuse only when the measured free space is below the declared payload
+/// lower bound. An unavailable query or estimate leaves the existing
+/// transaction's own safe errors in charge.
+fn ensure_disk_space(plan: &CandidateInstall) -> Result<(), String> {
+    let Some(available) = available_bytes(plan.root()) else {
+        return Ok(());
+    };
+    let Ok(required) = plan.staged_payload_lower_bound() else {
+        return Ok(());
+    };
+    match insufficient_space_message(available, required) {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
+}
+
+fn insufficient_space_message(available: u64, required: u64) -> Option<String> {
+    (available < required).then(|| {
+        format!(
+            "Espace disque insuffisant : {required} octets requis, {available} disponibles. Libérez de l’espace sur ce disque puis réessayez."
+        )
+    })
+}
+
+#[cfg(all(windows, feature = "standalone"))]
+fn available_bytes(destination: &Path) -> Option<u64> {
+    let directory = destination.ancestors().find(|path| path.is_dir())?;
+    let mut free = 0_u64;
+    winsafe::GetDiskFreeSpaceEx(Some(directory.to_str()?), Some(&mut free), None, None).ok()?;
+    Some(free)
+}
+
+#[cfg(not(all(windows, feature = "standalone")))]
+fn available_bytes(_destination: &Path) -> Option<u64> {
+    None
+}
+
 fn entry_status(plan: &CandidateInstall) -> (Option<String>, Option<String>) {
     match plan.player_entry_status() {
         Ok(forge_delivery::install::PlayerEntryStatus::Ready) => {
@@ -212,6 +249,9 @@ pub(super) fn prepare(state: &Mutex<Installer>, destination: &str) -> LauncherRe
             return Err("Les fichiers du jeu ont changé. Vérifiez-les à nouveau.".to_owned());
         }
         let already_installed = plan.is_current()?;
+        if !already_installed {
+            ensure_disk_space(&plan)?;
+        }
         let (entry, entry_error) = if already_installed {
             entry_status(&plan)
         } else {
@@ -247,6 +287,7 @@ pub(super) fn apply(state: &Mutex<Installer>) -> LauncherResponse {
             .prepared
             .as_ref()
             .ok_or("Vérifiez à nouveau l’installation.")?;
+        ensure_disk_space(plan)?;
         if let Err(error) = game_builder::apply_candidate_install(plan) {
             state.prepared = None;
             return Err(format!(
@@ -371,6 +412,16 @@ mod tests {
                 .is_some()
         );
         assert!(durable_route(&entry, &[OsString::from("--unexpected")], |_, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn space_preflight_refuses_only_below_the_required_bytes() {
+        assert!(insufficient_space_message(4096, 1024).is_none());
+        assert!(insufficient_space_message(1024, 1024).is_none());
+        let message = insufficient_space_message(1023, 1024).unwrap();
+        assert!(message.contains("Espace disque insuffisant"));
+        assert!(message.contains("1024 octets requis"));
+        assert!(message.contains("1023 disponibles"));
     }
 
     #[test]

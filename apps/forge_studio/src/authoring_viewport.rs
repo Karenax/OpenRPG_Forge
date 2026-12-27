@@ -1,4 +1,6 @@
 //! Isolated authoring viewport: never labels the proof valley as the edited zone.
+pub(crate) mod npc_markers;
+
 use bevy::prelude::*;
 use forge_core::ContentHash;
 use forge_project::TerrainDocument;
@@ -73,10 +75,18 @@ pub fn AuthoringWorkspace() -> impl IntoView {
     provide_context(active_tool);
     let atelier = super::atelier_ui::Link::new();
     provide_context(atelier);
+    let documents = super::authoring_documents::DocumentNavigation::new();
+    provide_context(documents);
+    provide_context(super::authoring_gameplay::GameplayNavigation::new());
+    let map_npcs = super::authoring_gameplay::MapNpcNavigation::new();
+    provide_context(map_npcs);
     super::authoring_shortcuts::listen_workspace();
     let (status, set_status) =
         signal("Créer, ouvrir ou relire une session pour afficher son terrain.".to_owned());
     provide_context(status);
+    provide_context(super::authoring_assets::ModelPaletteOpen(RwSignal::new(
+        false,
+    )));
     STATUS.with(|slot| slot.replace(Some(set_status)));
     on_cleanup(move || {
         STATUS.with(|slot| {
@@ -87,6 +97,7 @@ pub fn AuthoringWorkspace() -> impl IntoView {
     });
     view! {
         <main class="authoring-shell" data-game-paused=move || super::authoring_native_game::paused().to_string()
+            data-authoring-document=move || documents.active.get().key()
             data-dual-screen=move || atelier.open.get().to_string()
             data-map-only=move || atelier.map_only.get().to_string()
             on:mousemove=move |event| super::authoring_assets::catalog_drop::motion(&event)
@@ -113,7 +124,8 @@ pub fn AuthoringWorkspace() -> impl IntoView {
                     inert=super::authoring_native_game::paused>
                     <super::authoring_controls::AuthoringControls/>
                 </aside>
-                <section class="authoring-view" id="studio-authoring-view" tabindex="-1" aria-label="Terrain édité">
+                <section class="authoring-view" id="studio-authoring-view" tabindex="-1" aria-label="Terrain édité"
+                    hidden=move || documents.active.get() != super::authoring_documents::DocumentKind::Map>
                     <super::authoring_camera::CameraControls/>
                     <details class="gold-view-settings"><summary>"Affichage et diagnostics"</summary>
                     <super::authoring_render_metrics::ViewportMetrics/>
@@ -131,28 +143,8 @@ pub fn AuthoringWorkspace() -> impl IntoView {
                     <super::authoring_compass::CompassHud/>
                     <super::authoring_compass::AxisHud/>
                     <super::authoring_assets::placements::gizmo::HandlesHud/>
-                <canvas id="forge-authoring-canvas" tabindex="0" aria-label="Vue 3D de la carte" aria-describedby="forge-camera-help"
-                    on:mousemove=move |event| {
-                        super::authoring_assets::placements::gizmo::pointer(&event, super::authoring_assets::placements::gizmo::Phase::Move);
-                        super::authoring_camera::motion(&event);
-                        super::authoring_brush_pointer::observe(&event, false);
-                    }
-                    on:mousedown=move |event| {
-                        super::authoring_path_guides::press(&event);
-                        super::authoring_assets::placements::gizmo::pointer(&event, super::authoring_assets::placements::gizmo::Phase::Down);
-                        super::authoring_camera::press(&event);
-                        super::authoring_brush_pointer::press(&event);
-                    }
-                    on:mouseup=move |event| {
-                        super::authoring_assets::placements::gizmo::pointer(&event, super::authoring_assets::placements::gizmo::Phase::Up);
-                        super::authoring_brush_pointer::release(&event);
-                    }
-                    on:mouseleave=move |_| suspend_tools()
-                    on:blur=move |_| suspend_tools()
-                    on:wheel=move |event| super::authoring_camera::wheel(&event)
-                    on:contextmenu=move |event| event.prevent_default()
-                    on:click=move |event| super::authoring_brush_pointer::observe(&event, true)
-                    on:keydown=move |event| canvas_key(&event)></canvas>
+                    <MapCanvas/>
+                    <npc_markers::MapNpcMarkers visible=map_npcs.visible on_open=map_npcs.open documents/>
                     </div>
                 </section>
             </div>
@@ -160,11 +152,67 @@ pub fn AuthoringWorkspace() -> impl IntoView {
     }
 }
 
-fn canvas_key(event: &web_sys::KeyboardEvent) {
+#[component]
+fn MapCanvas() -> impl IntoView {
+    use super::authoring_assets::placements::gizmo::{Phase, pointer};
+    use super::{authoring_brush_pointer, authoring_camera, authoring_path_guides};
+
+    let palette_open = expect_context::<super::authoring_assets::ModelPaletteOpen>().0;
+    view! {
+        <canvas id="forge-authoring-canvas" tabindex="0" aria-label="Vue 3D de la carte" aria-describedby="forge-camera-help"
+            on:mousemove=move |event| {
+                authoring_camera::motion(&event);
+                if palette_open.get_untracked() {
+                    return;
+                }
+                npc_markers::hover(&event);
+                pointer(&event, Phase::Move);
+                authoring_brush_pointer::observe(&event, false);
+            }
+            on:mousedown=move |event| {
+                if event.button() == 0 && palette_open.get_untracked() {
+                    event.prevent_default();
+                    return;
+                }
+                if authoring_brush_pointer::ready_for_tool()
+                    && !authoring_brush_pointer::placement_owns_primary_click() {
+                    authoring_path_guides::press(&event);
+                    pointer(&event, Phase::Down);
+                }
+                authoring_camera::press(&event);
+                authoring_brush_pointer::press(&event);
+                npc_markers::begin_click(&event);
+            }
+            on:mouseup=move |event| {
+                if palette_open.get_untracked() {
+                    return;
+                }
+                pointer(&event, Phase::Up);
+                authoring_brush_pointer::release(&event);
+            }
+            on:mouseleave=move |event| {
+                npc_markers::leave(&event);
+                suspend_tools();
+            }
+            on:blur=move |_| suspend_tools()
+            on:wheel=move |event| authoring_camera::wheel(&event)
+            on:contextmenu=move |event| event.prevent_default()
+            on:click=move |event| {
+                if !palette_open.get_untracked() && !npc_markers::open_at(&event) {
+                    authoring_brush_pointer::observe(&event, true);
+                }
+            }
+            on:keydown=move |event| canvas_key(&event, palette_open.get_untracked())></canvas>
+    }
+}
+
+fn canvas_key(event: &web_sys::KeyboardEvent, palette_open: bool) {
     if super::authoring_camera::key(event) {
         return;
     }
-    if !event.ctrl_key()
+    if !palette_open
+        && !super::authoring_brush_pointer::placement_owns_primary_click()
+        && !event.ctrl_key()
         && !event.alt_key()
         && !event.meta_key()
         && super::authoring_paths::drawing_key(&event.key())
@@ -312,6 +360,8 @@ fn launch_viewport(terrain: TerrainDocument) {
         .with_automation(forge_engine::RuntimeAutomation::default());
     wasm_bindgen_futures::spawn_local(async move {
         let mut app = App::new();
+        super::authoring_geometry_diagnostics::install(&mut app);
+        super::authoring_camera_diagnostic::install(&mut app);
         super::authoring_assets::preview::register(&mut app);
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {

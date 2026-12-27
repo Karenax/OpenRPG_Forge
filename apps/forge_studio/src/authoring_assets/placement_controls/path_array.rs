@@ -131,7 +131,7 @@ pub(super) fn PathArrayControls(
     };
     view! {
         <details><summary>"Répéter sur un tracé · clôture ou mur"</summary>
-            <p>"Copie cet objet à intervalles réguliers en conservant son asset épinglé, son échelle et son inclinaison. L’axe X suit la direction du tracé ; ajuster l’angle pour le module choisi. Le pivot est posé sur le terrain effectif."</p>
+            <p>"Copie l’objet à intervalles réguliers, avec son modèle, son échelle et son inclinaison. L’axe X suit le tracé ; ajustez l’angle selon le module. Le pivot suit le terrain."</p>
             <label>"Tracé accepté"<select prop:value=move || path.get() on:change=move |ev| path.set(event_target_value(&ev))>
                 <option value="">"Choisir…"</option>
                 {move || state.get().and_then(|s| s.zone_head).and_then(|h| h.corrections.paths).unwrap_or_default().into_iter().map(|p| view! {
@@ -142,7 +142,7 @@ pub(super) fn PathArrayControls(
                 <label>{label}<input type="number" step="0.1" prop:value=move || value.get() on:input=move |ev| value.set(event_target_value(&ev))/></label>
             }).collect_view()}
             <button on:click=move |_| on_command.run(prepare())>"Examiner la rangée d’objets"</button>
-            <p>"Maximum 256 copies par opération. Examiner puis Appliquer : une seule annulation. L’original reste intact, les copies sont modifiables séparément et restent fixes après régénération. Le pas est à adapter à la longueur du module ; ni raccord automatique des angles ni étirement des panneaux."</p>
+            <p>"Au plus 256 copies par opération. Examinez puis appliquez ; une seule annulation retire les copies. L’original reste intact et les copies restent modifiables et fixes après régénération. Adaptez le pas au module : les angles ne sont pas raccordés et les panneaux ne sont pas étirés."</p>
         </details>
     }
 }

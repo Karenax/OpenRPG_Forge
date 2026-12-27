@@ -10,6 +10,7 @@ use std::{io::Read, net::IpAddr, time::Duration};
 #[derive(Clone)]
 pub struct NativeProvider {
     endpoint: Url,
+    models_endpoint: Url,
     model: String,
     kind: ApiKind,
     api_key: Option<String>,
@@ -52,6 +53,8 @@ impl NativeProvider {
         }) {
             return Err("Invalid native provider credential".into());
         }
+        let mut models_endpoint = endpoint.clone();
+        models_endpoint.set_path(&format!("{}/models", endpoint.path().trim_end_matches('/')));
         let suffix = match kind {
             ApiKind::ChatCompletions => "chat/completions",
             ApiKind::Responses => "responses",
@@ -70,6 +73,7 @@ impl NativeProvider {
             .map_err(|_| "Cannot initialize native provider transport")?;
         Ok(Self {
             endpoint,
+            models_endpoint,
             model: model.into(),
             kind,
             api_key,
@@ -81,6 +85,57 @@ impl NativeProvider {
     #[must_use]
     pub fn destination(&self) -> &str {
         self.endpoint.as_str()
+    }
+
+    #[must_use]
+    pub fn models_destination(&self) -> &str {
+        self.models_endpoint.as_str()
+    }
+
+    /// Discovery only. No project data or generation request is sent.
+    pub fn test_connection(&self) -> Result<(), String> {
+        let mut request = self
+            .client
+            .get(self.models_endpoint.clone())
+            .timeout(Duration::from_secs(10));
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key);
+        }
+        let response = request
+            .send()
+            .map_err(|_| "Connexion impossible. Vérifiez l’adresse et le service.".to_owned())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Découverte des modèles indisponible (HTTP {}). Vérifiez les réglages ou la prise en charge de /models.",
+                response.status().as_u16()
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_PROVIDER_RESPONSE_BYTES as u64)
+        {
+            return Err("Liste des modèles trop volumineuse.".into());
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_PROVIDER_RESPONSE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Lecture de la liste des modèles interrompue.")?;
+        if bytes.len() > MAX_PROVIDER_RESPONSE_BYTES {
+            return Err("Liste des modèles trop volumineuse.".into());
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| "Liste des modèles non reconnue.")?;
+        let models = value["data"]
+            .as_array()
+            .ok_or("Liste des modèles non reconnue.")?;
+        if !models
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(self.model.as_str()))
+        {
+            return Err("Modèle absent de la liste annoncée. Vérifiez son nom ou la disponibilité de la découverte.".into());
+        }
+        Ok(())
     }
 
     /// Long, explicitly budgeted plans need more time, especially with reasoning.

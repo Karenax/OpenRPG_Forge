@@ -31,7 +31,8 @@
         "decorations": true,
         "transparent": false,
         "shadow": true,
-        "backgroundColor": "#071b1b"
+        "backgroundColor": "#071b1b",
+        "zoomHotkeysEnabled": true
       }
     ],
     "security": {

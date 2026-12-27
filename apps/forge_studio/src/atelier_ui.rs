@@ -98,12 +98,14 @@ pub(super) struct MainBindings {
     pub status: RwSignal<String>,
     pub active: RwSignal<AuthoringTab>,
     pub preview: RwSignal<Option<forge_project::authoring::AuthoringRequest>>,
+    pub model_palette_open: Option<RwSignal<bool>>,
     pub path: RwSignal<String>,
     pub river: RwSignal<String>,
     pub building: RwSignal<String>,
     pub vegetation: RwSignal<String>,
     pub placement: RwSignal<Option<forge_core::EntityId>>,
     pub busy: RwSignal<bool>,
+    pub documents: Option<crate::authoring_documents::DocumentNavigation>,
     pub send: Callback<Result<forge_project::authoring::AuthoringRequest, String>>,
 }
 
@@ -172,6 +174,7 @@ pub(super) fn bind_main(bindings: MainBindings) {
                     .as_ref()
                     .and_then(|s| s.document.as_ref())
                     .map_or_else(|| "Aucune zone ouverte".into(), |d| d.name.clone()),
+                zone_open: session.as_ref().is_some_and(|s| s.document.is_some()),
                 dirty: session.as_ref().is_some_and(|s| s.dirty),
                 items,
                 ..Snapshot::default()
@@ -314,6 +317,7 @@ fn inspector_snapshot(
         let placement = crate::authoring_assets::objects::lookup(head, selected).ok()?;
         Some(crate::atelier_drafts::ObjectInspector {
             scope: crate::atelier_drafts::DraftScope {
+                project: head.base.terrain.project_id.to_string(),
                 area: head.base.terrain.area_id.to_string(),
                 object: placement.id.to_string(),
                 base_hash: head.content_hash().ok()?.to_string(),
@@ -328,6 +332,19 @@ fn inspector_snapshot(
 }
 
 fn apply_intent(bindings: MainBindings, link: Link, intent: Intent) {
+    if matches!(
+        &intent,
+        Intent::Topic { .. }
+            | Intent::Select { .. }
+            | Intent::CatalogSelect { .. }
+            | Intent::MapOnly { .. }
+    ) && let Some(documents) = bindings.documents
+    {
+        documents.back_to_map();
+        if !matches!(&intent, Intent::MapOnly { .. }) {
+            documents.reveal_panels();
+        }
+    }
     if !matches!(&intent, Intent::MapOnly { .. }) {
         crate::authoring_brush_pointer::cancel();
     }
@@ -355,8 +372,16 @@ fn apply_intent(bindings: MainBindings, link: Link, intent: Intent) {
             }
         }
         Intent::Topic { index } => {
-            if let Some(tab) = AuthoringTab::ALL.get(usize::from(index)) {
+            if let Some(tab) = AuthoringTab::ALL.get(usize::from(index))
+                && tab.available(bindings.state.with_untracked(|state| {
+                    state.as_ref().is_some_and(|state| state.document.is_some())
+                }))
+            {
                 bindings.active.set(*tab);
+            } else {
+                bindings
+                    .status
+                    .set("Ouvrir une carte pour accéder à cet outil.".into());
             }
         }
         Intent::MapOnly { enabled } => link.map_only.set(enabled),
@@ -470,10 +495,11 @@ pub(super) fn SecondaryWorkspace() -> impl IntoView {
                             on:click=move |_|submit.run(Intent::Select {key:key.clone()})>{item.label}</button></li>}
                     }).collect_view()}}</ul>
                 </aside>
-                <section class="atelier-secondary-tools" id="studio-secondary-tools" tabindex="-1" aria-label="Outils de l’atelier"><span class="atelier-eyebrow">"ESPACES DE TRAVAIL"</span><h2>"Un monde, deux écrans."</h2>
-                    <p>"Choisissez un sujet ici : ses réglages s’ouvrent dans le panneau latéral de la carte. Le bouton Carte seule peut masquer ou réafficher ces panneaux."</p>
+                <section class="atelier-secondary-tools" id="studio-secondary-tools" tabindex="-1" aria-label="Outils de l’atelier"><h2>"Outils de la carte"</h2>
+                    <p>"Les réglages s’ouvrent sur l’écran principal."</p>
                     <div class="atelier-topic-grid">{AuthoringTab::ALL.into_iter().map(move |tab|view! {
-                        <button aria-pressed=move ||(reply.get().snapshot.topic==tab as u8).to_string() on:click=move |_|submit.run(Intent::Topic {index:tab as u8})><span>{tab.label()}</span><small>"Ouvrir le panneau"</small></button>
+                        <button disabled=move || !tab.available(reply.get().snapshot.zone_open)
+                            aria-pressed=move ||(reply.get().snapshot.topic==tab as u8).to_string() on:click=move |_|submit.run(Intent::Topic {index:tab as u8})><span>{tab.label()}</span></button>
                     }).collect_view()}</div>
                     <h2 class="atelier-library-heading">"Modèles disponibles dans la carte"</h2>
                     <p>"Ce catalogue reprend les modèles vérifiés déjà chargés dans l’atelier. La bibliothèque complète et ses vignettes s’ouvrent avec Bibliothèque d’assets sur l’écran principal."</p>

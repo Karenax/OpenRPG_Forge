@@ -446,3 +446,123 @@ fn altered_distant_projection_refuses_the_whole_transition() {
         assert_eq!(app.world().resource::<Assets<Mesh>>().len(), meshes);
     }
 }
+
+fn snapshot(app: &App) -> BTreeMap<Entity, bevy::asset::AssetId<Mesh>> {
+    let state = app.world().resource::<CellState>();
+    let mut result = BTreeMap::new();
+    for live in state.live.values().chain(
+        state
+            .hlod
+            .as_ref()
+            .unwrap()
+            .live
+            .values()
+            .map(|distant| &distant.cell),
+    ) {
+        assert!(result.insert(live.entity, live.mesh.id()).is_none());
+    }
+    result
+}
+
+fn resident_signature(app: &App) -> (usize, usize, u64, usize, u64) {
+    let cells = app.world().resource::<cell_streaming::CellStreamingStats>();
+    let distant = app.world().resource::<TerrainHlodStats>();
+    (
+        cells.resident_cells,
+        cells.detailed_cells,
+        cells.cpu_mesh_bytes,
+        distant.tiles,
+        distant.cpu_mesh_bytes,
+    )
+}
+
+#[test]
+fn three_round_trips_release_retired_assets_and_discard_a_reversed_request() {
+    let mut app = app();
+    app.add_plugins(TransformPlugin).insert_resource(
+        bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(
+            1.0 / 60.0,
+        )),
+    );
+    crate::sampled_terrain_physics::register(&mut app);
+    wait_for(&mut app, 1);
+    assert_coverage(&app);
+    let initial = resident_signature(&app);
+    let mut away = None;
+    let mut transition = 1;
+    for cycle in 1..=3 {
+        for (destination, returning) in [([64.0; 2], false), ([-64.0; 2], true)] {
+            let previous = snapshot(&app);
+            let started = std::time::Instant::now();
+            app.world_mut()
+                .resource_mut::<CellStreamingObserver>()
+                .position_xz_m = destination;
+            app.update();
+            assert!(
+                app.world()
+                    .resource::<cell_streaming::CellStreamingStats>()
+                    .pending
+            );
+            assert_eq!(snapshot(&app), previous, "old meshes must survive staging");
+            assert_coverage(&app);
+            transition += 1;
+            wait_for(&mut app, transition);
+            assert_coverage(&app);
+            let current = snapshot(&app);
+            let assets = app.world().resource::<Assets<Mesh>>();
+            let mut released = 0;
+            for (entity, mesh) in previous {
+                if current.get(&entity) == Some(&mesh) {
+                    continue;
+                }
+                assert!(app.world().get_entity(entity).is_err());
+                assert!(assets.get(mesh).is_none());
+                released += 1;
+            }
+            assert!(released > 0);
+            let state = app.world().resource::<CellState>();
+            for (&key, live) in &state.live {
+                assert_eq!(
+                    app.world().get::<Collider>(live.entity).is_some(),
+                    state.stream.resident()[&key].detail == CellDetail::Full,
+                );
+            }
+            let signature = resident_signature(&app);
+            if returning {
+                assert_eq!(signature, initial);
+            } else {
+                assert_eq!(*away.get_or_insert(signature), signature);
+            }
+            let metrics = app.world().resource::<cell_streaming::CellStreamingStats>();
+            eprintln!(
+                "cycle={cycle} destination={destination:?} cells/bytes={signature:?} released={released} elapsed={:?} preparation_ms={:?}",
+                started.elapsed(),
+                metrics.last_preparation_ms
+            );
+        }
+    }
+
+    let previous = snapshot(&app);
+    let discarded = app
+        .world()
+        .resource::<cell_streaming::CellStreamingStats>()
+        .discarded_jobs;
+    app.world_mut()
+        .resource_mut::<CellStreamingObserver>()
+        .position_xz_m = [64.0; 2];
+    app.update();
+    assert!(
+        app.world()
+            .resource::<cell_streaming::CellStreamingStats>()
+            .pending
+    );
+    app.world_mut()
+        .resource_mut::<CellStreamingObserver>()
+        .position_xz_m = [-64.0; 2];
+    wait_for(&mut app, transition);
+    let metrics = app.world().resource::<cell_streaming::CellStreamingStats>();
+    assert_eq!(metrics.discarded_jobs, discarded + 1);
+    assert_eq!(metrics.committed_transitions, transition);
+    assert_eq!(snapshot(&app), previous);
+    assert_coverage(&app);
+}

@@ -1,9 +1,10 @@
 //! Integrity-checked GLB source-program assembly. This does not install images,
 //! invent normal packing, route disabled passes, or qualify a rendered mesh.
 use crate::source_graph::{
-    SourceGraphForwardState, SourceGraphMaterial, SourceGraphMaterialProgram,
+    SourceGraphDerivedRecordAnchor, SourceGraphForwardState, SourceGraphMaterial,
+    SourceGraphMaterialProgram, SourceGraphSamplerSettings, SourceGraphSchema8SlotImage,
     SourceGraphShaderArtifact, SourceGraphShaderRegistry, SourceGraphUniforms,
-    register_source_graph_material,
+    prepare_source_graph_schema8_slot_images, register_source_graph_material,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -11,11 +12,12 @@ use bevy::{
     prelude::{Assets, Handle, Image, Mesh, Shader, Vec4},
 };
 use forge_assets::source_graph_bundle::{
-    SourceGraphMaterialContract, SourceGraphNormalDecodeMode, SourceGraphTexture,
+    SOURCE_GRAPH_DERIVED_TEXTURE_SCHEMA_VERSION, SourceGraphMaterialContract,
+    SourceGraphNormalDecodeMode, SourceGraphTexture,
 };
 
 #[path = "source_graph_glb/captured_texture.rs"]
-mod captured_texture;
+pub(crate) mod captured_texture;
 use crate::source_graph::SourceGraphImportedTexture;
 use bevy::render::renderer::RenderDevice;
 
@@ -94,6 +96,47 @@ pub fn source_graph_mesh_from_glb(
     })
 }
 
+/// Prepared CPU image batches retained before any Bevy image asset exists.
+/// Native captures keep their existing path; schema 8 slot images stay a
+/// distinct batch so their anchored origin cannot be mistaken for a native row.
+enum SourceGraphPreparedImageBatch {
+    Native(Vec<SourceGraphImportedTexture>),
+    Schema8(Vec<SourceGraphSchema8SlotImage>),
+}
+
+impl SourceGraphPreparedImageBatch {
+    fn len(&self) -> usize {
+        match self {
+            Self::Native(images) => images.len(),
+            Self::Schema8(images) => images.len(),
+        }
+    }
+
+    fn requires_texture_compression_bc(&self) -> bool {
+        match self {
+            Self::Native(images) => images
+                .iter()
+                .any(|image| image.requires_texture_compression_bc),
+            Self::Schema8(images) => images
+                .iter()
+                .any(SourceGraphSchema8SlotImage::requires_texture_compression_bc),
+        }
+    }
+
+    fn into_images(self) -> Vec<Image> {
+        match self {
+            Self::Native(images) => images
+                .into_iter()
+                .map(SourceGraphImportedTexture::into_unqualified_image)
+                .collect(),
+            Self::Schema8(images) => images
+                .into_iter()
+                .map(SourceGraphSchema8SlotImage::into_unqualified_image)
+                .collect(),
+        }
+    }
+}
+
 pub struct SourceGraphGlbProgram {
     pub program: SourceGraphMaterialProgram,
     /// Retained for the host's separately qualified phase/pass routing.
@@ -103,7 +146,7 @@ pub struct SourceGraphGlbProgram {
     pub original_texture_imports: Vec<SourceGraphTexture>,
     pub scene_textures: Vec<forge_assets::source_graph_bundle::SourceGraphSceneTexture>,
     normal_decode_modes: [Option<SourceGraphNormalDecodeMode>; 8],
-    captured_images: Option<Vec<SourceGraphImportedTexture>>,
+    captured_images: Option<SourceGraphPreparedImageBatch>,
     scalar_parameters:
         Option<forge_assets::source_material_parameters::SourceMaterialScalarParameters>,
 }
@@ -134,11 +177,23 @@ impl SourceGraphGlbProgram {
         } else {
             false
         };
-        let Some(images) = &mut self.captured_images else {
-            if scene != SourceGraphSceneSampling::Authored {
-                return Err("Forced source sampling requires captured storage".into());
+        let images = match &mut self.captured_images {
+            Some(SourceGraphPreparedImageBatch::Native(images)) => images,
+            Some(SourceGraphPreparedImageBatch::Schema8(_)) => {
+                if scene != SourceGraphSceneSampling::Authored {
+                    return Err(
+                        "Forced source sampling is not admitted for schema 8 derived slot images"
+                            .into(),
+                    );
+                }
+                return Ok(self);
             }
-            return Ok(self);
+            None => {
+                if scene != SourceGraphSceneSampling::Authored {
+                    return Err("Forced source sampling requires captured storage".into());
+                }
+                return Ok(self);
+            }
         };
         if images.len() != self.original_texture_imports.len() {
             return Err("Scene sampling image/importer binding count differs".into());
@@ -261,9 +316,7 @@ impl SourceGraphGlbProgram {
         {
             return Err("Scene Float32 image requires enabled FLOAT32_FILTERABLE");
         }
-        if prepared
-            .iter()
-            .any(|image| image.requires_texture_compression_bc)
+        if prepared.requires_texture_compression_bc()
             && !render_device
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
@@ -273,8 +326,9 @@ impl SourceGraphGlbProgram {
         source.normal_decode_modes = normal_decode_uniforms(self.normal_decode_modes);
         let scalar_parameters = self.scalar_parameters.take();
         let mut handles: Vec<_> = prepared
+            .into_images()
             .into_iter()
-            .map(|image| image_assets.add(image.into_unqualified_image()))
+            .map(|image| image_assets.add(image))
             .collect();
         let created: Vec<_> = handles.iter().map(Handle::id).collect();
         for (slot, handle) in scene {
@@ -402,15 +456,12 @@ fn normal_decode_uniforms(modes: [Option<SourceGraphNormalDecodeMode>; 8]) -> [V
     uniforms
 }
 
-/// Build the actual native program from verified embedded WGSL. No shader or
-/// image asset is registered here; any failure leaves native assets untouched.
-pub fn source_graph_program_from_glb(
+/// Build the material program from an already integrity-checked contract. No
+/// shader or image asset is registered here.
+fn source_graph_material_program(
     contract: &SourceGraphMaterialContract,
     views: &[&[u8]],
-) -> Result<SourceGraphGlbProgram, String> {
-    contract
-        .validate_integrity(views)
-        .map_err(|e| format!("{e:?}"))?;
+) -> Result<SourceGraphMaterialProgram, String> {
     let mut shaders = Vec::with_capacity(2 + contract.libraries.len());
     for blob in [&contract.forward, &contract.prepass]
         .into_iter()
@@ -437,8 +488,51 @@ pub fn source_graph_program_from_glb(
         write_depth: state.write_depth,
     };
     forward_state.validate().map_err(str::to_owned)?;
+    Ok(SourceGraphMaterialProgram {
+        // Legacy transport explicitly retained the old ALL-writes ABI.
+        // Schema 4 requires a measured/translated mask during validation.
+        color_write_mask: state.color_write_mask.unwrap_or(15),
+        prepass_cull: state.prepass_cull,
+        shaders,
+        forward_index: 0,
+        prepass_index: 1,
+        required_texture_count: contract.texture_binding_count(),
+        forward_state,
+        original_transparent: state.transparent,
+        original_alpha_test: state.alpha_test,
+        original_alpha_to_mask: state.alpha_to_coverage,
+        requires_original_vertex_color: contract.requires_original_vertex_color,
+    })
+}
+
+/// Build the actual native program from verified embedded WGSL. No shader or
+/// image asset is registered here; any failure leaves native assets untouched.
+///
+/// This legacy entry point keeps refusing schema 8 and every derived record.
+/// Schema 8 assembly goes exclusively through
+/// [`source_graph_program_from_glb_with_derived_anchors`].
+pub fn source_graph_program_from_glb(
+    contract: &SourceGraphMaterialContract,
+    views: &[&[u8]],
+) -> Result<SourceGraphGlbProgram, String> {
+    contract
+        .validate_integrity(views)
+        .map_err(|e| format!("{e:?}"))?;
+    // Schema 8 derived records are contract-validated only here. Falling
+    // through would let `register` accept external image handles without
+    // native captured storage.
+    if contract.schema_version == SOURCE_GRAPH_DERIVED_TEXTURE_SCHEMA_VERSION
+        || !contract.derived_textures.is_empty()
+        || !contract.derived_mask_textures.is_empty()
+    {
+        return Err(
+            "SourceGraph schema 8 derived textures are validated but not loaded; refusing before image registration so no external handles can replace native captured storage"
+                .into(),
+        );
+    }
+    let program = source_graph_material_program(contract, views)?;
     let captured_images = if matches!(contract.schema_version, 3..=7) {
-        Some(
+        Some(SourceGraphPreparedImageBatch::Native(
             contract
                 .textures
                 .iter()
@@ -446,32 +540,68 @@ pub fn source_graph_program_from_glb(
                     captured_texture::prepare_captured_source_graph_texture(texture, views)
                 })
                 .collect::<Result<Vec<_>, String>>()?,
-        )
+        ))
     } else {
         None
     };
     Ok(SourceGraphGlbProgram {
-        program: SourceGraphMaterialProgram {
-            // Legacy transport explicitly retained the old ALL-writes ABI.
-            // Schema 4 requires a measured/translated mask during validation.
-            color_write_mask: state.color_write_mask.unwrap_or(15),
-            prepass_cull: state.prepass_cull,
-            shaders,
-            forward_index: 0,
-            prepass_index: 1,
-            required_texture_count: contract.texture_binding_count(),
-            forward_state,
-            original_transparent: state.transparent,
-            original_alpha_test: state.alpha_test,
-            original_alpha_to_mask: state.alpha_to_coverage,
-            requires_original_vertex_color: contract.requires_original_vertex_color,
-        },
-        original_render_queue: state.render_queue,
-        original_disabled_passes: state.disabled_passes.clone(),
+        program,
+        original_render_queue: contract.state.render_queue,
+        original_disabled_passes: contract.state.disabled_passes.clone(),
         original_texture_imports: contract.textures.clone(),
         scene_textures: contract.scene_textures.clone(),
         normal_decode_modes: contract.normal_decode_modes,
         captured_images,
+        scalar_parameters: contract
+            .read_scalar_parameters(views)
+            .map_err(|e| format!("{e:?}"))?,
+    })
+}
+
+/// Build the schema 8 native program with every authored slot prepared from
+/// native captures or caller-anchored derived records.
+///
+/// This is the only assembly entry point that admits schema 8 and the two
+/// ADR-0070 derived families. Every bound derived record requires an explicit
+/// [`SourceGraphDerivedRecordAnchor`] authenticated outside the GLB: no anchor
+/// is read, derived or inferred from `contract` or `views`. A derived record
+/// without a binding declaration is refused rather than silently ignored.
+/// [`prepare_source_graph_schema8_slot_images`] re-admits the complete contract,
+/// verifies each anchor and prepares one dense CPU image per authored slot;
+/// this function then builds the shader/state program without registering any
+/// asset.
+///
+/// The legacy [`source_graph_program_from_glb`] guard stays unchanged for all
+/// existing callers. The returned program still requires host qualification of
+/// GPU format support, sampling, orientation, material parity and rendered
+/// output; no image, scene or Studio route is installed here.
+pub fn source_graph_program_from_glb_with_derived_anchors(
+    contract: &SourceGraphMaterialContract,
+    views: &[&[u8]],
+    anchors: &[SourceGraphDerivedRecordAnchor],
+    mask_sampler: Option<SourceGraphSamplerSettings>,
+) -> Result<SourceGraphGlbProgram, String> {
+    if contract.schema_version != SOURCE_GRAPH_DERIVED_TEXTURE_SCHEMA_VERSION {
+        return Err("Dedicated attested derived program assembly requires schema 8".into());
+    }
+    if (!contract.derived_textures.is_empty() || !contract.derived_mask_textures.is_empty())
+        && contract.derived_texture_bindings.is_none()
+    {
+        return Err(
+            "Schema 8 derived records must be bound to authored slots before program assembly"
+                .into(),
+        );
+    }
+    let images = prepare_source_graph_schema8_slot_images(contract, views, anchors, mask_sampler)?;
+    let program = source_graph_material_program(contract, views)?;
+    Ok(SourceGraphGlbProgram {
+        program,
+        original_render_queue: contract.state.render_queue,
+        original_disabled_passes: contract.state.disabled_passes.clone(),
+        original_texture_imports: contract.textures.clone(),
+        scene_textures: contract.scene_textures.clone(),
+        normal_decode_modes: contract.normal_decode_modes,
+        captured_images: Some(SourceGraphPreparedImageBatch::Schema8(images)),
         scalar_parameters: contract
             .read_scalar_parameters(views)
             .map_err(|e| format!("{e:?}"))?,
@@ -522,6 +652,9 @@ mod normal_binding_tests {
             requires_original_vertex_color: false,
             normal_decode_modes: modes,
             scalar_parameters: None,
+            derived_textures: vec![],
+            derived_mask_textures: vec![],
+            derived_texture_bindings: None,
         };
         let program = source_graph_program_from_glb(&contract, &[bytes]).unwrap();
         assert!(!program.requires_captured_images());
@@ -608,6 +741,9 @@ mod normal_binding_tests {
             requires_original_vertex_color: false,
             normal_decode_modes: modes,
             scalar_parameters: None,
+            derived_textures: vec![],
+            derived_mask_textures: vec![],
+            derived_texture_bindings: None,
         };
         let program = source_graph_program_from_glb(&contract, &[bytes]).unwrap();
         assert!(program.requires_captured_images());
@@ -672,6 +808,9 @@ mod color_mask_transport_tests {
             requires_original_vertex_color: false,
             normal_decode_modes: [None; 8],
             scalar_parameters: None,
+            derived_textures: vec![],
+            derived_mask_textures: vec![],
+            derived_texture_bindings: None,
         }
     }
     #[test]
@@ -694,5 +833,14 @@ mod color_mask_transport_tests {
         ] {
             assert!(source_graph_program_from_glb(&value, &[bytes]).is_err());
         }
+    }
+    #[test]
+    fn schema_eight_is_refused_before_external_image_registration() {
+        let bytes = b"fn test() -> f32 { return 0.0; }";
+        let error = source_graph_program_from_glb(&contract(8, Some(7)), &[bytes])
+            .err()
+            .expect("schema 8 must be refused");
+        assert!(error.contains("schema 8"), "{error}");
+        assert!(error.contains("image registration"), "{error}");
     }
 }

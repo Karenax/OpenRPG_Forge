@@ -10,7 +10,7 @@ pub fn expected(
     loaded: &forge_delivery::module_runtime::LoadedModuleZone,
     procedural_streaming: bool,
 ) -> Result<GraphicsIdentity, String> {
-    let terrain = loaded.zone.head().effective()?.0;
+    let terrain = forge_world::river_projection::effective_terrain(loaded.zone.head())?.0;
     let policy = if procedural_streaming {
         Policy::with_procedural_streaming(&terrain, true)?
     } else {

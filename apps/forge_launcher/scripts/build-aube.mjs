@@ -134,7 +134,7 @@ if (profile === 'standalone') {
   index = replaceOnce(index, '<main id="main" tabindex="-1"></main>',
     '<main id="main" tabindex="-1"><section class="utility"><h1>Votre jeu</h1><p role="status">Vérification du jeu installé…</p></section></main>');
   index = replaceOnce(index,
-    '<footer class="site-footer"><span>OPENRPG FORGE <b>·</b> L’AUBE DES ROYAUMES</span><span>Interface exploratoire · documentation de conception</span><a href="#a-propos">Sources et limites</a></footer>',
+    '<footer class="site-footer"><span>OPENRPG FORGE <b>·</b> L’AUBE DES ROYAUMES</span><a href="#a-propos">Sources et limites</a></footer>',
     '<footer class="site-footer"><span id="launcher-footer">Jeu</span></footer>');
   index = replaceOnce(index,
     '<noscript><p class="notice">Activez JavaScript pour consulter les fiches et utiliser la recherche locale.</p></noscript>',

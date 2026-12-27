@@ -22,16 +22,8 @@ use bevy_rapier3d::{
 /// authored actor position (the Studio actor form supplies its ground offset).
 pub(crate) const NPC_CAPSULE_RADIUS_M: f32 = 0.35;
 pub(crate) const NPC_CAPSULE_HALF_SEGMENT_M: f32 = 0.60;
-pub(crate) const NPC_CAPSULE_HEIGHT_M: f32 =
-    NPC_CAPSULE_HALF_SEGMENT_M * 2.0 + NPC_CAPSULE_RADIUS_M * 2.0;
 
-const NPC_WALK_SPEED_MPS: f32 = 2.0;
 const NPC_GRAVITY_MPS2: f32 = -9.81;
-const NPC_MAX_STEP_HEIGHT_M: f32 = 0.4;
-const NPC_MIN_STEP_WIDTH_M: f32 = 0.35;
-const NPC_GROUND_SNAP_M: f32 = 0.1;
-const NPC_MAX_SLOPE_CLIMB_DEGREES: f32 = 45.0;
-const NPC_MIN_SLOPE_SLIDE_DEGREES: f32 = 50.0;
 
 /// Runtime-only marker for an authored non-player actor projected with the
 /// generic danger-motion adapter.
@@ -51,6 +43,8 @@ pub struct DangerMotionState {
     pub feedback_current: bool,
     /// A provider-verified escape destination, used as next tick's intent.
     pub escape_target: Option<Vec3>,
+    /// Ephemeral last physically observed hostile position; never serialized.
+    pub pursuit_memory: forge_gameplay::PursuitMemory,
 }
 
 type DangerActors<'w, 's> = Query<
@@ -77,19 +71,22 @@ struct EscapeRequest {
 /// A neutral, human-scale KCC profile.  Gravity is supplied by `drive`, so
 /// the Rapier body remains kinematic and obstacle collisions remain visible in
 /// `KinematicCharacterControllerOutput`.
-pub(crate) fn npc_controller() -> KinematicCharacterController {
+pub(crate) fn npc_controller_for(
+    profile: crate::navigation::AgentProfile,
+) -> KinematicCharacterController {
     KinematicCharacterController {
         up: Vec3::Y,
         offset: CharacterLength::Absolute(0.01),
         slide: true,
         autostep: Some(CharacterAutostep {
-            max_height: CharacterLength::Absolute(NPC_MAX_STEP_HEIGHT_M),
-            min_width: CharacterLength::Absolute(NPC_MIN_STEP_WIDTH_M),
+            max_height: CharacterLength::Absolute(profile.step_m),
+            min_width: CharacterLength::Absolute(profile.radius_m),
             include_dynamic_bodies: false,
         }),
-        max_slope_climb_angle: NPC_MAX_SLOPE_CLIMB_DEGREES.to_radians(),
-        min_slope_slide_angle: NPC_MIN_SLOPE_SLIDE_DEGREES.to_radians(),
-        snap_to_ground: Some(CharacterLength::Absolute(NPC_GROUND_SNAP_M)),
+        max_slope_climb_angle: profile.max_slope_radians,
+        min_slope_slide_angle: (profile.max_slope_radians + 5.0_f32.to_radians())
+            .min(std::f32::consts::FRAC_PI_2),
+        snap_to_ground: Some(CharacterLength::Absolute(profile.snap_m)),
         filter_flags: QueryFilterFlags::EXCLUDE_SENSORS,
         ..default()
     }
@@ -140,14 +137,31 @@ pub(super) fn drive(
             .document()
             .actor(domain.0)
             .map(|actor| &actor.patrol);
+        let candidate = runtime.session.pursuit_candidate(domain.0);
+        let seen = candidate.as_ref().is_some_and(|candidate| {
+            pursuit_visible(
+                &runtime,
+                context.as_ref(),
+                entity,
+                transform.translation,
+                candidate,
+            )
+        });
+        let pursuit = motion
+            .pursuit_memory
+            .update(candidate, seen, time.timestep())
+            .map(engine);
+        let patrolling = direction == Vec3::ZERO && pursuit.is_none();
         let target = if direction == Vec3::ZERO {
             motion.escape_target = None;
-            patrol
-                .filter(|points| !points.is_empty())
-                .map(|points| engine(points[navigation.patrol_index(domain.0) % points.len()]))
+            pursuit.or_else(|| {
+                patrol
+                    .filter(|points| !points.is_empty())
+                    .map(|points| engine(points[navigation.patrol_index(domain.0) % points.len()]))
+            })
         } else {
             context.as_ref().and_then(|context| {
-                let distance = runtime.session.document().profile.interaction_range_m * 1.5;
+                let distance = runtime.session.document().profile.flee_distance_m();
                 blocked_escape_candidates.push(EscapeRequest {
                     actor: domain.0,
                     entity,
@@ -162,47 +176,98 @@ pub(super) fn drive(
                     transform.translation,
                     direction,
                     distance,
+                    navigation.profile().height_m,
                 )
             })
         };
-        if let Some(target) = target
+        if patrolling
+            && let Some(target) = target
             && transform.translation.distance(target) < 0.25
         {
             navigation.advance_patrol(domain.0, patrol.map_or(0, Vec::len));
         }
-        let actual = if delta_seconds > 0.0 {
-            motion.effective_translation / delta_seconds
-        } else {
-            Vec3::ZERO
-        };
-        navigation.intent(
+        record_navigation_intent(
+            &mut navigation,
             domain.0,
             transform.translation,
-            actual,
+            &mut motion,
+            &mut controller,
             target,
-            (motion.grounded, motion.collision_count),
-            true,
+            delta_seconds,
         );
-        // This loop supplies physical feedback/intent for all agents before one
-        // shared Landmass update performs local avoidance.
-        controller.translation = None;
-        motion.requested_translation = None;
-        motion.feedback_current = false;
     }
-    navigation.tick(delta_seconds);
-    select_escape_targets(
+    finish_drive(
+        &runtime,
         &mut navigation,
         &mut actors,
         context.as_ref(),
         blocked_escape_candidates,
-    );
-    apply_navigation_motion(
-        &runtime,
-        &navigation,
-        &mut actors,
         valid_simulation,
         delta_seconds,
     );
+}
+
+fn finish_drive(
+    runtime: &GameplayRuntime,
+    navigation: &mut NavigationRuntime,
+    actors: &mut DangerActors,
+    context: Option<&RapierContext>,
+    blocked_escape_candidates: Vec<EscapeRequest>,
+    valid_simulation: bool,
+    delta_seconds: f32,
+) {
+    navigation.tick(delta_seconds);
+    select_escape_targets(navigation, actors, context, blocked_escape_candidates);
+    apply_navigation_motion(runtime, navigation, actors, valid_simulation, delta_seconds);
+}
+
+fn record_navigation_intent(
+    navigation: &mut NavigationRuntime,
+    actor: forge_core::EntityId,
+    position: Vec3,
+    motion: &mut DangerMotionState,
+    controller: &mut KinematicCharacterController,
+    target: Option<Vec3>,
+    delta_seconds: f32,
+) {
+    let actual = if delta_seconds > 0.0 {
+        motion.effective_translation / delta_seconds
+    } else {
+        Vec3::ZERO
+    };
+    navigation.intent(
+        actor,
+        position,
+        actual,
+        target,
+        (motion.grounded, motion.collision_count),
+        true,
+    );
+    controller.translation = None;
+    motion.requested_translation = None;
+    motion.feedback_current = false;
+}
+
+fn pursuit_visible(
+    runtime: &GameplayRuntime,
+    context: Option<&RapierContext>,
+    observer: Entity,
+    position: Vec3,
+    candidate: &forge_gameplay::PursuitCandidate,
+) -> bool {
+    let target = engine(candidate.position);
+    target.is_finite()
+        && candidate.range_m.is_finite()
+        && candidate.range_m >= 0.0
+        && position.distance(target) <= candidate.range_m
+        && context.is_some_and(|context| {
+            runtime
+                .entities
+                .get(&candidate.subject)
+                .is_some_and(|target_entity| {
+                    visible_pursuit_target(context, position, target, observer, *target_entity)
+                })
+        })
 }
 
 fn apply_navigation_motion(
@@ -229,6 +294,7 @@ fn apply_navigation_motion(
             &mut motion,
             navigation.desired(domain.0),
             delta_seconds,
+            navigation.profile().speed_mps,
         );
     }
 }
@@ -252,6 +318,7 @@ fn select_escape_targets(
                     request.center,
                     request.direction,
                     request.distance,
+                    navigation.profile().height_m,
                 ),
             )
             && let Some((_, _, _, _, mut motion)) = actors
@@ -270,6 +337,7 @@ fn flee_goal(
     center: Vec3,
     direction: Vec3,
     distance: f32,
+    height_m: f32,
 ) -> Option<Vec3> {
     let away = motion
         .escape_target
@@ -281,7 +349,7 @@ fn flee_goal(
     }
     motion
         .escape_target
-        .or_else(|| flee_target(context, actor, center + direction * distance))
+        .or_else(|| flee_target(context, actor, center + direction * distance, height_m))
 }
 
 fn apply_motion(
@@ -289,8 +357,9 @@ fn apply_motion(
     motion: &mut DangerMotionState,
     desired: Vec3,
     delta_seconds: f32,
+    speed_mps: f32,
 ) {
-    let horizontal = desired.clamp_length_max(NPC_WALK_SPEED_MPS);
+    let horizontal = desired.clamp_length_max(speed_mps);
     if motion.grounded && motion.vertical_velocity_mps < 0.0 {
         motion.vertical_velocity_mps = 0.0;
     }
@@ -312,16 +381,22 @@ fn escape_candidates(
     center: Vec3,
     away: Vec3,
     distance: f32,
+    height_m: f32,
 ) -> Vec<Vec3> {
     [0.0_f32, 30.0, -30.0, 60.0, -60.0, 75.0, -75.0]
         .into_iter()
         .map(|angle| center + Quat::from_rotation_y(angle.to_radians()) * away * distance)
         .chain(std::iter::once(center + away * distance * 0.5))
-        .filter_map(|candidate| flee_target(context, actor, candidate))
+        .filter_map(|candidate| flee_target(context, actor, candidate, height_m))
         .collect()
 }
 
-fn flee_target(context: &RapierContext, actor: Entity, candidate: Vec3) -> Option<Vec3> {
+fn flee_target(
+    context: &RapierContext,
+    actor: Entity,
+    candidate: Vec3,
+    height_m: f32,
+) -> Option<Vec3> {
     let origin = candidate + Vec3::Y * 4.0;
     let filter = QueryFilter {
         flags: QueryFilterFlags::EXCLUDE_SENSORS
@@ -331,7 +406,7 @@ fn flee_target(context: &RapierContext, actor: Entity, candidate: Vec3) -> Optio
     }
     .exclude_collider(actor);
     let (_, distance) = context.cast_ray(origin, Vec3::NEG_Y, 8.0, true, filter)?;
-    Some(origin - Vec3::Y * distance + Vec3::Y * (NPC_CAPSULE_HEIGHT_M * 0.5))
+    Some(origin - Vec3::Y * distance + Vec3::Y * (height_m * 0.5))
 }
 
 fn stop(controller: &mut KinematicCharacterController, motion: &mut DangerMotionState) {
@@ -343,6 +418,7 @@ fn stop(controller: &mut KinematicCharacterController, motion: &mut DangerMotion
     motion.requested_translation = None;
     motion.feedback_current = false;
     motion.escape_target = None;
+    motion.pursuit_memory = forge_gameplay::PursuitMemory::default();
 }
 
 /// Update grounded/collision evidence after Rapier writeback.  The next
@@ -453,4 +529,29 @@ fn visible(
             QueryFilter::default().exclude_collider(exclude),
         )
         .is_none_or(|(hit, _)| hit == expected)
+}
+
+/// A missing or stale projected target is not a sighting. Require the ray to
+/// hit the target collider rather than treating an empty ray as visibility.
+fn visible_pursuit_target(
+    context: &RapierContext,
+    origin: Vec3,
+    target: Vec3,
+    observer: Entity,
+    expected: Entity,
+) -> bool {
+    let delta = target - origin;
+    let distance = delta.length();
+    if !distance.is_finite() || distance <= 0.001 {
+        return false;
+    }
+    context
+        .cast_ray(
+            origin,
+            delta / distance,
+            distance,
+            true,
+            QueryFilter::default().exclude_collider(observer),
+        )
+        .is_some_and(|(hit, _)| hit == expected)
 }

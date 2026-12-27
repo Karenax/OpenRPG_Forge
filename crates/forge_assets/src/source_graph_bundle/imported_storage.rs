@@ -18,6 +18,7 @@ pub enum ImportedStorageFormat {
     Bc4RUnorm,
     Rgb8Unorm,
     Rgba8Unorm,
+    Rgba8UnormSrgb,
     Rgb10a2Unorm,
 }
 impl ImportedStorageFormat {
@@ -26,7 +27,7 @@ impl ImportedStorageFormat {
             Self::Bc1RgbaUnorm | Self::Bc1RgbaUnormSrgb | Self::Bc4RUnorm => (4, 8),
             Self::Bc3RgbaUnorm | Self::Bc3RgbaUnormSrgb => (4, 16),
             Self::Rgb8Unorm => (1, 3),
-            Self::Rgba8Unorm | Self::Rgb10a2Unorm => (1, 4),
+            Self::Rgba8Unorm | Self::Rgba8UnormSrgb | Self::Rgb10a2Unorm => (1, 4),
         }
     }
 
@@ -45,6 +46,7 @@ impl ImportedStorageFormat {
             Self::Bc4RUnorm => "R_BC4_UNorm",
             Self::Rgb8Unorm => "R8G8B8_UNorm",
             Self::Rgba8Unorm => "R8G8B8A8_UNorm",
+            Self::Rgba8UnormSrgb => "R8G8B8A8_SRGB",
             Self::Rgb10a2Unorm => "A2B10G10R10_UNormPack32",
         }
     }
@@ -233,8 +235,19 @@ impl ImportedTextureStorage {
         .map_err(|_| StorageError::Capture)?;
         let srgb = matches!(
             self.format,
-            ImportedStorageFormat::Bc1RgbaUnormSrgb | ImportedStorageFormat::Bc3RgbaUnormSrgb
+            ImportedStorageFormat::Bc1RgbaUnormSrgb
+                | ImportedStorageFormat::Bc3RgbaUnormSrgb
+                | ImportedStorageFormat::Rgba8UnormSrgb
         );
+        // Historical captures may omit this field. If present it must agree;
+        // the newly admitted RGBA8 sRGB format requires an explicit source flag.
+        let captured_srgb = settings
+            .get("mipmaps")
+            .and_then(|mipmaps| mipmaps.get("m_sRGBTexture"));
+        let captured_srgb_matches = match captured_srgb {
+            Some(value) => value.as_i64() == Some(i64::from(srgb)),
+            None => self.format != ImportedStorageFormat::Rgba8UnormSrgb,
+        };
         if case["filter_mode"].as_u64() != Some(u64::from(s.filter_mode))
             || case["wrap_u"].as_u64() != Some(u64::from(s.wrap[0]))
             || case["wrap_v"].as_u64() != Some(u64::from(s.wrap[1]))
@@ -242,6 +255,7 @@ impl ImportedTextureStorage {
             || case["anisotropy"].as_u64() != Some(u64::from(s.anisotropy))
             || case["mip_bias"].as_f64() != Some(s.mip_bias)
             || case["importer_srgb"].as_bool() != Some(srgb)
+            || !captured_srgb_matches
             || settings["mipmaps"]["m_EnableMipMap"].as_i64()
                 != Some(i64::from(s.source_mipmaps_enabled))
         {
@@ -296,7 +310,9 @@ impl ImportedTextureStorage {
             .ok_or(StorageError::Capture)?;
         let srgb = matches!(
             self.format,
-            ImportedStorageFormat::Bc1RgbaUnormSrgb | ImportedStorageFormat::Bc3RgbaUnormSrgb
+            ImportedStorageFormat::Bc1RgbaUnormSrgb
+                | ImportedStorageFormat::Bc3RgbaUnormSrgb
+                | ImportedStorageFormat::Rgba8UnormSrgb
         );
         let s = &self.sampler;
         if row["guid"].as_str() != Some(guid.as_str())
@@ -562,7 +578,7 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod native_protocol_tests {
+pub(super) mod native_protocol_tests {
     use super::*;
     fn fixture(protocol: NativeCaptureProtocol) -> (Vec<u8>, Vec<u8>, ImportedTextureStorage) {
         let (data, _, mut value) = super::tests::fixture();
@@ -597,6 +613,281 @@ mod native_protocol_tests {
         value.capture.sha256 = bytes_sha256(&capture);
         (data, capture, value)
     }
+
+    pub(in crate::source_graph_bundle) fn rgba8_srgb_fixture(
+        protocol: NativeCaptureProtocol,
+    ) -> (Vec<u8>, Vec<u8>, ImportedTextureStorage) {
+        let (_, _, mut value) = super::tests::fixture();
+        let mut data = Vec::new();
+        let mut mips = Vec::new();
+        for (width, height) in [(4_u32, 4_u32), (2, 2), (1, 1)] {
+            let bytes = u64::from(width) * u64::from(height) * 4;
+            let offset = u64::try_from(data.len()).unwrap();
+            let start = data.len();
+            data.extend(vec![17; usize::try_from(bytes).unwrap()]);
+            mips.push(ImportedStorageMip {
+                width,
+                height,
+                offset,
+                bytes,
+                sha256: bytes_sha256(&data[start..]),
+            });
+        }
+        value.schema_version = 2;
+        value.native_capture = Some(NativeCaptureIdentity {
+            protocol,
+            source_guid: "0123456789abcdef0123456789abcdef".into(),
+        });
+        value.storage.sha256 = bytes_sha256(&data);
+        value.format = ImportedStorageFormat::Rgba8UnormSrgb;
+        value.mips = mips;
+        let settings = serde_json::json!({
+            "m_IsReadable":0,
+            "mipmaps":{"m_EnableMipMap":1,"m_sRGBTexture":1}
+        })
+        .to_string();
+        let mip_rows: Vec<_> = value
+            .mips
+            .iter()
+            .enumerate()
+            .map(|(level, mip)| {
+                serde_json::json!({
+                    "level":level,
+                    "width":mip.width,
+                    "height":mip.height,
+                    "bytes":mip.bytes,
+                    "native_readback_ok":true,
+                    "error":""
+                })
+            })
+            .collect();
+        let mut row = serde_json::json!({
+            "guid":"0123456789abcdef0123456789abcdef",
+            "width":4,
+            "height":4,
+            "graphics_format":"R8G8B8A8_SRGB",
+            "error":"",
+            "mips":mip_rows
+        });
+        let fields = match protocol {
+            NativeCaptureProtocol::IsolatedReadableMips => serde_json::json!({
+                "settings_before":settings,
+                "settings_restored":settings,
+                "settings_restored_equal":true,
+                "gpu_samples_bit_exact":true,
+                "private_readability_override":true,
+                "mip_count":value.mips.len(),
+                "whole_bytes":data.len(),
+                "filter_mode":1,
+                "wrap_u":1,
+                "wrap_v":1,
+                "wrap_w":1,
+                "aniso":1,
+                "mip_bias":0.0
+            }),
+            NativeCaptureProtocol::GpuMipReadback => serde_json::json!({
+                "mipmap_count":value.mips.len(),
+                "srgb":true,
+                "mipmap_enabled":true,
+                "filter_mode":"Bilinear",
+                "wrap_u":"Clamp",
+                "wrap_v":"Clamp",
+                "wrap_w":"Clamp",
+                "aniso_level":1,
+                "mip_map_bias":0.0
+            }),
+            NativeCaptureProtocol::RenderDocOriginalMips => {
+                panic!("Original-frame exports use their separate capture fixture")
+            }
+        };
+        row.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let capture = serde_json::to_vec(&serde_json::json!({
+            "status":"other_rows_refused",
+            "rows":[row]
+        }))
+        .unwrap();
+        value.capture.sha256 = bytes_sha256(&capture);
+        (data, capture, value)
+    }
+
+    fn legacy_rgba8_srgb_fixture() -> (Vec<u8>, Vec<u8>, ImportedTextureStorage) {
+        let (data, _, mut value) = rgba8_srgb_fixture(NativeCaptureProtocol::IsolatedReadableMips);
+        value.schema_version = 1;
+        value.native_capture = None;
+        let imported_settings = serde_json::json!({
+            "mipmaps":{"m_EnableMipMap":1,"m_sRGBTexture":1}
+        })
+        .to_string();
+        let mip_rows: Vec<_> = value
+            .mips
+            .iter()
+            .enumerate()
+            .map(|(level, mip)| {
+                serde_json::json!({
+                    "level":level,
+                    "width":mip.width,
+                    "height":mip.height,
+                    "bytes":mip.bytes
+                })
+            })
+            .collect();
+        let capture = serde_json::to_vec(&serde_json::json!({
+            "cases":[{
+                "width":4,
+                "height":4,
+                "mip_count":value.mips.len(),
+                "raw_whole_bytes":data.len(),
+                "graphics_format":"R8G8B8A8_SRGB",
+                "expected_identity_matches":true,
+                "error":"",
+                "filter_mode":1,
+                "wrap_u":1,
+                "wrap_v":1,
+                "wrap_w":1,
+                "anisotropy":1,
+                "mip_bias":0.0,
+                "importer_srgb":true,
+                "imported_settings_json":imported_settings,
+                "mips":mip_rows
+            }]
+        }))
+        .unwrap();
+        value.capture.sha256 = bytes_sha256(&capture);
+        (data, capture, value)
+    }
+
+    #[test]
+    fn rgba8_srgb_native_and_legacy_captures_preserve_format_and_layout() {
+        assert_eq!(
+            serde_json::to_value(ImportedStorageFormat::Rgba8UnormSrgb).unwrap(),
+            "rgba8_unorm_srgb"
+        );
+        for protocol in [
+            NativeCaptureProtocol::IsolatedReadableMips,
+            NativeCaptureProtocol::GpuMipReadback,
+        ] {
+            let (data, capture, value) = rgba8_srgb_fixture(protocol);
+            assert!(!value.format.is_block_compressed());
+            assert_eq!(data.len(), 84);
+            assert_eq!(value.mips.iter().map(|mip| mip.bytes).sum::<u64>(), 84);
+            assert_eq!(value.format.native_name(), "R8G8B8A8_SRGB");
+            assert_eq!(value.validate(&[&data, &capture]).unwrap(), data);
+        }
+        let (data, capture, value) = legacy_rgba8_srgb_fixture();
+        assert_eq!(value.validate(&[&data, &capture]).unwrap(), data);
+    }
+
+    #[test]
+    fn rgba8_srgb_capture_refuses_changed_native_name_or_color_flag_after_rehash() {
+        for protocol in [
+            NativeCaptureProtocol::IsolatedReadableMips,
+            NativeCaptureProtocol::GpuMipReadback,
+        ] {
+            let (data, capture, value) = rgba8_srgb_fixture(protocol);
+            let mut raw: serde_json::Value = serde_json::from_slice(&capture).unwrap();
+            raw["rows"][0]["graphics_format"] = "R8G8B8A8_UNorm".into();
+            let changed = serde_json::to_vec(&raw).unwrap();
+            let mut candidate = value.clone();
+            candidate.capture.sha256 = bytes_sha256(&changed);
+            assert_eq!(
+                candidate.validate(&[&data, &changed]),
+                Err(StorageError::Capture)
+            );
+
+            let mut raw: serde_json::Value = serde_json::from_slice(&capture).unwrap();
+            if protocol == NativeCaptureProtocol::IsolatedReadableMips {
+                let before: serde_json::Value =
+                    serde_json::from_str(raw["rows"][0]["settings_before"].as_str().unwrap())
+                        .unwrap();
+                let mut changed_settings = before;
+                changed_settings["mipmaps"]["m_sRGBTexture"] = 0.into();
+                let changed_settings = serde_json::to_string(&changed_settings).unwrap();
+                raw["rows"][0]["settings_before"] = changed_settings.clone().into();
+                raw["rows"][0]["settings_restored"] = changed_settings.into();
+            } else {
+                raw["rows"][0]["srgb"] = false.into();
+            }
+            let changed = serde_json::to_vec(&raw).unwrap();
+            let mut candidate = value;
+            candidate.capture.sha256 = bytes_sha256(&changed);
+            assert_eq!(
+                candidate.validate(&[&data, &changed]),
+                Err(StorageError::Capture)
+            );
+        }
+
+        let (data, capture, value) = legacy_rgba8_srgb_fixture();
+        let mut raw: serde_json::Value = serde_json::from_slice(&capture).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(raw["cases"][0]["imported_settings_json"].as_str().unwrap())
+                .unwrap();
+        let mut mismatched_settings = settings;
+        mismatched_settings["mipmaps"]["m_sRGBTexture"] = 0.into();
+        raw["cases"][0]["imported_settings_json"] =
+            serde_json::to_string(&mismatched_settings).unwrap().into();
+        let changed = serde_json::to_vec(&raw).unwrap();
+        let mut candidate = value;
+        candidate.capture.sha256 = bytes_sha256(&changed);
+        assert_eq!(
+            candidate.validate(&[&data, &changed]),
+            Err(StorageError::Capture)
+        );
+    }
+
+    #[test]
+    fn legacy_srgb_setting_preserves_absence_but_rejects_contradictions() {
+        let (data, capture, value) = super::tests::fixture();
+        assert_eq!(value.validate(&[&data, &capture]).unwrap(), data);
+
+        let mut raw: serde_json::Value = serde_json::from_slice(&capture).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(raw["cases"][0]["imported_settings_json"].as_str().unwrap())
+                .unwrap();
+        let mut contradictory_settings = settings;
+        contradictory_settings["mipmaps"]["m_sRGBTexture"] = 1.into();
+        raw["cases"][0]["imported_settings_json"] = serde_json::to_string(&contradictory_settings)
+            .unwrap()
+            .into();
+        let changed = serde_json::to_vec(&raw).unwrap();
+        let mut candidate = value;
+        candidate.capture.sha256 = bytes_sha256(&changed);
+        assert_eq!(
+            candidate.validate(&[&data, &changed]),
+            Err(StorageError::Capture)
+        );
+
+        let (data, capture, value) = legacy_rgba8_srgb_fixture();
+        let mut raw: serde_json::Value = serde_json::from_slice(&capture).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(raw["cases"][0]["imported_settings_json"].as_str().unwrap())
+                .unwrap();
+        let mut missing_settings = settings;
+        missing_settings["mipmaps"]
+            .as_object_mut()
+            .unwrap()
+            .remove("m_sRGBTexture")
+            .unwrap();
+        raw["cases"][0]["imported_settings_json"] =
+            serde_json::to_string(&missing_settings).unwrap().into();
+        let changed = serde_json::to_vec(&raw).unwrap();
+        let mut candidate = value;
+        candidate.capture.sha256 = bytes_sha256(&changed);
+        assert_eq!(
+            candidate.validate(&[&data, &changed]),
+            Err(StorageError::Capture)
+        );
+    }
+
+    #[test]
+    fn unsupported_bc6h_variant_remains_closed() {
+        let (_, _, value) = super::tests::fixture();
+        let mut wire = serde_json::to_value(value).unwrap();
+        wire["format"] = "bc6h_rgb_ufloat".into();
+        assert!(serde_json::from_value::<ImportedTextureStorage>(wire).is_err());
+    }
+
     #[test]
     fn complete_native_rows_survive_batch_refusals_for_both_protocols() {
         for protocol in [

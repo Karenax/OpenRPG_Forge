@@ -35,22 +35,28 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     } else {
         "Ressources Tidewater vérifiées, source 1438b1ab ; licences conservées dans le paquet importé."
     };
-    let mut add = |label: String, asset_id, hash| {
+    let mut add = |kind: &str, label: String, asset_id, hash| {
         entries.push(Entry {
             id: format!("verified-package/{asset_id}"),
             label,
-            kind: "architecture".into(),
+            kind: kind.into(),
             reference: (asset_id, hash),
             provenance: provenance.into(),
         });
     };
     if let Some(package) = building_package() {
         for asset in &package.catalog().assets {
-            add(asset.logical_name.clone(), asset.id, asset.content_hash);
+            add(
+                "architecture",
+                asset.logical_name.clone(),
+                asset.id,
+                asset.content_hash,
+            );
         }
     }
     if let Some(reference) = fish_stand_reference() {
         add(
+            "architecture",
             "Échoppe de Joe".into(),
             reference.asset_id,
             reference.bundle_hash,
@@ -59,6 +65,7 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     for template in boardwalk_templates() {
         if boardwalk_package().is_some() {
             add(
+                "architecture",
                 template.source_id,
                 template.asset_id,
                 forge_tidewater_assets::tidewater_boardwalk::package_hash(),
@@ -69,6 +76,7 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
         && let Some(template) = pier_template()
     {
         add(
+            "architecture",
             template.source_id,
             template.asset_id,
             forge_tidewater_assets::tidewater_pier::package_hash(),
@@ -77,6 +85,7 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     for template in plaza_templates() {
         if plaza_package().is_some() {
             add(
+                "architecture",
                 template.source_id,
                 template.asset_id,
                 forge_tidewater_assets::tidewater_plaza::package_hash(),
@@ -86,6 +95,7 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     for template in village_props_templates() {
         if village_props_package().is_some() {
             add(
+                "props",
                 template.source_id,
                 template.asset_id,
                 forge_tidewater_assets::tidewater_village_props::package_hash(),
@@ -95,6 +105,7 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     for template in beach_props_templates() {
         if beach_props_package().is_some() {
             add(
+                "props",
                 template.source_id,
                 template.asset_id,
                 forge_tidewater_assets::tidewater_beach_props::package_hash(),
@@ -104,21 +115,29 @@ pub(in crate::authoring_assets) fn entries() -> Vec<Entry> {
     for template in fish_props_templates() {
         if fish_props_package().is_some() {
             add(
+                "props",
                 template.source_id,
                 template.asset_id,
                 forge_tidewater_assets::tidewater_fish_props::package_hash(),
             );
         }
     }
-    append_module_fish(&mut add);
-    for template in debris_templates() {
-        entries.push(Entry {
-            id: format!("verified-package/{}", template.asset_id),
-            label: format!("{} · {}", template.kind, template.source_id),
-            kind: "decoration".into(),
-            reference: (template.asset_id, forge_tidewater_assets::tidewater_debris::package_hash()),
-            provenance: "Décor Tidewater vérifié, source 1438b1ab ; licences conservées dans le paquet importé.".into(),
-        });
-    }
+    append_module_fish(&mut |label, id, hash| add("fish", label, id, hash));
+    entries.extend(debris_entries());
     entries
+}
+
+fn debris_entries() -> impl Iterator<Item = Entry> {
+    debris_templates().into_iter().map(|template| Entry {
+        id: format!("verified-package/{}", template.asset_id),
+        label: format!("{} · {}", template.kind, template.source_id),
+        kind: "decoration".into(),
+        reference: (
+            template.asset_id,
+            forge_tidewater_assets::tidewater_debris::package_hash(),
+        ),
+        provenance:
+            "Décor Tidewater vérifié, source 1438b1ab ; licences conservées dans le paquet importé."
+                .into(),
+    })
 }

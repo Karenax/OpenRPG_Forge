@@ -138,12 +138,15 @@ impl GameSession {
         events.extend(self.apply_heat_exposures(&mut next, &frame.heat)?);
         events.extend(self.apply_danger(&mut next, &frame.danger)?);
         events.extend(self.advance_cinematic(&mut next)?);
+        // Settle deaths before a rearmed encounter can reset its participants.
+        self.settle_encounter_experience(&mut next, &mut events)?;
         let remaining = self
             .document
             .profile
             .max_events_per_tick
             .saturating_sub(events.len());
         events.extend(self.apply_calendar(&mut next, frame, remaining)?);
+        self.settle_encounter_experience(&mut next, &mut events)?;
         if events
             .iter()
             .any(|event| matches!(event, GameplayEvent::EncounterActivated { .. }))
@@ -159,7 +162,7 @@ impl GameSession {
             events,
         };
         next.last_frame = Some(receipt.clone());
-        self.state = next;
+        self.commit_with_finale(next);
         Ok(receipt)
     }
 
@@ -273,7 +276,11 @@ impl GameSession {
                     .actor(contact.target)
                     .ok_or_else(|| refused("target missing"))?
                     .protection;
-                let damage = impact_damage(energy, protection, actor.vitality);
+                let damage = impact_damage(
+                    self.document.profile.impact_damage_units(energy),
+                    protection,
+                    actor.vitality,
+                );
                 actor.vitality -= damage;
                 events.push(GameplayEvent::Damage {
                     target: contact.target,

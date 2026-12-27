@@ -12,6 +12,7 @@ fn valid_document() -> GameplayDocument {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -27,6 +28,7 @@ fn valid_document() -> GameplayDocument {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         player,
         actors: vec![ActorDefinition {
@@ -66,6 +68,7 @@ fn duplicate_actor_and_cross_category_ids_are_rejected() {
     assert!(document.validate().is_err());
     document.actors.pop();
     document.items.push(ItemDefinition {
+        rules: None,
         id: document.player,
         name: "Duplicate".into(),
         max_stack: 1,
@@ -97,6 +100,7 @@ fn invalid_pickup_quantity_is_not_promoted_to_runtime() {
     let mut document = valid_document();
     let item = EntityId::deterministic("contract/item");
     document.items.push(ItemDefinition {
+        rules: None,
         id: item,
         name: "Item".into(),
         max_stack: 1,

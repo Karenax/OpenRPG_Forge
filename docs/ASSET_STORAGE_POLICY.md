@@ -9,7 +9,9 @@ Il complète les consignes du 20 octobre sans modifier les verdicts historiques.
 | Données | Destination sur le poste repris le 29 novembre | Conservation |
 | --- | --- | --- |
 | Sources, compilations et caches | `H:/OpenRPG`, cache commun `.build/cargo-target` | Selon leur usage courant |
-| Travail de conversion | `H:/OpenRPG/.build/asset-conversion` | Lot stable, reprise minimale, clôture obligatoire |
+| Travail de conversion en cours | `H:/OpenRPG/.build/asset-conversion` | Cible de restauration pendant la pause, puis lot stable |
+| Éditeur Unity 6000.6.11f1 (installation locale) | `H:/Unity/6000.6.11f1/Editor/Unity.exe` | L’ancien chemin `C:/Program Files/Unity/Hub/Editor/6000.6.11f1` est une jonction vers H:. Utiliser pour les lots compatibles ; les versions épinglées des anciens lots restent requises |
+| Travail de conversion en pause | `G:/OpenRPG_Forge/Conversion-en-pause-20261216` | [Guide de reprise](#pause-des-conversions-depuis-le-16-décembre-2026) |
 | Modèles livrés, sources conservées, licences et fiches | `H:/OpenRPG/OpenRPG_AssetVault` | Référence fonctionnelle, avec hashes et droits |
 | Blocs partagés des modèles | `Vault/.forge-storage` | Données fonctionnelles indispensables |
 | Preuves actives et reçus de retrait | `H:/OpenRPG/Preuves-et-analyses` | Campagnes actives, petits rapports et empreintes |
@@ -25,6 +27,32 @@ inutiles sont retirés après vérification des dépendances. Sources originales
 licences, provenance, IDs, hashes, profils, pivots, dépendances, retouches,
 miniatures fonctionnelles et révisions encore référencées restent conservés.
 Un fichier rempli de zéros n'est pas un fichier vide.
+
+## Pause des conversions depuis le 16 décembre 2026
+
+Le déplacement s'est terminé le 17 décembre 2026. Le dossier
+`G:/OpenRPG_Forge/Conversion-en-pause-20261216` contient le travail suspendu,
+son [guide de reprise](<G:/OpenRPG_Forge/Conversion-en-pause-20261216/REPRISE.md>)
+et le [bilan du transfert](<G:/OpenRPG_Forge/Conversion-en-pause-20261216/AVANCEMENT.txt>).
+
+| Données suspendues | Emplacement relatif à ce dossier sur G: |
+| --- | --- |
+| Imports historiques | `OpenRPG_ImportWork` et `OpenRPG_ImportWork-archives` (ZIP64) |
+| Cache d'import | `OpenRPG_ImportWorkCache` |
+| Lots de conversion et éditeurs Unity dédiés | `.build/asset-conversion`, `.build/unity-reference` |
+| Lots temporaires et preuves | `.build/tmp`, `Lots-conversion-archives` (ZIP64), `Preuves-et-analyses` |
+| Reprise des modifications de code | `Reprise-code` |
+
+À la reprise, restaurer les seuls lots utiles dans leurs chemins de travail d'origine
+sur H:, en suivant le guide sur G:. Les archives ZIP64 doivent être extraites pour
+être utilisées par les outils de conversion. Les reçus historiques conservent leurs
+chemins et empreintes d'origine. Le Vault et l'espace auteur du Studio sont sur H:.
+
+Le classeur de suivi reste accessible grâce à sa jonction sur H: vers G:.
+La preuve d'import Studio du lot `hv-door-b-hdrp-lods-local-20261206` dispose
+aussi d'une jonction ciblée vers G: pour consulter ses fichiers. Ces accès sont
+destinés à la consultation pendant la pause. Restaurer les lots sur NTFS avant
+leur rejeu.
 
 ## Choisir ce qui mérite d'être conservé
 
@@ -93,6 +121,9 @@ encore nécessaires ni substituer une limite numérique à ce tri.
 
 ## Cycle obligatoire d'un lot
 
+Le pilote du lot applique aussi le [suivi des conversions](#suivi-des-conversions)
+à chaque changement d’étape et à la clôture.
+
 1. **Préparer** : réutiliser le même lot et les entrées immuables. Identifier le
    rôle et le dernier consommateur de chaque grosse sortie avant production.
    La conservation dépend de l'utilité des données, sans quota arbitraire de
@@ -122,6 +153,39 @@ cache de reprise. Son reçu de retrait fournit l'emplacement conservé et le has
 Ne pas relancer aveuglément son ancien manifeste : préparer un nouveau travail
 borné depuis la bibliothèque ou depuis les sources conservées si une conversion
 différente est nécessaire. Les reçus historiques restent inchangés.
+
+## Suivi des conversions
+
+Le chat **Conversion** tient à jour le [classeur de suivi des conversions](../Preuves-et-analyses/rapports/outputs/01a24638-bb5c-7101-bf74-f2ab09914490/Suivi-conversion-assets-OpenRPG-20261205.xlsx).
+Le lien désigne le fichier de travail commun sur le poste. La date dans son nom
+correspond au premier relevé. Mettre à jour ce même fichier. Le classeur contient
+des données du Vault privé et reste hors Git.
+
+Pendant la pause, le même fichier se trouve sur G: et son lien historique sur H:
+reste accessible par une jonction. Voir [la reprise des conversions en pause](#pause-des-conversions-depuis-le-16-décembre-2026).
+
+1. **À la préparation ou à la reprise**, consulter `Chantiers`, `Tâches Unity`
+   et `Par pack Hivemind` pour retrouver le dernier état. Pour une nouvelle
+   source, reporter les identifiants de la file ou du manifeste fournisseur
+   et les volumes recensés. Pour Unity, conserver l’ID de tâche, son prefab,
+   le LOD et la variante HDRP/URP. Les tâches et les préfabs distincts ont des
+   compteurs séparés.
+2. **À chaque changement d’étape ou blocage**, renseigner l’état du chantier,
+   la dernière étape attestée, la prochaine action et le chemin du reçu ou
+   du manifeste. Reporter les changements sur les lignes des assets touchés
+   avant de recalculer la synthèse par pack.
+3. **Après conversion, publication ou regroupement**, rapprocher les IDs des
+   registres actifs du Vault et vérifier la présence du modèle ou la preuve de
+   conservation du GLB historique. Pour un ancien ID, vérifier le prefab, le
+   LOD et les dépendances avant de créditer un modèle voisin. Documenter les
+   cas ambigus à vérifier. Les sources conservées seules, les candidats privés,
+   les modèles convertis et l’état de qualification Studio/runtime se lisent
+   dans leurs champs respectifs.
+4. **À la clôture**, vérifier la ventilation du pack et les totaux de `Synthèse`
+   contre les lignes sources. Dans la file maillée Hivemind, le total des tâches
+   correspond aux tâches déjà converties, aux tâches recensées à convertir et
+   aux autres tâches à examiner. Dater le relevé et garder un lien vers la preuve
+   de la dernière étape avant de retirer les intermédiaires devenus inutiles.
 
 ## Mutualisation et compatibilité
 

@@ -99,7 +99,7 @@ async def serve(port, delay):
         await server.serve_forever()
 
 
-def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
+def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None, packet_limit=40_000):
     """Give each client a separate upstream UDP socket and apply the profile."""
     pending = []
     order = itertools.count()
@@ -131,8 +131,11 @@ def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
         selector.register(listener, selectors.EVENT_READ)
         clients = {}
         print(f"FORGE_COOP_DELAY_READY 127.0.0.1:{listener.getsockname()[1]}", flush=True)
+        # UDP delay accounting uses the QPC clock (time.perf_counter): the Windows
+        # monotonic clock is GetTickCount64, whose 15.625 ms resolution floors a
+        # 30 ms one-way delay into a single 47 ms sample.
         while stop is None or not stop.exists():
-            now = time.monotonic()
+            now = time.perf_counter()
             while pending and pending[0].due <= now:
                 packet = heapq.heappop(pending)
                 try:
@@ -145,7 +148,7 @@ def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
                 else:
                     if result is not None:
                         direction = packet.direction
-                        delays_ms[direction].append((time.monotonic() - packet.entered) * 1000)
+                        delays_ms[direction].append((time.perf_counter() - packet.entered) * 1000)
                         if profile == "upload-limited" and direction == 0:
                             upload_bytes_forwarded += len(packet.payload) + IPV4_UDP_HEADER_BYTES
                         if packet.duplicate:
@@ -157,7 +160,7 @@ def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
                                 originals_reordered[direction] += 1
                             else:
                                 last_forwarded[flow] = packet.ingress
-            wait = max(0, pending[0].due - time.monotonic()) if pending else None
+            wait = max(0, pending[0].due - time.perf_counter()) if pending else None
             if stop is not None:
                 wait = min(wait, 0.1) if wait is not None else 0.1
             if profile is not None and pending:
@@ -190,12 +193,12 @@ def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
                     target, destination, direction = listener, event.data, 1
                 if profile is not None:
                     received[direction] += 1
-                    if sum(received) > 40_000:
+                    if sum(received) > packet_limit:
                         raise RuntimeError("UDP qualification packet limit reached")
                     if generators[direction].random() < loss:
                         dropped[direction] += 1
                         continue
-                entered = time.monotonic()
+                entered = time.perf_counter()
                 added = delay + generators[direction].uniform(-jitter, jitter) if jitter else delay
                 if profile == "upload-limited" and direction == 0:
                     started = max(entered, upload_available_at.get(target, entered))
@@ -252,6 +255,7 @@ def serve_udp(port, delay, profile=None, seed=0, stop=None, result=None):
             }
         with result.open("x", encoding="utf-8") as stream:
             json.dump({"schema": "forge.gate8.local-udp-profile.v1", "profile": profile, "seed": seed,
+                       "packet_limit": packet_limit,
                        "configured_added_rtt_ms": rtt_ms, "configured_one_way_jitter_ms": jitter_ms,
                        "loss_probability_each_way": loss,
                        "hold_every_n_datagrams": HOLD_EVERY if profile == "reordered" else None,
@@ -272,15 +276,18 @@ def main():
     parser.add_argument("--seed", type=int, default=3701)
     parser.add_argument("--stop", type=Path)
     parser.add_argument("--result", type=Path)
+    parser.add_argument("--packet-limit", type=int, default=40_000)
     args = parser.parse_args()
     if not 0 < args.upstream_port < 65536:
         parser.error("Expected a local upstream port")
     if args.profile is not None:
+        if not 1 <= args.packet_limit <= 200_000:
+            parser.error("UDP qualification packet limit must be in [1, 200000]")
         if not args.datagrams or args.stop is None or args.result is None:
             parser.error("UDP profiles require --datagrams, --stop and --result")
         if args.stop.exists() or args.result.exists() or args.stop == args.result:
             parser.error("The stop signal and result must be distinct new files")
-        serve_udp(args.upstream_port, 0, args.profile, args.seed, args.stop, args.result)
+        serve_udp(args.upstream_port, 0, args.profile, args.seed, args.stop, args.result, args.packet_limit)
         return
     if args.stop is not None or args.result is not None:
         parser.error("Stop markers and result files are only used by UDP profiles")

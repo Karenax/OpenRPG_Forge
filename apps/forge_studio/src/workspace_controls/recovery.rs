@@ -1,5 +1,6 @@
 //! Recovery is an explicit choice after native validation, never a fallback on Open.
-use super::{HostRequest, WorkspaceHostState};
+use super::WorkspaceHostState;
+use forge_project::authoring::workspace::WorkspaceHostRequest as HostRequest;
 use forge_project::authoring::workspace::WorkspaceRecoveryVersion;
 use leptos::prelude::*;
 

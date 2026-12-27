@@ -1,3 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "first_loop/linked_solo.rs"]
+mod linked_solo;
+
 use forge_core::{
     AreaId, CommandId, ContentHash, EntityId, ModuleId, Vec3, canonical_json_bytes,
     canonical_json_sha256,
@@ -41,6 +45,7 @@ fn fixture() -> (GameplayDocument, FixtureIds) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -94,6 +99,7 @@ fn fixture_profile() -> RulesProfile {
         max_stamina: 100,
         max_action_receipts: 512,
         max_events_per_tick: 128,
+        environment: None,
     }
 }
 
@@ -141,16 +147,19 @@ fn fixture_actors(ids: &FixtureIds) -> Vec<ActorDefinition> {
 fn fixture_items(ids: &FixtureIds) -> Vec<ItemDefinition> {
     vec![
         ItemDefinition {
+            rules: None,
             id: ids.seal_item,
             name: "Quest seal".into(),
             max_stack: 2,
         },
         ItemDefinition {
+            rules: None,
             id: ids.reward_item,
             name: "Intendant's token".into(),
             max_stack: 1,
         },
         ItemDefinition {
+            rules: None,
             id: ids.filler_item,
             name: "Unrelated trinket".into(),
             max_stack: 1,

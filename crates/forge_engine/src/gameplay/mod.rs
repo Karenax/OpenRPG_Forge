@@ -4,14 +4,17 @@ use forge_core::{ContentHash, EntityId};
 use forge_gameplay::{GameRequest, GameSession, GameplayDocument, GameplayEvent};
 use std::collections::{BTreeMap, VecDeque};
 
+pub mod audio;
 mod cinematic_presentation;
 mod danger_motion;
+mod door_guard;
 mod projection;
 mod simulation;
 pub mod visuals;
 pub use danger_motion::{DangerMotionActor, DangerMotionState};
+pub use door_guard::{door_closures_are_clear, newly_closed_doors};
 pub use projection::GameplayProjectionStatus;
-pub use simulation::observe_character_target;
+pub use simulation::{actor_near_door_shape, door_shape_is_clear, observe_character_target};
 
 /// The collider used for an authored non-player character.
 #[must_use]
@@ -20,6 +23,36 @@ pub fn npc_collider() -> bevy_rapier3d::prelude::Collider {
         danger_motion::NPC_CAPSULE_HALF_SEGMENT_M,
         danger_motion::NPC_CAPSULE_RADIUS_M,
     )
+}
+
+/// Physical envelope selected by the validated gameplay document for its zone.
+#[must_use]
+pub fn npc_collider_for_document(document: &GameplayDocument) -> bevy_rapier3d::prelude::Collider {
+    let profile = npc_navigation_profile(document);
+    bevy_rapier3d::prelude::Collider::capsule_y(
+        (profile.height_m - 2.0 * profile.radius_m) * 0.5,
+        profile.radius_m,
+    )
+}
+
+/// Resolve the zone's authored NPC profile, or the historical default.
+#[must_use]
+pub fn npc_navigation_profile(document: &GameplayDocument) -> crate::navigation::AgentProfile {
+    let Some(profile) = document
+        .simulation
+        .as_ref()
+        .and_then(|simulation| simulation.navigation_profile)
+    else {
+        return crate::navigation::AgentProfile::default();
+    };
+    crate::navigation::AgentProfile {
+        radius_m: profile.radius_m,
+        height_m: profile.height_m,
+        speed_mps: profile.speed_mps,
+        step_m: profile.step_m,
+        snap_m: profile.snap_m,
+        max_slope_radians: profile.max_slope_radians,
+    }
 }
 
 /// Runtime-owned identities never enter authored documents or game saves.
@@ -53,7 +86,12 @@ impl GameplayRuntime {
             None => GameSession::new(document, source_hash),
         }
         .map_err(|e| e.to_string())?;
-        Ok(Self {
+        Ok(Self::from_session(session))
+    }
+
+    /// The caller has already checked the complete save (possibly a multi-area envelope).
+    pub(crate) fn from_session(session: GameSession) -> Self {
+        Self {
             session,
             entities: BTreeMap::new(),
             pending: VecDeque::new(),
@@ -63,7 +101,7 @@ impl GameplayRuntime {
             enabled: false,
             player_settled: false,
             feedback: "Approchez un objet ou un personnage pour interagir.".into(),
-        })
+        }
     }
     #[must_use]
     pub const fn session(&self) -> &GameSession {
@@ -104,6 +142,13 @@ impl GameplayRuntime {
         Ok(())
     }
     pub fn save_bytes(&self) -> Result<Vec<u8>, String> {
+        self.ensure_checkpoint_ready()?;
+        self.session.save_bytes().map_err(|e| e.to_string())
+    }
+
+    /// Shared by the ordinary save and the linked solo transaction. Never serialize
+    /// a transferred resident as a standalone game just to check the physics barrier.
+    pub(crate) fn ensure_checkpoint_ready(&self) -> Result<(), String> {
         if !self.pending.is_empty() || !self.effects.is_empty() {
             return Err("Wait for queued actions and consequences before saving".into());
         }
@@ -113,7 +158,7 @@ impl GameplayRuntime {
         if !self.player_settled {
             return Err("Arrêtez le personnage sur un appui stable avant de sauvegarder.".into());
         }
-        self.session.save_bytes().map_err(|e| e.to_string())
+        Ok(())
     }
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
@@ -140,12 +185,18 @@ pub struct GameplayPlugin;
 impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
         use bevy_rapier3d::prelude::PhysicsSet;
-        app.init_resource::<crate::navigation::NavigationRuntime>()
+        app.add_message::<audio::SoundEffect>()
+            .init_resource::<crate::navigation::NavigationRuntime>()
             .init_resource::<visuals::GameplayVisualPlan>()
             .init_resource::<visuals::GameplayVisualStatus>()
             .init_resource::<crate::navigation::NavigationPolicy>()
             .add_systems(Startup, projection::spawn)
-            .add_systems(Startup, visuals::attach.after(projection::spawn))
+            .add_systems(
+                Startup,
+                visuals::attach
+                    .after(projection::spawn)
+                    .after(crate::player_controller::PlayerSpawnSet),
+            )
             .add_systems(PostUpdate, visuals::observe)
             .add_systems(
                 FixedUpdate,

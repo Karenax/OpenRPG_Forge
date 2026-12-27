@@ -38,6 +38,7 @@ struct Fields {
     selected: RwSignal<String>,
     name: RwSignal<String>,
     cues: RwSignal<Vec<CinematicCue>>,
+    finish_script: RwSignal<String>,
     error: RwSignal<Option<String>>,
 }
 
@@ -58,6 +59,10 @@ impl Fields {
                     id: sequence,
                     name: self.name.get_untracked(),
                     cues: self.cues.get_untracked(),
+                    finish_script: {
+                        let script = self.finish_script.get_untracked();
+                        (!script.is_empty()).then(|| id(&script)).transpose()?
+                    },
                 })
                 .map_err(|error| error.to_string())?;
             Ok(())
@@ -78,6 +83,15 @@ impl Fields {
                 return Err("Choisir une séquence courante.".into());
             }
             definitions.sequences.retain(|entry| entry.id != sequence);
+            definitions.version = if definitions
+                .sequences
+                .iter()
+                .any(|entry| entry.finish_script.is_some())
+            {
+                2
+            } else {
+                1
+            };
             *source = source
                 .with_cinematics_definition(Some(definitions))
                 .map_err(|error| error.to_string())?;
@@ -96,9 +110,11 @@ pub(super) fn CinematicControls(
         selected: RwSignal::new(String::new()),
         name: RwSignal::new("Nouvelle séquence".into()),
         cues: RwSignal::new(vec![]),
+        finish_script: RwSignal::new(String::new()),
         error: RwSignal::new(None),
     };
     let draft_notice = super::draft::bind(
+        "cinematic.selected",
         move || {
             let selected = fields.selected.get();
             let source = super::draft::records(state, &selected);
@@ -107,6 +123,7 @@ pub(super) fn CinematicControls(
         vec![
             super::draft::Field::new(fields.name),
             super::draft::Field::new(fields.cues),
+            super::draft::Field::new(fields.finish_script),
         ],
         move || {
             let current = document(state).and_then(|source| {
@@ -117,8 +134,14 @@ pub(super) fn CinematicControls(
             if let Some(current) = current {
                 fields.name.set(current.name);
                 fields.cues.set(current.cues);
+                fields.finish_script.set(
+                    current
+                        .finish_script
+                        .map_or_else(String::new, |v| v.to_string()),
+                );
             } else {
                 fields.name.set("Nouvelle séquence".into());
+                fields.finish_script.set(String::new());
                 fields.cues.set(vec![]);
             }
             fields.error.set(None);
@@ -135,13 +158,27 @@ pub(super) fn CinematicControls(
     view! {
         <Show when=move ||document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Cinematics))>
             <details><summary>"Séquences cinématiques"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
-                <p>"Composer des répliques et plans de caméra. La lecture utilise l’horloge de simulation ; le joueur peut toujours la sauter. Les séquences de ce profil ne distribuent aucune récompense et ne changent pas les quêtes."</p>
+                <p>"Assemblez les répliques et les plans de caméra. Le joueur peut passer la scène ou l’interrompre."</p>
                 <label>"Séquence à retoucher"<select prop:value=move ||fields.selected.get() on:change=move |event|fields.selected.set(event_target_value(&event))>
                     <option value="">"Préparer une nouvelle séquence"</option>
                     {move ||document(state).and_then(|source|source.cinematics).map(|definitions|definitions.sequences.into_iter().map(|sequence|view!{<option value=sequence.id.to_string()>{sequence.name}</option>}).collect_view())}
                 </select></label>
                 <label>"Nom de la séquence"<input maxlength="256" prop:value=move ||fields.name.get() on:input=move |event|fields.name.set(event_target_value(&event))/></label>
-                <p>{move ||format!("{} segments ; durée totale : {} ms",fields.cues.get().len(),fields.cues.get().iter().map(|cue|u64::from(cue.duration_ms)).sum::<u64>())}</p>
+                <label>"Script de fin"<select prop:value=move || fields.finish_script.get() on:change=move |event| fields.finish_script.set(event_target_value(&event))>
+                    <option value="">"Aucun"</option>
+                    {move || document(state).and_then(|d| d.scripting).map(|scripts| scripts.scripts.into_iter().map(|script| view!{
+                        <option value=script.id.to_string()>{script.name}</option>
+                    }).collect_view())}
+                </select></label>
+                <Show when=move || !fields.finish_script.get().is_empty()>
+                    <p>"Ce script est réservé à la fin de la scène. Passer la scène le déclenche. L’interrompre l’annule."</p>
+                </Show>
+                <p>{move || {
+                    let cues = fields.cues.get();
+                    let count = cues.len();
+                    let duration = cues.iter().map(|cue|u64::from(cue.duration_ms)).sum::<u64>();
+                    format!("{count} segment{} · {duration} ms", if count > 1 { "s" } else { "" })
+                }}</p>
                 <CueList fields=fields/>
                 <CueControls fields=fields state=state/>
                 <p role="alert">{move ||fields.error.get()}</p>

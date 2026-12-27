@@ -77,8 +77,9 @@ pub(super) fn VariableControls(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
+    let navigation = super::super::navigation::GameplayNavigation::context();
     let fields = Fields {
-        selected: RwSignal::new(String::new()),
+        selected: navigation.variable,
         name: RwSignal::new("Nouvelle variable".into()),
         kind: RwSignal::new("boolean".into()),
         value: RwSignal::new("false".into()),
@@ -90,6 +91,7 @@ pub(super) fn VariableControls(
             .and_then(|head| head.corrections.gameplay.map(|document| *document))
     };
     let draft_notice = super::draft::bind(
+        "editor.variable_controls.1",
         move || {
             let selected = fields.selected.get();
             let source = super::draft::records(state, &selected);
@@ -133,10 +135,37 @@ pub(super) fn VariableControls(
         <Show when=move ||document().is_some_and(|document|document.surface_visible(CreatorSurface::Dialogues))>
             <details class="creator-narrative-variables"><summary>"Variables du dialogue"</summary>
                 <fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
-                    <label>"Variable à retoucher"<select prop:value=move ||fields.selected.get() on:change=move |event|fields.selected.set(event_target_value(&event))>
+                    <label>"Variable à retoucher"<select id="gameplay-variable-selection" prop:value=move ||fields.selected.get() on:change=move |event|fields.selected.set(event_target_value(&event))>
                         <option value="">"Choisir une variable"</option>
                         {move ||document().and_then(|document|document.narrative).map(|narrative|narrative.variables.into_iter().map(|variable|view!{<option value=variable.id.to_string()>{variable.name}</option>}).collect_view())}
                     </select></label>
+                    <Show when=move ||navigation.can_return_variable_reply()>
+                        <button type="button" on:click=move |_|navigation.back_reply(state)>"Retour au choix d’origine"</button>
+                    </Show>
+                    {move ||document().and_then(|source| {
+                        let variable=id(&fields.selected.get()).ok()?;
+                        source.narrative.as_ref()?.variable(variable)?;
+                        let replies=crate::authoring_gameplay_links::variable_replies(&source,variable);
+                        let quests=crate::authoring_gameplay_links::variable_quests(&source,variable);
+                        let visible=source.surface_visible(CreatorSurface::Dialogues);
+                        let quests_visible=source.surface_visible(CreatorSurface::Quests);
+                        Some(view! {<section aria-label="Usages de la variable">
+                            <h3>"Choix liés à cette variable"</h3>
+                            {replies.is_empty().then_some(view!{<p>"Aucun choix ne référence cette variable."</p>})}
+                            {replies.into_iter().map(|(target,node,choice,condition,effect)| {
+                                let usage=match (condition,effect) {(true,true)=>"condition et effet",(true,false)=>"condition",_=>"effet"};
+                                let label=format!("{} · {node} · {choice} · {usage}",super::super::navigation::dialogue_name(&source,target.dialogue));
+                                view!{<button type="button" disabled=!visible on:click=move |_|navigation.open_linked_reply(target,state)>{label}</button>}
+                            }).collect_view()}
+                            {(!visible).then_some(view!{<p>"Les dialogues sont masqués par le profil du module."</p>})}
+                            {quests.into_iter().filter_map(|(quest,usage)| {
+                                let name=source.quest(quest)?.name.clone();
+                                let current=source.clone();
+                                Some(view!{<button type="button" disabled=!quests_visible on:click=move |_|navigation.open_quest(&current,quest,false)>{format!("Ouvrir la quête : {name} · {usage}")}</button>})
+                            }).collect_view()}
+                            {(!quests_visible).then_some(view!{<p>"Les quêtes sont masquées par le profil du module."</p>})}
+                        </section>})
+                    })}
                     <label>"Nom"<input prop:value=move ||fields.name.get() on:input=move |event|fields.name.set(event_target_value(&event))/></label>
                     <label>"Type"<select prop:value=move ||fields.kind.get() on:change=move |event| {
                         let kind=event_target_value(&event);

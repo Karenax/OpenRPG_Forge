@@ -29,6 +29,7 @@ fn fixture() -> (
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -45,6 +46,7 @@ fn fixture() -> (
             max_stamina: 10,
             max_action_receipts: 128,
             max_events_per_tick: 128,
+            environment: None,
         },
         actors: vec![
             actor(player, ActorRole::Player),
@@ -74,6 +76,7 @@ fn fixture() -> (
     let bindings = vec![friend, object]
         .into_iter()
         .map(|entity_id| GameplayVisualBinding {
+            animation: None,
             area_id: area,
             entity_id,
             asset: first,
@@ -94,12 +97,105 @@ fn actor_and_object_bind_to_exact_catalog_pins_without_changing_gameplay() {
 }
 
 #[test]
-fn missing_gameplay_identity_and_player_binding_are_refused() {
+fn configured_door_gesture_requires_explicit_player_interaction_clip() {
+    let (mut document, mut bindings, assets) = fixture();
+    let door = document.objects[0].id;
+    document.objects[0].kind = ObjectKind::Door {
+        initially_open: false,
+    };
+    let mut simulation = SimulationDefinition::default();
+    simulation.door_gestures.insert(
+        door,
+        DoorGestureDefinition {
+            version: 1,
+            duration_ms: 1000,
+            contact_ms: 500,
+        },
+    );
+    let document = document
+        .with_simulation_definition(Some(simulation))
+        .unwrap();
+    assert!(validate_for_document(&[], &document, &assets).is_err());
+    assert!(validate_for_document(&bindings, &document, &assets).is_err());
+    bindings[0].entity_id = document.player;
+    bindings[0].animation = Some(GameplayAnimationProfile {
+        version: 1,
+        skin_index: 0,
+        idle: None,
+        walk: None,
+        run: None,
+        turn: None,
+        interact: Some("ReachDoor".into()),
+    });
+    assert!(validate_for_document(&bindings, &document, &assets).is_ok());
+}
+
+#[test]
+fn animation_profiles_are_optional_actor_only_and_cannot_follow_a_replaced_pin_silently() {
     let (document, mut bindings, assets) = fixture();
-    for identity in [EntityId::deterministic("absent-target"), document.player] {
-        bindings[0].entity_id = identity;
-        assert!(validate_for_document(&bindings, &document, &assets).is_err());
+    let legacy = serde_json::to_value(&bindings[0]).unwrap();
+    assert!(legacy.get("animation").is_none());
+    assert_eq!(
+        serde_json::from_value::<GameplayVisualBinding>(legacy).unwrap(),
+        bindings[0]
+    );
+    let profile = GameplayAnimationProfile {
+        version: 1,
+        skin_index: 0,
+        idle: Some("Idle".into()),
+        walk: Some("Walk".into()),
+        run: None,
+        turn: None,
+        interact: None,
+    };
+    bindings[0].animation = Some(profile.clone());
+    validate_for_document(&bindings, &document, &assets).unwrap();
+    let wire = serde_json::to_vec(&bindings).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<GameplayVisualBinding>>(&wire).unwrap(),
+        bindings
+    );
+    let before = bindings.clone();
+    assert!(
+        replace_asset(
+            &bindings,
+            document.area_id,
+            &[bindings[0].entity_id],
+            assets[0],
+            assets[1],
+            &assets
+        )
+        .is_err()
+    );
+    assert_eq!(bindings, before);
+    bindings[1].animation = Some(profile.clone());
+    assert!(validate_for_document(&bindings, &document, &assets).is_err());
+    for invalid in [
+        GameplayAnimationProfile {
+            version: 2,
+            ..profile.clone()
+        },
+        GameplayAnimationProfile {
+            idle: None,
+            walk: None,
+            ..profile.clone()
+        },
+        GameplayAnimationProfile {
+            walk: Some("\n".into()),
+            ..profile.clone()
+        },
+    ] {
+        assert!(invalid.validate().is_err());
     }
+}
+
+#[test]
+fn missing_gameplay_identity_is_refused_and_player_binding_is_explicit() {
+    let (document, mut bindings, assets) = fixture();
+    bindings[0].entity_id = EntityId::deterministic("absent-target");
+    assert!(validate_for_document(&bindings, &document, &assets).is_err());
+    bindings[0].entity_id = document.player;
+    assert!(validate_for_document(&bindings, &document, &assets).is_ok());
 }
 
 #[test]

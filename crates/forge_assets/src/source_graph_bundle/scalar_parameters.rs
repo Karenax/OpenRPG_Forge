@@ -36,7 +36,7 @@ impl SourceGraphMaterialContract {
         let Some(contract) = &self.scalar_parameters else {
             return Ok(None);
         };
-        if !matches!(self.schema_version, 5 | 7)
+        if !matches!(self.schema_version, 5 | 7 | 8)
             || contract.names.is_empty()
             || contract.names.len() > SOURCE_SCALAR_CAPACITY
             || contract.names.iter().any(|name| name.len() > 256)
@@ -49,7 +49,7 @@ impl SourceGraphMaterialContract {
         }
         let mut words = std::collections::BTreeMap::new();
         for index in &contract.word_lanes {
-            if self.schema_version != 7
+            if !matches!(self.schema_version, 7 | 8)
                 || *index >= contract.names.len()
                 || words.contains_key(index)
             {
@@ -129,6 +129,8 @@ mod tests {
         material.scalar_parameters.as_mut().unwrap().word_lanes = vec![1, 1];
         assert!(material.validate_integrity(&[STAGE, &packet]).is_err());
         material.scalar_parameters.as_mut().unwrap().word_lanes = vec![1];
+        material.schema_version = 8;
+        material.validate_integrity(&[STAGE, &packet]).unwrap();
         material.schema_version = 5;
         assert!(material.validate_integrity(&[STAGE, &packet]).is_err());
     }

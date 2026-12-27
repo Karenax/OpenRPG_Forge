@@ -7,6 +7,13 @@ use crate::{
 use forge_core::document_store::DocumentStore;
 use std::path::Path;
 
+// Both discovery and opening must select the same reader. Routing alone
+// never validates an archive: the selected reader still checks its receipts.
+fn is_zone_archive(bytes: &[u8]) -> Result<bool, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    Ok(value.get("schema").and_then(serde_json::Value::as_str) == Some("forge.zone-edit-session"))
+}
+
 /// Validated summary for catalog/recovery, never a mutable second session.
 pub(super) fn archive_summary(
     bytes: &[u8],
@@ -14,8 +21,7 @@ pub(super) fn archive_summary(
     if bytes.len() > crate::zone_authoring::MAX_ZONE_HEAD_BYTES {
         return Err("Authoring archive exceeds 4 MiB".into());
     }
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if value.get("schema").and_then(serde_json::Value::as_str) == Some("forge.zone-edit-session") {
+    if is_zone_archive(bytes)? {
         let session = crate::zone_authoring::session::ZoneEditSession::from_archive_bytes(bytes)?;
         Ok((
             session.head().effective()?.0,
@@ -93,12 +99,7 @@ impl ActiveSession {
             .load()
             .map_err(|e| e.to_string())?
             .ok_or("No saved zone")?;
-        // Routing is advisory only; the selected parser verifies every archive receipt.
-        let value: serde_json::Value =
-            serde_json::from_slice(&stored.bytes).map_err(|e| e.to_string())?;
-        if value.get("schema").and_then(serde_json::Value::as_str)
-            == Some("forge.zone-edit-session")
-        {
+        if is_zone_archive(&stored.bytes)? {
             Ok(Self::Zone(Box::new(FileZoneSession::from_store(store)?)))
         } else {
             Ok(Self::Terrain(Box::new(

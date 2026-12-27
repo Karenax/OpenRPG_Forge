@@ -1,5 +1,9 @@
 //! Bevy UI for normal authored commands. Range and LOS are still rechecked by simulation.
-use super::{NativeGameplayCommand, NativeGameplayUi, storage::GameStorage};
+use super::{
+    NativeGameplayCommand, NativeGameplayUi,
+    solo_passage::{DoorRequest, PassageIssue},
+    storage::GameStorage,
+};
 use crate::{
     PlayerInputFocus,
     cell_streaming::{TerrainRetryUiStatus, retry_failed_terrain},
@@ -20,6 +24,7 @@ use bevy_rapier3d::prelude::{
 };
 use forge_core::EntityId;
 use forge_gameplay::{ActorRole, GameAction, GameSession, ObjectKind, QuestStatus};
+use std::fmt::Write as _;
 
 mod cinematics;
 mod temporal;
@@ -32,7 +37,48 @@ pub(super) struct GameView {
     feedback: String,
     dialogues: Vec<(EntityId, String)>,
     pub(super) actions: Vec<(String, GameAction)>,
+    pub(super) crossing: Option<(DoorRequest, String)>,
+    pub(super) passage_issue: Option<(EntityId, PassageIssue)>,
+    pub(super) suspended: bool,
 }
+impl GameView {
+    pub(super) fn update_passage(
+        &mut self,
+        linked: &super::solo_passage::LinkedSolo,
+        runtime: &GameplayRuntime,
+    ) {
+        let visible = |door| {
+            self.actions.iter().any(|(_, action)| {
+                matches!(action, GameAction::SetDoor { object, open: false } if *object == door)
+            })
+        };
+        self.crossing = linked
+            .passage
+            .offer(runtime)
+            .filter(|(request, _)| linked.quest_ready(runtime.session()) && visible(request.door));
+        if self.crossing.is_some() {
+            return;
+        }
+        self.passage_issue = linked.issue(runtime).filter(|(door, _)| visible(*door));
+        if let Some((_, issue)) = self.passage_issue {
+            let message = match issue {
+                PassageIssue::Quest(id) => runtime
+                    .session()
+                    .quest_journal()
+                    .into_iter()
+                    .find(|quest| quest.quest == id)
+                    .map_or_else(
+                        || "Terminez la quête liée à cette porte.".to_owned(),
+                        |quest| format!("Terminez « {} » pour franchir cette porte.", quest.name),
+                    ),
+                PassageIssue::Arrival => "Passage fermé. Le point d’arrivée est bloqué.".to_owned(),
+            };
+            self.summary.push('\n');
+            self.summary.push_str(&message);
+        }
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Hud;
 #[derive(Component)]
@@ -46,7 +92,24 @@ pub(super) struct RecoveryTerrainRetry;
 #[derive(Component, Clone, PartialEq)]
 pub(super) enum PanelChoice {
     Command(NativeGameplayCommand),
+    CrossSolo(DoorRequest),
     RetryTerrain,
+}
+
+impl PanelChoice {
+    fn enabled(&self, storage: Option<&GameStorage>, can_retry: bool) -> bool {
+        match self {
+            Self::Command(NativeGameplayCommand::Quit) => true,
+            _ if storage.is_some_and(GameStorage::blocked) => false,
+            Self::RetryTerrain => can_retry,
+            Self::Command(NativeGameplayCommand::ResumeNextLaunch {
+                allow_compatible_edits,
+            }) => storage.is_some_and(|s| {
+                s.has_saved_checkpoint() && (!*allow_compatible_edits || s.linked().is_none())
+            }),
+            Self::Command(_) | Self::CrossSolo(_) => true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -72,7 +135,9 @@ type PanelButtons<'w, 's> = Query<
 #[derive(SystemParam)]
 pub(super) struct PanelControls<'w, 's> {
     buttons: PanelButtons<'w, 's>,
-    storage: Option<Res<'w, GameStorage>>,
+    storage: Option<ResMut<'w, GameStorage>>,
+    mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
+    passage_window: super::solo_passage::PassageWindow<'w, 's>,
     action_area: Query<'w, 's, &'static Children, With<ActionArea>>,
     panel: Query<
         'w,
@@ -98,7 +163,18 @@ fn button_outline(focused: bool) -> Outline {
 #[derive(Resource, Default)]
 pub(super) struct UiFont(FontSource);
 
-pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+#[allow(clippy::needless_pass_by_value, reason = "Bevy system parameter")]
+pub(super) fn spawn(
+    mut commands: Commands,
+    mut fonts: ResMut<Assets<Font>>,
+    storage: Res<GameStorage>,
+) {
+    let linked = storage.linked().is_some();
+    let save_hint = if linked {
+        "Franchir sauvegarde automatiquement la campagne. F9 prépare la reprise de la dernière sauvegarde au prochain lancement."
+    } else {
+        "La reprise conserve la dernière sauvegarde. Fermez puis relancez le jeu après l’avoir demandée. Une nouvelle partie n’écrase rien avant votre sauvegarde explicite."
+    };
     let font = super::native_ui_font(&mut fonts);
     commands.insert_resource(UiFont(font.clone()));
     commands.spawn((
@@ -121,35 +197,151 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
         },
         BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.92)),
     ));
-    commands.spawn((Panel, Visibility::Hidden,
-        Node { position_type: PositionType::Absolute, top: Val::Px(90.0), left: Val::Px(22.0),
-            width: Val::Px(510.0), max_height: Val::Percent(82.0), overflow: Overflow::scroll_y(),
-            flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), padding: UiRect::all(Val::Px(18.0)), ..default() },
-        BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.96)),
+    commands
+        .spawn((
+            Panel,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(90.0),
+                left: Val::Px(22.0),
+                width: Val::Px(510.0),
+                max_height: Val::Percent(82.0),
+                overflow: Overflow::scroll_y(),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(18.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.96)),
             ScrollPosition::default(),
-    )).with_children(|panel| {
-        panel.spawn((Text::new("PARTIE · G pour fermer"), TextFont { font: font.clone(), font_size: FontSize::Px(19.0), ..default() }, TextColor(Color::srgb(0.95, 0.75, 0.42))));
-        panel.spawn((Text::new("Tab ou flèches pour naviguer · Entrée pour choisir"),
-            TextFont { font: font.clone(), font_size: FontSize::Px(14.0), ..default() },
-            TextColor(Color::srgb(0.72, 0.78, 0.82))));
-        panel.spawn((RecoveryTerrainStatus, Text::new(""),
-            TextFont { font: font.clone(), font_size: FontSize::Px(16.0), ..default() },
-            TextColor(Color::WHITE), Node { display: Display::None, ..default() }));
-        panel.spawn((Button, RecoveryTerrainRetry, PanelChoice::RetryTerrain,
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new(if linked {
+                    "PARTIE SOLO"
+                } else {
+                    "PARTIE · G pour fermer"
+                }),
+                TextFont {
+                    font: font.clone(),
+                    font_size: FontSize::Px(19.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.95, 0.75, 0.42)),
+            ));
+            panel.spawn((
+                Text::new("Tab ou flèches pour naviguer · Entrée pour choisir"),
+                TextFont {
+                    font: font.clone(),
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.72, 0.78, 0.82)),
+            ));
+            terrain_recovery_controls(panel, &font);
+            panel.spawn((
+                ActionArea,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                },
+            ));
+            session_rows(panel, &font, linked, save_hint);
+        });
+}
+
+fn terrain_recovery_controls(
+    panel: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
+    font: &FontSource,
+) {
+    panel.spawn((
+        RecoveryTerrainStatus,
+        Text::new(""),
+        TextFont {
+            font: font.clone(),
+            font_size: FontSize::Px(16.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Node {
+            display: Display::None,
+            ..default()
+        },
+    ));
+    panel
+        .spawn((
+            Button,
+            RecoveryTerrainRetry,
+            PanelChoice::RetryTerrain,
             bevy::ui::prelude::AccessibleLabel::new("Réessayer le terrain (R)"),
-            Node { display: Display::None, padding: UiRect::all(Val::Px(10.0)), width: Val::Percent(100.0), ..default() },
-            BackgroundColor(Color::srgb(0.09, 0.17, 0.19)), button_outline(false)))
-            .with_child((Text::new("Réessayer le terrain (R)"),
-                TextFont { font: font.clone(), font_size: FontSize::Px(16.0), ..default() }, TextColor(Color::WHITE)));
-        panel.spawn((ActionArea, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }));
-        button(panel, "Sauvegarder cette partie (F5)", NativeGameplayCommand::Save, &font);
-        button(panel, "Reprendre au prochain lancement (F9)", NativeGameplayCommand::ResumeNextLaunch { allow_compatible_edits: false }, &font);
-        button(panel, "Reprendre après des retouches compatibles", NativeGameplayCommand::ResumeNextLaunch { allow_compatible_edits: true }, &font);
-        button(panel, "Nouvelle partie (conserver la sauvegarde)", NativeGameplayCommand::StartFresh, &font);
-        button(panel, "Quitter le jeu", NativeGameplayCommand::Quit, &font);
-        panel.spawn((Text::new("La reprise conserve la dernière sauvegarde. Fermez puis relancez le jeu après l’avoir demandée. Une nouvelle partie n’écrase rien avant votre sauvegarde explicite."),
-            TextFont { font: font.clone(), font_size: FontSize::Px(14.0), ..default() }, TextColor(Color::srgb(0.72, 0.78, 0.82))));
-    });
+            Node {
+                display: Display::None,
+                padding: UiRect::all(Val::Px(10.0)),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.09, 0.17, 0.19)),
+            button_outline(false),
+        ))
+        .with_child((
+            Text::new("Réessayer le terrain (R)"),
+            TextFont {
+                font: font.clone(),
+                font_size: FontSize::Px(16.0),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+        ));
+}
+
+fn session_rows(
+    panel: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
+    font: &FontSource,
+    linked: bool,
+    save_hint: &str,
+) {
+    button(
+        panel,
+        "Sauvegarder cette partie (F5)",
+        NativeGameplayCommand::Save,
+        font,
+    );
+    button(
+        panel,
+        "Reprendre au prochain lancement (F9)",
+        NativeGameplayCommand::ResumeNextLaunch {
+            allow_compatible_edits: false,
+        },
+        font,
+    );
+    if !linked {
+        button(
+            panel,
+            "Reprendre après des retouches compatibles",
+            NativeGameplayCommand::ResumeNextLaunch {
+                allow_compatible_edits: true,
+            },
+            font,
+        );
+        button(
+            panel,
+            "Nouvelle partie (conserver la sauvegarde)",
+            NativeGameplayCommand::StartFresh,
+            font,
+        );
+    }
+    button(panel, "Quitter le jeu", NativeGameplayCommand::Quit, font);
+    panel.spawn((
+        Text::new(save_hint),
+        TextFont {
+            font: font.clone(),
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.72, 0.78, 0.82)),
+    ));
 }
 
 fn button(
@@ -158,10 +350,19 @@ fn button(
     command: NativeGameplayCommand,
     font: &FontSource,
 ) {
+    choice_button(parent, label, PanelChoice::Command(command), font);
+}
+
+fn choice_button(
+    parent: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
+    label: &str,
+    choice: PanelChoice,
+    font: &FontSource,
+) {
     parent
         .spawn((
             Button,
-            PanelChoice::Command(command),
+            choice,
             bevy::ui::prelude::AccessibleLabel::new(label.to_owned()),
             Node {
                 padding: UiRect::all(Val::Px(10.0)),
@@ -197,9 +398,17 @@ pub(super) fn input(
     mut selection: Local<PanelFocus>,
     graphics: Option<Res<super::NativeGraphicsStatus>>,
     terrain: Option<Res<TerrainRetryUiStatus>>,
+    settings: Option<Res<crate::player_controller::PlayerSettingsOverlay>>,
     mut commands: Commands,
 ) {
-    if graphics.as_ref().is_some_and(|status| status.menu_open) && ui.recovery.is_none() {
+    if settings.as_deref().is_some_and(|settings| settings.0) || keys.just_pressed(KeyCode::F3) {
+        focus.0 = false;
+        *selection = PanelFocus::default();
+        return;
+    }
+    let blocked = panel.storage.as_deref().is_some_and(GameStorage::blocked);
+    if graphics.as_ref().is_some_and(|status| status.menu_open) && ui.recovery.is_none() && !blocked
+    {
         focus.0 = false;
         *selection = PanelFocus::default();
         return;
@@ -207,7 +416,7 @@ pub(super) fn input(
     if keys.just_pressed(KeyCode::KeyG) && ui.recovery.is_none() {
         ui.open = !ui.open;
     }
-    if ui.recovery.is_some() {
+    if ui.recovery.is_some() || blocked {
         ui.open = true;
     }
     let can_retry =
@@ -227,6 +436,12 @@ pub(super) fn input(
         focus.0 = false;
         return;
     }
+    if blocked {
+        if choice == Some(PanelChoice::Command(NativeGameplayCommand::Quit)) {
+            messages.write(NativeGameplayCommand::Quit);
+        }
+        return;
+    }
     if keys.just_pressed(KeyCode::F5) {
         messages.write(NativeGameplayCommand::Save);
     }
@@ -237,7 +452,37 @@ pub(super) fn input(
     }
     if let Some(PanelChoice::Command(command)) = choice {
         messages.write(command);
+    } else if let Some(PanelChoice::CrossSolo(request)) = choice
+        && let Some(storage) = panel.storage.as_deref_mut()
+    {
+        queue_passage(storage, &mut ui, request, &panel.passage_window);
     }
+}
+
+/// Both ordinary interaction and a pinned local replay must select the door
+/// currently offered by the real panel. Physics and quests are checked again
+/// during the same fixed-step transaction.
+pub(super) fn queue_passage(
+    storage: &mut GameStorage,
+    ui: &mut NativeGameplayUi,
+    request: DoorRequest,
+    window: &super::solo_passage::PassageWindow,
+) -> bool {
+    if ui.open
+        && window.accepts_input()
+        && ui.recovery.is_none()
+        && ui
+            .last_view
+            .as_ref()
+            .and_then(|view| view.crossing.as_ref())
+            .is_some_and(|(visible, _)| *visible == request)
+        && let GameStorage::Linked(linked) = storage
+        && linked.passage.queue(request)
+    {
+        ui.feedback = "Vérification du passage…".into();
+        return true;
+    }
+    false
 }
 
 impl PanelControls<'_, '_> {
@@ -259,26 +504,26 @@ impl PanelControls<'_, '_> {
                 order.push(child);
             }
         }
-        let can_resume = self
-            .storage
-            .as_ref()
-            .is_some_and(|storage| storage.has_saved_checkpoint());
+        let storage = self.storage.as_deref();
+        // Recreated rows can receive Pressed while the player still holds
+        // the button over an old action. Never turn that into another order.
+        let fresh_click = storage.is_none_or(|s| s.linked().is_none())
+            || self
+                .mouse
+                .as_deref()
+                .is_some_and(|mouse| mouse.just_pressed(MouseButton::Left));
         let choices: Vec<_> = order
             .into_iter()
             .filter_map(|entity| {
                 let (_, choice, interaction, node, ..) = self.buttons.get(entity).ok()?;
-                let available = match choice {
-                    PanelChoice::RetryTerrain => can_retry,
-                    PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch { .. }) => {
-                        can_resume
-                    }
-                    PanelChoice::Command(_) => true,
-                };
+                let available = choice.enabled(storage, can_retry);
                 (node.display != Display::None && available).then(|| {
                     (
                         entity,
                         choice.clone(),
-                        interaction.is_changed() && *interaction == Interaction::Pressed,
+                        interaction.is_changed()
+                            && *interaction == Interaction::Pressed
+                            && fresh_click,
                     )
                 })
             })
@@ -290,8 +535,11 @@ impl PanelControls<'_, '_> {
         let current = focus
             .choice
             .as_ref()
-            .and_then(|choice| choices.iter().position(|(_, item, _)| item == choice))
-            .unwrap_or(0);
+            .and_then(|choice| choices.iter().position(|(_, item, _)| item == choice));
+        // A disappearing passage must not turn Enter into Close, Save or Quit.
+        let lost_passage =
+            current.is_none() && matches!(focus.choice, Some(PanelChoice::CrossSolo(_)));
+        let current = current.unwrap_or(0);
         // A complete Shift+Tab chord can arrive between two game updates.
         let shift_keys = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
         let shift = keys.any_pressed(shift_keys) || keys.any_just_pressed(shift_keys);
@@ -309,6 +557,14 @@ impl PanelControls<'_, '_> {
         };
         let clicked = choices.iter().position(|(_, _, pressed)| *pressed);
         let (entity, choice, _) = &choices[clicked.unwrap_or(next)];
+        let stale_activation = lost_passage
+            || (current == 0
+                && clicked.is_none()
+                && matches!(choice, PanelChoice::CrossSolo(_))
+                && focus.choice.as_ref() != Some(choice)
+                && !down
+                && !up
+                && !tab);
         focus.choice = Some(choice.clone());
         for (candidate, _, _, _, _, _, mut outline) in &mut self.buttons {
             outline.set_if_neq(button_outline(candidate == *entity));
@@ -335,8 +591,9 @@ impl PanelControls<'_, '_> {
             scroll.y = ((layout.scroll_position.y + offset) * scale).clamp(0.0, maximum * scale);
             focus.revealed = Some(*entity);
         }
-        (clicked.is_some() || keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]))
-            .then(|| choice.clone())
+        (!stale_activation
+            && (clicked.is_some() || keys.any_just_pressed([KeyCode::Enter, KeyCode::Space])))
+        .then(|| choice.clone())
     }
 }
 
@@ -370,9 +627,20 @@ pub(super) fn scroll(
 type HudQuery<'w, 's> = Query<
     'w,
     's,
-    (&'static mut Text, &'static mut Visibility),
+    (
+        &'static mut Text,
+        &'static mut Visibility,
+        &'static mut TextFont,
+    ),
     (With<Hud>, Without<Panel>, Without<RecoveryTerrainStatus>),
 >;
+
+#[derive(SystemParam)]
+pub(super) struct ReadingPreferences<'w, 's> {
+    preferences: Option<Res<'w, crate::player_controller::LocalPlayerPreferences>>,
+    spoken: Option<ResMut<'w, crate::gameplay::audio::SpokenLine>>,
+    last_scale: Local<'s, Option<u16>>,
+}
 
 #[allow(
     clippy::needless_pass_by_value,
@@ -419,8 +687,16 @@ pub(super) fn refresh(
         &mut Node,
         (With<RecoveryTerrainRetry>, Without<RecoveryTerrainStatus>),
     >,
+    mut reading: ReadingPreferences,
 ) {
-    let mut view = game_view(runtime.session());
+    let defaults = forge_core::player_preferences::PlayerPreferences::default();
+    let preferences = reading
+        .preferences
+        .as_deref()
+        .map_or(&defaults, |value| value.get());
+    let scale = preferences.text_scale_percent;
+    let mut view =
+        game_view_with_preferences(runtime.session(), preferences, reading.spoken.as_deref());
     view.feedback = format!(
         "{}\n{}",
         ui.feedback,
@@ -429,8 +705,21 @@ pub(super) fn refresh(
     let context = rapier.single().ok();
     let player = player.single().ok();
     filter_visibility(&mut view, &runtime, context.as_ref(), player);
-    let can_resume = storage.has_saved_checkpoint();
-    refresh_panels(&ui, can_resume, &mut session_buttons, &mut panels);
+    if let Some(linked) = storage.linked() {
+        view.suspended = linked.passage.blocked();
+        if view.suspended {
+            view.actions.clear();
+            view.dialogues.clear();
+            view.feedback.clone_from(&ui.feedback);
+        } else if ui.recovery.is_none() {
+            view.update_passage(linked, &runtime);
+        }
+    }
+    if let Some(spoken) = reading.spoken.as_deref_mut() {
+        spoken.dialogue_actor = view.dialogues.first().map(|(actor, _)| *actor);
+    }
+    let can_resume = storage.has_saved_checkpoint() && !storage.blocked();
+    refresh_panels(&ui, &storage, can_resume, &mut session_buttons, &mut panels);
     let terrain = terrain
         .as_deref()
         .filter(|status| ui.recovery.is_some() && status.failed);
@@ -455,7 +744,53 @@ pub(super) fn refresh(
             Display::None
         };
     }
-    if let Ok((mut text, mut visibility)) = hud.single_mut() {
+    refresh_hud(
+        &mut hud,
+        &view,
+        &ui,
+        &runtime,
+        scale,
+        can_resume,
+        reading.preferences.is_some(),
+    );
+    let scale_changed = *reading.last_scale != Some(scale);
+    *reading.last_scale = Some(scale);
+    if ui.last_view.as_ref() == Some(&view) && !scale_changed {
+        return;
+    }
+    let Ok((area, children)) = area.single() else {
+        return;
+    };
+    if let Some(children) = children {
+        for child in children.iter() {
+            commands.entity(child).despawn();
+        }
+    }
+    render_actions(
+        &mut commands,
+        area,
+        &view,
+        &font.0,
+        f32::from(scale) / 100.0,
+    );
+    ui.last_view = Some(view);
+}
+
+fn refresh_hud(
+    hud: &mut HudQuery,
+    view: &GameView,
+    ui: &NativeGameplayUi,
+    runtime: &GameplayRuntime,
+    scale: u16,
+    can_resume: bool,
+    has_preferences: bool,
+) {
+    if let Ok((mut text, mut visibility, mut font)) = hud.single_mut() {
+        let wanted = FontSize::Px(17.0 * f32::from(scale) / 100.0);
+        if !matches!((font.font_size, wanted), (FontSize::Px(current), FontSize::Px(next)) if (current - next).abs() < f32::EPSILON)
+        {
+            font.font_size = wanted;
+        }
         *visibility = if ui.open {
             Visibility::Hidden
         } else {
@@ -468,12 +803,22 @@ pub(super) fn refresh(
                 } else {
                     "G : actions et dialogue · F5 : sauvegarder"
                 };
-                format!(
+                let shortcuts = if has_preferences {
+                    format!("{shortcuts} · F3 : préférences")
+                } else {
+                    shortcuts.to_owned()
+                };
+                let mut status = format!(
                     "{}\n{}\n{}\n{shortcuts}",
                     view.summary,
                     ui.feedback,
                     runtime.feedback()
-                )
+                );
+                if let Some((_, passage)) = &view.crossing {
+                    status.push_str("\nG → ");
+                    status.push_str(passage);
+                }
+                status
             },
             str::to_owned,
         );
@@ -481,19 +826,6 @@ pub(super) fn refresh(
             text.0 = next;
         }
     }
-    if ui.last_view.as_ref() == Some(&view) {
-        return;
-    }
-    let Ok((area, children)) = area.single() else {
-        return;
-    };
-    if let Some(children) = children {
-        for child in children.iter() {
-            commands.entity(child).despawn();
-        }
-    }
-    render_actions(&mut commands, area, &view, &font.0);
-    ui.last_view = Some(view);
 }
 
 fn readiness_caption(ready: bool, failed: bool) -> Option<&'static str> {
@@ -504,6 +836,36 @@ fn readiness_caption(ready: bool, failed: bool) -> Option<&'static str> {
     } else {
         Some(PREPARING_GAME)
     }
+}
+
+pub(super) fn visible_target(
+    runtime: &GameplayRuntime,
+    context: &RapierContext,
+    player: Entity,
+    id: EntityId,
+) -> bool {
+    let state = runtime.session().state();
+    let origin = state.actors[&runtime.session().document().player].position;
+    let destination = state
+        .actors
+        .get(&id)
+        .map(|actor| actor.position)
+        .or_else(|| state.objects.get(&id).map(|object| object.position));
+    destination.is_some_and(|destination| {
+        let origin = Vec3::new(origin.x, origin.y, origin.z);
+        let delta = Vec3::new(destination.x, destination.y, destination.z) - origin;
+        let distance = delta.length();
+        distance <= 0.001
+            || context
+                .cast_ray(
+                    origin,
+                    delta / distance,
+                    distance,
+                    true,
+                    QueryFilter::default().exclude_collider(player),
+                )
+                .is_none_or(|(hit, _)| runtime.entities.get(&id).copied() == Some(hit))
+    })
 }
 
 fn filter_visibility(
@@ -520,30 +882,9 @@ fn filter_visibility(
     // independently rechecks LOS/contact/water when it executes each queued request.
     let visible_target = |id| {
         runtime.is_ready()
-            && context.zip(player).is_some_and(|(context, (player, ..))| {
-                let state = runtime.session().state();
-                let origin = state.actors[&runtime.session().document().player].position;
-                let destination = state
-                    .actors
-                    .get(&id)
-                    .map(|actor| actor.position)
-                    .or_else(|| state.objects.get(&id).map(|object| object.position));
-                destination.is_some_and(|destination| {
-                    let origin = Vec3::new(origin.x, origin.y, origin.z);
-                    let delta = Vec3::new(destination.x, destination.y, destination.z) - origin;
-                    let distance = delta.length();
-                    distance <= 0.001
-                        || context
-                            .cast_ray(
-                                origin,
-                                delta / distance,
-                                distance,
-                                true,
-                                QueryFilter::default().exclude_collider(player),
-                            )
-                            .is_none_or(|(hit, _)| runtime.entities.get(&id).copied() == Some(hit))
-                })
-            })
+            && context
+                .zip(player)
+                .is_some_and(|(context, (player, ..))| visible_target(runtime, context, player, id))
     };
     view.actions.retain(|(_, action)| {
         if !runtime.is_ready() || runtime.has_queued_actions() {
@@ -585,6 +926,7 @@ fn filter_visibility(
 )]
 fn refresh_panels(
     ui: &NativeGameplayUi,
+    storage: &GameStorage,
     can_resume: bool,
     session_buttons: &mut Query<
         (&PanelChoice, &mut Node),
@@ -597,8 +939,12 @@ fn refresh_panels(
 ) {
     for (choice, mut node) in session_buttons.iter_mut() {
         let available = match choice {
+            PanelChoice::Command(NativeGameplayCommand::Quit) => true,
+            _ if storage.blocked() => false,
             PanelChoice::Command(NativeGameplayCommand::StartFresh) => ui.recovery.is_some(),
-            PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch { .. }) => can_resume,
+            PanelChoice::Command(NativeGameplayCommand::ResumeNextLaunch {
+                allow_compatible_edits,
+            }) => can_resume && (!*allow_compatible_edits || storage.linked().is_none()),
             _ => continue,
         };
         let display = if available {
@@ -618,7 +964,13 @@ fn refresh_panels(
         });
     }
 }
-fn render_actions(commands: &mut Commands, area: Entity, view: &GameView, font: &FontSource) {
+fn render_actions(
+    commands: &mut Commands,
+    area: Entity,
+    view: &GameView,
+    font: &FontSource,
+    scale: f32,
+) {
     commands.entity(area).with_children(|parent| {
         parent.spawn((
             Text::new(format!(
@@ -633,23 +985,32 @@ fn render_actions(commands: &mut Commands, area: Entity, view: &GameView, font: 
             )),
             TextFont {
                 font: font.clone(),
-                font_size: FontSize::Px(16.0),
+                font_size: FontSize::Px(16.0 * scale),
                 ..default()
             },
             TextColor(Color::WHITE),
         ));
-        if view.actions.is_empty() {
+        if view.actions.is_empty() && !view.suspended {
             parent.spawn((
                 Text::new("Approchez une cible visible pour interagir."),
                 TextFont {
                     font: font.clone(),
-                    font_size: FontSize::Px(15.0),
+                    font_size: FontSize::Px(15.0 * scale),
                     ..default()
                 },
                 TextColor(Color::srgb(0.73, 0.78, 0.82)),
             ));
         }
         for (label, action) in &view.actions {
+            if let Some((request, text)) = &view.crossing
+                && *action
+                    == (GameAction::SetDoor {
+                        object: request.door,
+                        open: false,
+                    })
+            {
+                choice_button(parent, text, PanelChoice::CrossSolo(*request), font);
+            }
             button(
                 parent,
                 label,
@@ -663,11 +1024,17 @@ fn render_actions(commands: &mut Commands, area: Entity, view: &GameView, font: 
 pub(super) fn target(action: &GameAction) -> Option<EntityId> {
     Some(match *action {
         GameAction::UseAbility { target, .. } | GameAction::Attack { target } => target,
-        GameAction::CancelEffect { .. }
+        GameAction::ProposeTrade { recipient, .. } => recipient,
+        GameAction::SetEquipment { .. }
+        | GameAction::CancelEffect { .. }
+        | GameAction::AcceptTrade { .. }
+        | GameAction::CancelTrade { .. }
+        | GameAction::RecoverDefeated
         | GameAction::RunScript { .. }
         | GameAction::StartCinematic { .. }
         | GameAction::SkipCinematic
-        | GameAction::InterruptCinematic => return None,
+        | GameAction::InterruptCinematic
+        | GameAction::InterruptDoorGesture => return None,
         GameAction::ChooseDialogue { speaker, .. } => speaker,
         GameAction::Pickup { object }
         | GameAction::TransferItem { object, .. }
@@ -680,7 +1047,20 @@ pub(super) fn target(action: &GameAction) -> Option<EntityId> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn game_view(session: &GameSession) -> GameView {
+    game_view_with_preferences(
+        session,
+        &forge_core::player_preferences::PlayerPreferences::default(),
+        None,
+    )
+}
+
+fn game_view_with_preferences(
+    session: &GameSession,
+    preferences: &forge_core::player_preferences::PlayerPreferences,
+    spoken: Option<&crate::gameplay::audio::SpokenLine>,
+) -> GameView {
     let document = session.document();
     let state = session.state();
     let player = &state.actors[&document.player];
@@ -714,11 +1094,34 @@ pub(super) fn game_view(session: &GameSession) -> GameView {
         })
         .collect::<Vec<_>>()
         .join(" · ");
+    let mut vitals = format!(
+        "Vitalité {} · Endurance {}",
+        player.vitality, player.stamina
+    );
+    if !player.equipped.is_empty()
+        && let Some(protection) = session.effective_attack_protection(document.player)
+    {
+        let _ = write!(vitals, " · Protection {protection}");
+    }
+    // Rank and experience are authored rules; without them the HUD is unchanged.
+    let progression_enabled = document.simulation.as_ref().is_some_and(|simulation| {
+        simulation.progression.is_some() || !simulation.encounter_experience.is_empty()
+    });
+    if progression_enabled {
+        let experience = session
+            .actor_experience(document.player)
+            .unwrap_or_default();
+        let rank = session.actor_rank(document.player).unwrap_or(1);
+        let _ = write!(vitals, " · Rang {rank} · {experience} XP");
+    }
+    // A defeated player has no authored action until a return rule restores them.
+    let defeated = !player.active || player.vitality == 0;
+    if defeated {
+        vitals.push_str("\nÀ terre. Sauvegardez ou quittez depuis le menu (G).");
+    }
     let mut view = GameView {
         summary: format!(
-            "Vitalité {} · Endurance {}\nInventaire : {}\nQuêtes : {}",
-            player.vitality,
-            player.stamina,
+            "{vitals}\nInventaire : {}\nQuêtes : {}",
             if inventory.is_empty() {
                 "vide"
             } else {
@@ -728,13 +1131,70 @@ pub(super) fn game_view(session: &GameSession) -> GameView {
         ),
         ..default()
     };
-    actor_actions(session, &mut view);
-    object_actions(session, &mut view);
+    if !defeated {
+        actor_actions(session, &mut view, preferences);
+        object_actions(session, &mut view);
+        equipment_actions(session, &mut view);
+    }
     temporal::append(session, &mut view);
-    cinematics::append(session, &mut view);
+    cinematics::append(session, &mut view, preferences, spoken);
     view
 }
-fn actor_actions(session: &GameSession, view: &mut GameView) {
+fn equipment_actions(session: &GameSession, view: &mut GameView) {
+    let source = session.document();
+    let player = &session.state().actors[&source.player];
+    for id in player.inventory.keys() {
+        let Some(item) = source.item(*id) else {
+            continue;
+        };
+        let Some(gear) = item.equipment() else {
+            continue;
+        };
+        let worn = player.equipped.get(&gear.slot) == Some(id);
+        if !worn
+            && gear
+                .required_ability
+                .is_some_and(|ability| !source.ability_ids_for(source.player).contains(&ability))
+        {
+            continue;
+        }
+        let label = if worn {
+            format!(
+                "Retirer {} (−{} en protection)",
+                item.name, gear.attack_protection_bonus
+            )
+        } else if let Some(previous) = player
+            .equipped
+            .get(&gear.slot)
+            .and_then(|id| source.item(*id))
+        {
+            format!(
+                "Remplacer {} par {} ({})",
+                previous.name,
+                item.name,
+                gear.slot.label()
+            )
+        } else {
+            format!(
+                "Équiper {} (+{} en protection)",
+                item.name, gear.attack_protection_bonus
+            )
+        };
+        view.actions.push((
+            label,
+            GameAction::SetEquipment {
+                slot: gear.slot,
+                item: (!worn).then_some(*id),
+            },
+        ));
+    }
+}
+
+fn actor_actions(
+    session: &GameSession,
+    view: &mut GameView,
+    preferences: &forge_core::player_preferences::PlayerPreferences,
+) {
     let document = session.document();
     let state = session.state();
     let player = &state.actors[&document.player];
@@ -746,8 +1206,37 @@ fn actor_actions(session: &GameSession, view: &mut GameView) {
             continue;
         }
         if let Ok(dialogue) = session.dialogue_view(document.player, actor.id) {
-            view.dialogues
-                .push((actor.id, format!("{} : {}", actor.name, dialogue.text)));
+            let translated = document
+                .audio
+                .as_ref()
+                .and_then(|audio| {
+                    audio.binding(
+                        forge_gameplay::SoundTarget::Dialogue {
+                            node: dialogue.node,
+                        },
+                        &preferences.audio.language,
+                    )
+                })
+                .and_then(|binding| binding.subtitle.as_deref());
+            let original_node = actor
+                .dialogue
+                .and_then(|id| document.dialogue(id))
+                .and_then(|definition| {
+                    definition
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == dialogue.node)
+                })
+                .map(|node| node.text.as_str());
+            let text = translated_dialogue(&dialogue.text, original_node, translated);
+            view.dialogues.push((
+                actor.id,
+                if preferences.show_speaker {
+                    format!("{} : {}", actor.name, text)
+                } else {
+                    text
+                },
+            ));
             view.actions
                 .extend(dialogue.choices.into_iter().map(|choice| {
                     (
@@ -772,9 +1261,34 @@ fn actor_actions(session: &GameSession, view: &mut GameView) {
         }
     }
 }
+
+fn translated_dialogue(view: &str, source: Option<&str>, translation: Option<&str>) -> String {
+    match (source, translation) {
+        (Some(source), Some(translation)) if !source.is_empty() => {
+            view.strip_suffix(source).map_or_else(
+                || view.to_owned(),
+                |prefix| format!("{prefix}{translation}"),
+            )
+        }
+        _ => view.to_owned(),
+    }
+}
 fn object_actions(session: &GameSession, view: &mut GameView) {
     let document = session.document();
     let state = session.state();
+    let pending = state
+        .simulation
+        .as_ref()
+        .and_then(|simulation| simulation.door_gesture.as_ref())
+        .filter(|gesture| gesture.actor == document.player);
+    if pending.is_some() {
+        view.summary
+            .push_str("\nGeste en cours : le contact sera vérifié automatiquement.");
+        view.actions.push((
+            "Interrompre le geste".into(),
+            GameAction::InterruptDoorGesture,
+        ));
+    }
     let player = &state.actors[&document.player];
     for object in &document.objects {
         let current = &state.objects[&object.id];
@@ -790,29 +1304,15 @@ fn object_actions(session: &GameSession, view: &mut GameView) {
                 format!("Ramasser {}", object.name),
                 GameAction::Pickup { object: object.id },
             )),
-            ObjectKind::Door { .. } => view.actions.push((
-                format!(
-                    "{} {}",
-                    if current.open { "Fermer" } else { "Ouvrir" },
-                    object.name
-                ),
+            ObjectKind::Door { .. } if pending.is_none() => view.actions.push((
+                door_action_label(&object.name, current.open),
                 GameAction::SetDoor {
                     object: object.id,
                     open: !current.open,
                 },
             )),
-            ObjectKind::Container { .. } => {
-                if let Some(summary) = session.container_summary(object.id) {
-                    view.summary.push('\n');
-                    view.summary.push_str(&summary);
-                }
-                for action in session.container_transfer_requests(document.player, object.id) {
-                    if let Some(label) = session.container_action_label(&action) {
-                        view.actions.push((label, action));
-                    }
-                }
-            }
-            ObjectKind::Prop => (),
+            ObjectKind::Container { .. } => container_actions(session, object.id, view),
+            ObjectKind::Prop | ObjectKind::Door { .. } => (),
         }
         let delta = Vec3::new(
             current.position.x - player.position.x,
@@ -865,7 +1365,27 @@ fn object_actions(session: &GameSession, view: &mut GameView) {
         }
     }
 }
-fn distance_squared(a: forge_core::Vec3, b: forge_core::Vec3) -> f32 {
+
+fn container_actions(session: &GameSession, object: EntityId, view: &mut GameView) {
+    if let Some(summary) = session.container_summary(object) {
+        view.summary.push('\n');
+        view.summary.push_str(&summary);
+    }
+    for action in session.container_transfer_requests(session.document().player, object) {
+        if let Some(label) = session.container_action_label(&action) {
+            view.actions.push((label, action));
+        }
+    }
+}
+
+fn door_action_label(name: &str, open: bool) -> String {
+    if open {
+        format!("[ ] {name} — ouverte : fermer")
+    } else {
+        format!("[|] {name} — fermée : ouvrir")
+    }
+}
+pub(super) fn distance_squared(a: forge_core::Vec3, b: forge_core::Vec3) -> f32 {
     (a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
 }
 fn quest_status_label(status: QuestStatus) -> &'static str {
@@ -877,6 +1397,26 @@ mod terrain_retry_tests {
     use super::*;
     use crate::native_gameplay::{NativeGameplayUi, NativeGraphicsStatus};
     use forge_project::VisualQualityTier;
+
+    #[test]
+    fn translation_preserves_reaction_and_falls_back_when_source_missing() {
+        assert_eq!(
+            translated_dialogue("Réaction\nBonjour", Some("Bonjour"), Some("Hello")),
+            "Réaction\nHello"
+        );
+        assert_eq!(
+            translated_dialogue("Bonjour", Some("Bonjour"), Some("Hello")),
+            "Hello"
+        );
+        assert_eq!(
+            translated_dialogue("Réaction\nBonjour", Some("Autre"), Some("Hello")),
+            "Réaction\nBonjour"
+        );
+        assert_eq!(
+            translated_dialogue("Bonjour", Some("Bonjour"), None),
+            "Bonjour"
+        );
+    }
 
     #[test]
     fn hud_distinguishes_preparation_ready_and_failure() {

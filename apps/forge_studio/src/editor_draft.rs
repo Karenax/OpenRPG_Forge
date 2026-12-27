@@ -70,6 +70,34 @@ impl DraftLedger {
         }
         self.submitted = None;
     }
+    pub(crate) fn recovery_snapshot(&self, key: &str) -> Option<(Value, Value, Value)> {
+        self.entries.get(key).map(|entry| {
+            (
+                entry.source.clone(),
+                entry.baseline.clone(),
+                entry.draft.clone(),
+            )
+        })
+    }
+
+    pub(crate) fn restore_recovery(
+        &mut self,
+        key: String,
+        source: Value,
+        baseline: Value,
+        draft: Value,
+    ) {
+        self.entries.insert(
+            key.clone(),
+            Entry {
+                source,
+                baseline,
+                draft,
+            },
+        );
+        self.current = Some(key);
+    }
+
     pub(crate) fn has_dirty(&self) -> bool {
         self.entries
             .values()
@@ -191,6 +219,23 @@ mod tests {
             Reconcile::Keep
         ));
         assert!(ledger.conflict("line", &changed));
+    }
+
+    #[test]
+    fn restored_recovery_keeps_original_baseline_and_detects_changed_source() {
+        let mut ledger = DraftLedger::default();
+        ledger.restore_recovery(
+            "reply".into(),
+            json!("old source"),
+            json!(["old"]),
+            json!(["draft"]),
+        );
+        assert!(ledger.has_dirty());
+        assert!(ledger.conflict("reply", &json!("new source")));
+        assert_eq!(
+            ledger.recovery_snapshot("reply"),
+            Some((json!("old source"), json!(["old"]), json!(["draft"])))
+        );
     }
 
     #[test]

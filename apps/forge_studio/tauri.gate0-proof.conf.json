@@ -6,8 +6,8 @@
         "label": "main",
         "title": "OpenRPG Forge Studio · Gate 0 proof",
         "url": "index.html?forge_gate0_probe=tauri-permission",
-        "width": 1600,
-        "height": 900,
+        "width": 1920,
+        "height": 1080,
         "minWidth": 1100,
         "minHeight": 700,
         "resizable": true

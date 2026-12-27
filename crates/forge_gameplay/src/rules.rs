@@ -13,6 +13,8 @@ pub enum RuleKey {
     MaxStamina,
     MaxActionReceipts,
     MaxEventsPerTick,
+    ImpactDamagePercent,
+    FleeDistance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub enum RuleUnit {
     StaminaPoints,
     Receipts,
     EventsPerTick,
+    Percent,
 }
 
 impl RuleUnit {
@@ -33,6 +36,7 @@ impl RuleUnit {
             Self::StaminaPoints => "points d'endurance",
             Self::Receipts => "reçus",
             Self::EventsPerTick => "événements par tick",
+            Self::Percent => "%",
         }
     }
 }
@@ -54,7 +58,8 @@ impl RulesProfile {
     pub const CONTRACT: &str = "forge.rules.minimal.v1";
 
     #[must_use]
-    pub fn rule_fields(&self) -> [RuleField; 7] {
+    pub fn rule_fields(&self) -> [RuleField; 9] {
+        let response = self.environment.unwrap_or_default();
         [
             RuleField {
                 key: RuleKey::InteractionRange,
@@ -126,6 +131,26 @@ impl RulesProfile {
                 integer: true,
                 help: "Limite des événements et observations d'une étape de simulation.",
             },
+            RuleField {
+                key: RuleKey::ImpactDamagePercent,
+                label: "Dégâts d’impact",
+                unit: RuleUnit::Percent,
+                value: response.impact_damage_percent.to_string(),
+                minimum: 0.0,
+                maximum: 1000.0,
+                integer: true,
+                help: "100 % correspond à un point par joule avant protection. À 0 %, les chocs ne blessent plus les personnages.",
+            },
+            RuleField {
+                key: RuleKey::FleeDistance,
+                label: "Distance de fuite",
+                unit: RuleUnit::Metres,
+                value: response.flee_distance_m.to_string(),
+                minimum: 0.0,
+                maximum: 100.0,
+                integer: false,
+                help: "À 0, un personnage en danger vise une fois et demie la portée d’interaction. Les obstacles limitent sa fuite.",
+            },
         ]
     }
 
@@ -133,6 +158,14 @@ impl RulesProfile {
         if self.id.trim().is_empty() || self.id.len() > 128 || self.version == 0 {
             return Err(GameplayError::InvalidDocument(
                 "profile.id/version: nonempty identity and positive version required".into(),
+            ));
+        }
+        if self
+            .environment
+            .is_some_and(|response| response.version != 1)
+        {
+            return Err(GameplayError::InvalidDocument(
+                "profile.environment: unsupported version".into(),
             ));
         }
         for field in self.rule_fields() {
@@ -174,8 +207,37 @@ impl RulesProfile {
             RuleKey::MaxStamina => next.max_stamina = parse!(),
             RuleKey::MaxActionReceipts => next.max_action_receipts = parse!(),
             RuleKey::MaxEventsPerTick => next.max_events_per_tick = parse!(),
+            RuleKey::ImpactDamagePercent | RuleKey::FleeDistance => {
+                let mut response = next.environment.unwrap_or_default();
+                if key == RuleKey::ImpactDamagePercent {
+                    response.impact_damage_percent = parse!();
+                } else {
+                    response.flee_distance_m = parse!();
+                }
+                next.environment =
+                    (response != crate::EnvironmentRules::default()).then_some(response);
+            }
         }
         next.validate()?;
         Ok(next)
+    }
+}
+
+impl RulesProfile {
+    #[must_use]
+    pub fn flee_distance_m(&self) -> f32 {
+        self.environment
+            .filter(|r| r.flee_distance_m > 0.0)
+            .map_or_else(|| self.interaction_range_m * 1.5, |r| r.flee_distance_m)
+    }
+
+    pub(crate) fn impact_damage_units(&self, energy_j: f64) -> f64 {
+        match self
+            .environment
+            .map_or(100, |rules| rules.impact_damage_percent)
+        {
+            100 => energy_j,
+            percent => energy_j * f64::from(percent) / 100.0,
+        }
     }
 }

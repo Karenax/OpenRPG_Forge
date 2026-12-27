@@ -114,6 +114,44 @@ fn publication_requires_evidence_and_checks_every_ancestor() {
 }
 
 #[test]
+fn derived_texture_cannot_hide_unknown_rights_or_changed_source_bytes() {
+    let mut value = catalog();
+    let mut derived = asset("derived-texture", GovernedAssetKind::Texture);
+    derived.derived_from = Some(value.assets[1].id);
+    derived.transformations.push(AssetTransformation {
+        tool: "Fixture texture converter".into(),
+        version: "1".into(),
+        parameters_sha256: bytes_sha256(b"texture conversion recipe"),
+    });
+    value.assets[1].provenance.rights.redistribution = RedistributionRights::Unknown;
+    value.assets[1].provenance.rights.redistribution_evidence = None;
+    value.assets.push(derived);
+    let source_id = value.assets[1].id;
+    let original = value.clone();
+    value.validate_for_local_use().unwrap();
+    assert!(matches!(
+        value.validate_for_publication(),
+        Err(GovernedImportError::Asset { asset_id, field: "redistribution", .. })
+        if asset_id == source_id
+    ));
+    let result = value.verify_payloads(|declaration| {
+        Ok(match declaration.path.as_str() {
+            "assets/mesh.bin" => b"mesh".to_vec(),
+            "assets/texture.bin" => b"changed".to_vec(),
+            "assets/audio.bin" => b"audio".to_vec(),
+            "assets/derived-texture.bin" => b"derived-texture".to_vec(),
+            _ => panic!("unexpected fixture path"),
+        })
+    });
+    assert!(matches!(
+        result,
+        Err(GovernedImportError::Payload { asset_id, path, reason })
+        if asset_id == source_id && path == "assets/texture.bin" && reason.contains("SHA-256")
+    ));
+    assert_eq!(value, original);
+}
+
+#[test]
 fn provenance_fields_and_real_acquisition_dates_are_required() {
     for field in ["source", "author", "license", "evidence", "acquired_on"] {
         let mut value = catalog();

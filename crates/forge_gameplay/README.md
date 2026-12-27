@@ -121,6 +121,44 @@ sémantique de quête reste incompatible. Après une reprise compatible, l'ancie
 `last_frame` est invalidé et une nouvelle `advance_frame` issue du nouveau
 `source_hash` doit réussir avant toute action ou nouvelle sauvegarde.
 
+## Passage solo à sens unique
+
+`linked_solo::Rules` reçoit les **deux** documents admis et une portée indépendante
+du fichier joueur : jeu, profil, campagne, module, manifeste de transport installé,
+archives et têtes des deux cartes, porte de départ et destination. Il ne s'agit pas
+du SHA du fichier de distribution. La route est fournie par le module, pas par l'UI.
+Les zones conservent leurs quêtes et leurs journaux propres. Une seule reçoit des
+actions : l'entrée, puis définitivement la destination. Celle-ci commence au point
+d'apparition de son joueur avec son état local initial, sans cloner les valeurs des
+autres acteurs ou les quêtes de la première carte.
+
+1. L'adaptateur fige la session réelle après stabilisation, sans vider ses files.
+   `Storage::prepare` enregistre cet état même si le dernier F5 le précède. Le
+   départ exige un joueur vivant à portée et une porte ouverte et disponible.
+2. `Storage::commit` revérifie l'ordre et appelle l'adaptateur pour les contrôles
+   physiques sur les deux scènes. Le transfert porte **tout** le sac, confirmé par
+   deux écritures miroirs dans les registres d'inventaire. Article absent, limite
+   de pile incompatible ou capacité insuffisante : refus, aucun abandon d'objet.
+3. Le même verrou et le même `DocumentStore` remplacent le seul document du
+   créneau module/entrée sur révision attendue, avant projection de la destination.
+   Le SHA-256 du départ, la portée, l'acteur et les compteurs déterminent l'UUID
+   de l'ordre. La relecture reconstruit le départ et rejoue le transfert. Le même
+   ordre exact, y compris après remise d'un objet, rend le résident sans écriture.
+   C'est un contrôle de cohérence, pas une signature ni une protection contre la
+   remise en place intégrale d'une ancienne sauvegarde cohérente.
+4. Le launcher épingle le hash exact pour Reprendre. La demande n'est consommée
+   qu'après admission. Seule cette reprise explicite peut mettre une éventuelle
+   écriture interrompue de côté, par renommage sans écrasement ni promotion. Le
+   relais interne `reopen` exige le hash post-passage et refuse une reprise en attente.
+
+Le JSON canonique `forge.solo-linked` v1 contient deux zones
+`forge.solo-linked.zone`, une résidence et un reçu éventuel, **4 Mio en tout**.
+Les formats mono et coop restent séparés : ni migration automatique ni réouverture
+d'un prototype privé. La détection du format n'est jamais une validation du contenu.
+Les tests de `tests/first_loop/linked_solo.rs` utilisent des créneaux temporaires.
+La preuve de domaine ne vaut pas contrôle du trajet physique ni qualification d'un
+export ou d'une coupure électrique.
+
 ## Blueprints de personnages — Creator v2
 
 `CreatorConfiguration.blueprints` contient les définitions versionnées et les

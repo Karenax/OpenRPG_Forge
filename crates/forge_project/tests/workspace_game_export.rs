@@ -1,6 +1,7 @@
 //! Saved project intent and existing module snapshots for standalone export.
 #![cfg(not(target_arch = "wasm32"))]
-use forge_core::{AreaId, CommandId, ContentHash, ModuleId, ProjectId};
+use forge_core::{AreaId, CommandId, ContentHash, EntityId, ModuleId, ProjectId};
+use forge_gameplay::GameplayDocument;
 use forge_project::{
     VisualQualityTier,
     audit::AuditStamp,
@@ -10,6 +11,7 @@ use forge_project::{
         host::AuthoringHost,
         workspace::WorkspaceHostRequest as HostRequest,
     },
+    module_package::ModulePassage,
     workspace::{
         launcher::{
             DisplayMode, GAME_CONFIGURATION_VERSION, GameConfiguration, GameContent, GameLocation,
@@ -36,6 +38,127 @@ impl Fixture {
         std::fs::create_dir(&path).unwrap();
         Self(path.canonicalize().unwrap())
     }
+}
+
+fn set_gameplay(
+    host: &mut AuthoringHost,
+    area: AreaId,
+    module: ModuleId,
+    door: Option<EntityId>,
+    present: bool,
+) {
+    let head = host
+        .execute(AuthoringRequest::OpenManaged { area_id: area })
+        .unwrap()
+        .zone_head
+        .unwrap();
+    let player = EntityId::deterministic("export-passage/player");
+    let document: GameplayDocument = serde_json::from_value(serde_json::json!({
+        "schema":"forge.gameplay", "version":1, "module_id":module, "area_id":area,
+        "profile":{"id":"forge.gate3-minimal","version":1,"interaction_range_m":3.0,
+            "attack_range_m":2.0,"attack_damage":20,"attack_stamina_cost":5,
+            "max_stamina":100,"max_action_receipts":512,"max_events_per_tick":128},
+        "player":player,"actors":[{"id":player,"name":"Joueur","role":"player",
+            "position":{"x":0.0,"y":1.0,"z":0.0},"max_vitality":100,"protection":0,
+            "inventory_capacity":12,"dialogue":null,"patrol":[],"flees_danger":false}],
+        "items":[],"objects":door.into_iter().map(|id| serde_json::json!({
+            "id":id,"name":"Arche","kind":{"kind":"door","initially_open":false},
+            "position":{"x":1.0,"y":1.0,"z":0.0},
+            "physics":forge_gameplay::ObjectPhysics::default()
+        })).collect::<Vec<_>>(),"places":[],"dialogues":[],"quests":[]
+    }))
+    .unwrap();
+    let request = head
+        .prepare_gameplay(
+            present.then_some(document),
+            CommandId::deterministic(format!("export-passage/{area}/{present}")),
+        )
+        .unwrap();
+    host.execute(AuthoringRequest::PreviewZone {
+        request: request.clone(),
+    })
+    .unwrap();
+    host.execute(AuthoringRequest::ApplyZone { request })
+        .unwrap();
+    host.execute(AuthoringRequest::Save).unwrap();
+    host.execute(AuthoringRequest::Close).unwrap();
+}
+
+#[test]
+fn export_identifies_a_passage_when_destination_loses_gameplay() {
+    let fixture = Fixture::new();
+    let mut host = AuthoringHost::new(&fixture.0).unwrap();
+    host.execute_workspace(HostRequest::Create).unwrap();
+    let project = ProjectId::deterministic("export-passage/project");
+    let module = ModuleId::deterministic("export-passage/module");
+    apply(
+        &mut host,
+        "passage-project",
+        WorkspaceAction::CreateProject {
+            id: project,
+            name: "Projet".into(),
+        },
+    );
+    apply(
+        &mut host,
+        "passage-module",
+        WorkspaceAction::CreateModule {
+            project_id: project,
+            id: module,
+            name: "Module".into(),
+        },
+    );
+    host.execute_workspace(HostRequest::Save).unwrap();
+    let source = create_area(&mut host, project, module, "Camp");
+    let destination = create_area(&mut host, project, module, "Cour");
+    let door = EntityId::deterministic("export-passage/door");
+    set_gameplay(&mut host, source, module, Some(door), true);
+    set_gameplay(&mut host, destination, module, None, true);
+    apply(
+        &mut host,
+        "passage-link",
+        WorkspaceAction::ConfigurePassages {
+            project_id: project,
+            module_id: module,
+            passages: vec![ModulePassage {
+                required_quest: None,
+                source,
+                door,
+                destination,
+                arrival: None,
+            }],
+        },
+    );
+    host.execute_workspace(HostRequest::Save).unwrap();
+
+    let export = |host: &mut AuthoringHost| {
+        let expected = host
+            .execute_workspace(HostRequest::Inspect)
+            .unwrap()
+            .head
+            .unwrap()
+            .content_hash()
+            .unwrap();
+        let head = host
+            .execute(AuthoringRequest::OpenManaged { area_id: source })
+            .unwrap()
+            .zone_head
+            .unwrap()
+            .content_hash()
+            .unwrap();
+        let result = host.module_export_snapshot(head, Some(expected));
+        host.execute(AuthoringRequest::Close).unwrap();
+        result
+    };
+    // A one-way link is valid without a return passage.
+    assert!(export(&mut host).is_ok());
+    set_gameplay(&mut host, destination, module, None, false);
+    let error = export(&mut host).err().unwrap();
+    assert_eq!(
+        error,
+        "Passage « Camp · Arche → Cour » à réparer, une carte ne contient plus de joueur. \
+         Ouvrez Modules > Passages entre les cartes du module."
+    );
 }
 
 impl Drop for Fixture {

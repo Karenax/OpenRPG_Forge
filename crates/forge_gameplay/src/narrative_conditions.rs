@@ -67,6 +67,7 @@ impl GameplayDocument {
                 }
                 Ok(())
             }
+            Condition::LacksItem { item } => reference(self.item(*item).is_some(), *item),
             Condition::ActorDefeated { actor } => reference(self.actor(*actor).is_some(), *actor),
             Condition::ObjectDestroyed { object } => {
                 reference(self.object(*object).is_some(), *object)

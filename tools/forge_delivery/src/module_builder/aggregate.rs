@@ -65,21 +65,14 @@ pub fn build_module_with_history(
         .iter()
         .find(|zone| zone.area_id == snapshot.primary_area)
         .ok_or("Primary area is absent from module snapshot")?;
-    let primary_sources =
-        ZoneEditSession::from_archive_bytes(&primary.bytes)?.required_source_blobs()?;
+    let zone = ZoneEditSession::from_archive_bytes(&primary.bytes)?;
+    let primary_sources = zone.required_source_blobs()?;
     sources::insert_payloads(&mut payloads, &primary_sources, &snapshot.source_blobs)?;
     let mut light_payloads = lights::take_payloads(&mut payloads);
     let placement_payloads = placement_companions::take_payloads(&mut payloads);
-    lights::insert_candidates(
-        &ZoneEditSession::from_archive_bytes(&primary.bytes)?,
-        &mut payloads,
-        &light_payloads,
-    )?;
-    placement_companions::insert_candidates(
-        &ZoneEditSession::from_archive_bytes(&primary.bytes)?,
-        &mut payloads,
-        &placement_payloads,
-    )?;
+    lights::insert_candidates(&zone, &mut payloads, &light_payloads)?;
+    placement_companions::insert_candidates(&zone, &mut payloads, &placement_payloads)?;
+    drop(zone);
     let reference = match &input {
         CompanionInput::Reference(scene) => Some(*scene),
         CompanionInput::Origin(_) => None,
@@ -134,14 +127,11 @@ pub fn build_module_with_history(
         "studio/module/{}",
         snapshot.workspace_hash.unwrap_or(snapshot.primary_head)
     );
-    if !snapshot.passages.is_empty() {
-        prepared.module.passages = snapshot.passages.clone();
-        prepared.module.compatibility.module_api_version = prepared
-            .module
-            .compatibility
-            .module_api_version
-            .max(forge_project::module_package::MODULE_PASSAGES_API_VERSION);
-    }
+    prepared.module.passages.clone_from(&snapshot.passages);
+    let version = &mut prepared.module.compatibility.module_api_version;
+    *version = (*version).max(forge_project::module_package::minimum_passages_api(
+        &snapshot.passages,
+    ));
     update_proof(&mut prepared, snapshot)?;
     for source in &snapshot.zones {
         prepared
@@ -228,13 +218,8 @@ fn append_area(
     reference: Option<&crate::legacy_reference::ReferenceScene>,
 ) -> Result<()> {
     let zone = ZoneEditSession::from_archive_bytes(&source.bytes)?;
-    if zone.has_wind_history() {
-        prepared.module.compatibility.module_api_version = prepared
-            .module
-            .compatibility
-            .module_api_version
-            .max(MODULE_SCENE_WIND_API_VERSION);
-    }
+    let version = &mut prepared.module.compatibility.module_api_version;
+    *version = (*version).max(minimum_zone_api(&zone));
     companions::append(prepared, &zone, reference)?;
     validate_models(
         zone.head(),

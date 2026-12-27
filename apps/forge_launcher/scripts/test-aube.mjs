@@ -56,8 +56,11 @@ function openPage(hash, saved, beforeFetch = () => {}) {
     getItem() { return saved; },
     setItem(_key, value) { saved = value; },
   };
+  // The VM exercises navigation, not custom element lifecycles or canvas.
+  const customElements = { define() {} };
   const context = createContext({
-    window, document, location, localStorage, URLSearchParams, clearTimeout, setTimeout,
+    window, document, location, localStorage, customElements, HTMLElement: class {},
+    URLSearchParams, clearTimeout, setTimeout,
     history: { replaceState(_state, _title, url) { location.hash = url; } },
     console: { warn() {} },
     async fetch(file) {
@@ -258,6 +261,8 @@ const timers = [];
 const processStates = [{ state: 'running' }, { state: 'exited', success: false }];
 let reply = { kind: 'launch-started', process_id: 3, launch_id: 17 };
 let installedGame = { kind: 'rejected' };
+let inventoryError;
+const diagnostics = [];
 let issued;
 const bridge = {
   main: {
@@ -272,7 +277,10 @@ const bridge = {
   async invoke(_command, { command }) {
     if (command.kind === 'snapshot') return { kind: 'snapshot', runtime_connected: true };
     if (command.kind === 'game-view') return installedGame;
-    if (command.kind === 'list-modules') return { kind: 'modules', modules: [], rejected: [] };
+    if (command.kind === 'list-modules') {
+      if (inventoryError) throw inventoryError;
+      return { kind: 'modules', modules: [], rejected: [] };
+    }
     issued = command;
     if (command.kind === 'request-launch') assert.equal(launchStatus.textContent, 'Ouverture de l’île…');
     return reply;
@@ -290,6 +298,7 @@ const gamePage = createContext({
     getElementById() { return launchStatus; },
   },
   location: { hash: '#aventures' },
+  console: { warn(...args) { diagnostics.push(args); } },
   queueMicrotask,
   setTimeout(callback) { timers.push(callback); },
 });
@@ -312,6 +321,15 @@ assert.equal(launchButton.disabled, false);
 assert.equal(announcer.textContent, reply.reason);
 assert.equal(timers.length, 0);
 console.log('PASS Aube waits for the tracked launch and reports startup or process errors');
+
+inventoryError = new Error('os error 2');
+await refreshButton.events.click();
+await new Promise(setImmediate);
+assert.equal(moduleList.children[0].textContent, 'Impossible de charger les modules. Vérifiez l’installation, puis sélectionnez Actualiser les modules.');
+assert.equal(refreshButton.disabled, false);
+assert.equal(diagnostics.at(-1)[1], inventoryError);
+inventoryError = undefined;
+console.log('PASS Aube module inventory failure offers retry without exposing technical details');
 
 const saved = {module_id: 'module-1', area_id: 'area-1'};
 const fresh = {module_id: 'module-1', area_id: 'area-2'};

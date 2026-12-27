@@ -87,6 +87,8 @@ fn configure_app(
     target: ContentHash,
     camera: Transform,
 ) {
+    crate::authoring_geometry_diagnostics::install(app);
+    crate::authoring_camera_diagnostic::install(app);
     crate::authoring_assets::preview::register(app);
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {

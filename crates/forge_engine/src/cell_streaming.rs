@@ -32,7 +32,7 @@ mod source_updates;
 pub use hlod::{StreamedTerrainHlod, TerrainHlodStats};
 pub use player::{
     PlayerCellStreamingPlugin, PlayerCellStreamingSet, PlayerCellStreamingStatus,
-    TemporarySimulationHold, hold_player_simulation,
+    TemporarySimulationHold, hold_player_simulation, physical_boundary_colliders,
 };
 pub use source_updates::{
     ResidentSampledTerrain, admitted_mesh_quality, request_mesh_quality, request_source_update,

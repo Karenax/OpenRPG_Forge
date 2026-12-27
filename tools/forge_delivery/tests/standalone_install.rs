@@ -5,6 +5,140 @@ use forge_core::AreaId;
 use forge_delivery::{install, installed_modules, launch, standalone};
 use std::{fs, path::PathBuf};
 
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "The complete uninstall and reinstall transaction is checked together"
+)]
+fn uninstall_and_reinstall_preserve_both_games_and_foreign_files() {
+    use forge_core::bytes_sha256;
+    use forge_delivery::module_runtime;
+    use forge_gameplay::{GameSession, native_storage::GameStorage};
+
+    let fixture = fixture::Fixture::new();
+    // The fixture uses the same output filename for authored gameplay.
+    // Keep B's archive before producing A's.
+    let mut game_b = fixture.with_gameplay(&fixture.second);
+    let archive_b = fixture.root().join("game-b-gameplay.orpmod");
+    fs::rename(&game_b.archive, &archive_b).unwrap();
+    game_b.archive = archive_b;
+    let game_a = fixture.with_gameplay(&fixture.first);
+    let root_a = fixture.installation("uninstall-a");
+    let root_b = fixture.installation("uninstall-b");
+    let plan_a = fixture.prepare_new(&game_a, "uninstall-a", "Jeu A");
+    let plan_b = fixture.prepare_new(&game_b, "uninstall-b", "Jeu B");
+    let state_a = install::apply(&plan_a).unwrap();
+    let state_b = install::apply(&plan_b).unwrap();
+    let save_a = save_root(&installed_modules::plan(&root_a, selection(&game_a)).unwrap());
+    let save_b = save_root(&installed_modules::plan(&root_b, selection(&game_b)).unwrap());
+    assert_ne!(save_a, save_b);
+
+    let persist = |root: &std::path::Path, state: &install::State, game: &fixture::Game| {
+        let package = install::package_root(
+            if game.project == game_a.project {
+                &root_a
+            } else {
+                &root_b
+            },
+            &state.active.packs[&game.module.to_string()],
+        )
+        .unwrap();
+        let loaded = module_runtime::load(&package, game.area, None).unwrap();
+        let document = loaded
+            .zone
+            .head()
+            .corrections
+            .gameplay
+            .as_deref()
+            .unwrap()
+            .clone();
+        let source = loaded.zone.head().content_hash().unwrap();
+        let bytes = GameSession::new(document.clone(), source)
+            .unwrap()
+            .save_bytes()
+            .unwrap();
+        let mut storage = GameStorage::open(root, &document).unwrap();
+        storage.save(&bytes).unwrap();
+        (document, source, bytes_sha256(&bytes))
+    };
+    let (document_a, source_a, hash_a) = persist(&save_a, &state_a, &game_a);
+    let (document_b, source_b, hash_b) = persist(&save_b, &state_b, &game_b);
+    let foreign = root_a.join("foreign.keep");
+    fs::write(&foreign, b"foreign file").unwrap();
+    let personal = fixture.user.join("personal.txt");
+    fs::write(&personal, b"personal data").unwrap();
+    let state_b_before = fs::read(root_b.join("installation.json")).unwrap();
+    let state_a_before = fs::read(root_a.join("installation.json")).unwrap();
+
+    // Cancelling in the launcher never submits start-uninstall. The service
+    // also rejects a different game's identity before touching the installation.
+    assert!(install::uninstall_game(&root_a, game_b.project).is_err());
+    assert_eq!(
+        fs::read(root_a.join("installation.json")).unwrap(),
+        state_a_before
+    );
+    let check_save =
+        |root: &std::path::Path, document: &forge_gameplay::GameplayDocument, source, hash| {
+            let storage = GameStorage::open_existing(root, document).unwrap().unwrap();
+            assert_eq!(
+                storage.resume_candidate(document, source, false).unwrap(),
+                Some(hash)
+            );
+        };
+    check_save(&save_a, &document_a, source_a, hash_a);
+    check_save(&save_b, &document_b, source_b, hash_b);
+    let helper = standalone::prepare_game_uninstall_helper(&root_a, game_a.project).unwrap();
+    let completed = install::uninstall_game_with_helper(&helper).unwrap();
+    assert!(!root_a.join("installation.json").exists());
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign file");
+    assert_eq!(fs::read(&personal).unwrap(), b"personal data");
+    assert_eq!(
+        fs::read(root_b.join("installation.json")).unwrap(),
+        state_b_before
+    );
+    install::verify(&root_b).unwrap();
+    check_save(&save_a, &document_a, source_a, hash_a);
+    check_save(&save_b, &document_b, source_b, hash_b);
+
+    // The launcher removes its temporary executable after exiting. The
+    // service must refuse a new installation while that helper still exists.
+    assert!(install::apply(&plan_a).is_err());
+    let directory = helper.executable.parent().unwrap();
+    assert_eq!(
+        directory.parent(),
+        Some(root_a.canonicalize().unwrap().as_path())
+    );
+    let receipt = directory.join("helper.json");
+    let completion = directory.join("complete.json");
+    for (path, expected) in [
+        (&helper.executable, helper.executable_sha256.as_str()),
+        (&receipt, helper.receipt_sha256.as_str()),
+        (&completion, completed.receipt_sha256.as_str()),
+    ] {
+        assert_eq!(forge_delivery::file_hash(path).unwrap(), expected);
+    }
+    // Only the three verified files created by this fixture are removed.
+    // The desktop routine waits for the mapped executable to exit first.
+    for path in [&helper.executable, &receipt, &completion] {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(directory).unwrap();
+
+    install::apply(&plan_a).unwrap();
+    install::verify(&root_a).unwrap();
+    assert_eq!(
+        save_root(&installed_modules::plan(&root_a, selection(&game_a)).unwrap()),
+        save_a
+    );
+    check_save(&save_a, &document_a, source_a, hash_a);
+    check_save(&save_b, &document_b, source_b, hash_b);
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign file");
+    assert_eq!(
+        fs::read(root_b.join("installation.json")).unwrap(),
+        state_b_before
+    );
+}
+
 fn selection(game: &fixture::Game) -> installed_modules::ModuleSelection {
     installed_modules::ModuleSelection {
         module_id: game.module,
@@ -149,6 +283,104 @@ fn player_rollback_is_bound_to_the_reviewed_game_and_head() {
     assert_eq!(restored.active.core.revision, upgraded.active.core.revision);
     assert_eq!(
         fs::read(saves.join("progress.dat")).unwrap(),
+        b"progression"
+    );
+}
+
+#[test]
+fn reinstalling_the_active_version_keeps_the_previous_rollback_target() {
+    let fixture = fixture::Fixture::new();
+    let root = fixture.installation("reinstall-head");
+    let initial =
+        install::apply(&fixture.prepare_new(&fixture.first, "reinstall-head", "Jeu un")).unwrap();
+    let second = fixture.application(&fixture.first, "reinstall-second", "Version deux", false);
+    let upgraded =
+        install::apply(&install::prepare(&root, std::slice::from_ref(&second)).unwrap()).unwrap();
+    assert_eq!(
+        upgraded.previous.as_ref().map(|snapshot| &snapshot.core),
+        Some(&initial.active.core)
+    );
+
+    // A repeated local install of the already active package, as the delivery
+    // CLI can prepare, must not record the active version as its own return
+    // point.
+    let repeated =
+        install::apply(&install::prepare(&root, std::slice::from_ref(&second)).unwrap()).unwrap();
+    assert_eq!(repeated.active, upgraded.active);
+    assert_eq!(
+        repeated.previous.as_ref().map(|snapshot| &snapshot.core),
+        Some(&initial.active.core)
+    );
+    let restored = install::apply(&install::prepare_rollback(&root).unwrap()).unwrap();
+    assert_eq!(restored.active.core, initial.active.core);
+    assert_eq!(
+        restored.previous.as_ref().map(|snapshot| &snapshot.core),
+        Some(&upgraded.active.core)
+    );
+}
+
+#[test]
+fn same_version_reinstall_repairs_only_damaged_declared_files() {
+    let fixture = fixture::Fixture::new();
+    let root = fixture.installation("repair-active");
+    let initial =
+        install::apply(&fixture.prepare_new(&fixture.first, "repair-active", "Jeu un")).unwrap();
+    let next = fixture.application(&fixture.first, "repair-next", "Version deux", false);
+    let upgraded =
+        install::apply(&install::prepare(&root, std::slice::from_ref(&next)).unwrap()).unwrap();
+    assert_eq!(
+        upgraded.previous.as_ref().map(|snapshot| &snapshot.core),
+        Some(&initial.active.core)
+    );
+
+    fs::create_dir_all(&fixture.user).unwrap();
+    fs::write(fixture.user.join("save.dat"), b"progression").unwrap();
+    let core = install::package_root(&root, &upgraded.active.core).unwrap();
+    let healthy = core.join("LICENSE.txt");
+    let healthy_bytes = fs::read(&healthy).unwrap();
+    let healthy_stamp = fs::metadata(&healthy).unwrap().modified().unwrap();
+    fs::write(core.join("launcher.bin"), b"damaged").unwrap();
+    fs::remove_file(core.join("game/launcher.json")).unwrap();
+    assert!(install::verify(&root).is_err());
+
+    fs::write(core.join("foreign.keep"), b"foreign").unwrap();
+    let refused = install::prepare(&root, std::slice::from_ref(&next)).unwrap();
+    assert!(install::apply(&refused).is_err());
+    assert_eq!(fs::read(core.join("launcher.bin")).unwrap(), b"damaged");
+    assert!(!core.join("game/launcher.json").exists());
+    assert_eq!(fs::read(core.join("foreign.keep")).unwrap(), b"foreign");
+    assert_eq!(install::state(&root).unwrap().revision, upgraded.revision);
+
+    fs::remove_file(core.join("foreign.keep")).unwrap();
+    let damaged_archive = fixture.root().join("repair-damaged.forgepack");
+    let mut bytes = fs::read(&next).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&damaged_archive, bytes).unwrap();
+    let invalid = install::prepare(&root, &[damaged_archive]).unwrap();
+    assert!(install::apply(&invalid).is_err());
+    assert_eq!(fs::read(core.join("launcher.bin")).unwrap(), b"damaged");
+    assert!(!core.join("game/launcher.json").exists());
+    assert_eq!(install::state(&root).unwrap().revision, upgraded.revision);
+
+    let repair = install::prepare(&root, std::slice::from_ref(&next)).unwrap();
+    let repaired = install::apply(&repair).unwrap();
+    assert_eq!(repaired.active, upgraded.active);
+    assert_eq!(
+        repaired.previous.as_ref().map(|snapshot| &snapshot.core),
+        Some(&initial.active.core)
+    );
+    assert_eq!(
+        install::prepare_rollback(&root).unwrap().target,
+        initial.active
+    );
+    install::verify(&root).unwrap();
+    assert_eq!(fs::read(&healthy).unwrap(), healthy_bytes);
+    assert_eq!(
+        fs::metadata(&healthy).unwrap().modified().unwrap(),
+        healthy_stamp
+    );
+    assert_eq!(
+        fs::read(fixture.user.join("save.dat")).unwrap(),
         b"progression"
     );
 }
@@ -429,6 +661,83 @@ fn preexisting_package_with_foreign_content_is_never_cleaned_by_a_failed_attempt
     );
     assert!(destination.join("launcher.bin").is_file());
     assert!(!root.join("installation.json").exists());
+}
+
+#[test]
+fn disk_space_lower_bound_skips_installed_packages_and_counts_a_new_one() {
+    let fixture = fixture::Fixture::new();
+    let root = fixture.installation("space-estimate");
+    let plan = fixture.prepare_new(&fixture.first, "space-estimate", "Jeu un");
+    let archives: Vec<PathBuf> = plan
+        .inputs
+        .iter()
+        .map(|input| PathBuf::from(&input.archive))
+        .collect();
+    let expected: u64 = archives.iter().map(|path| declared_bytes(path)).sum();
+    assert_eq!(
+        install::staged_payload_lower_bound(&plan).unwrap(),
+        expected
+    );
+    install::apply(&plan).unwrap();
+    assert_eq!(install::staged_payload_lower_bound(&plan).unwrap(), 0);
+
+    let next = fixture.application(&fixture.first, "space-estimate-next", "Version deux", false);
+    let upgrade = install::prepare(&root, &[next.clone(), fixture.first.archive.clone()]).unwrap();
+    assert_eq!(
+        install::staged_payload_lower_bound(&upgrade).unwrap(),
+        declared_bytes(&next)
+    );
+}
+
+#[test]
+fn disk_space_lower_bound_counts_only_missing_or_resized_repair_files() {
+    let fixture = fixture::Fixture::new();
+    let root = fixture.installation("space-repair");
+    let plan = fixture.prepare_new(&fixture.first, "space-repair", "Jeu un");
+    let state = install::apply(&plan).unwrap();
+    let archives: Vec<PathBuf> = plan
+        .inputs
+        .iter()
+        .map(|input| PathBuf::from(&input.archive))
+        .collect();
+    let (descriptor, _) = forge_delivery::archive::inspect(&archives[0]).unwrap();
+    let entry_bytes = |name: &str| {
+        descriptor
+            .files
+            .iter()
+            .find(|entry| entry.path == name)
+            .unwrap()
+            .bytes
+    };
+    let core = install::package_root(&root, &state.active.core).unwrap();
+    fs::remove_file(core.join("game/launcher.json")).unwrap();
+    fs::write(core.join("launcher.bin"), b"damaged").unwrap();
+    let (module, _) = forge_delivery::archive::inspect(&archives[1]).unwrap();
+    let module_file = module.files.iter().find(|entry| entry.bytes > 0).unwrap();
+    let module_root = install::package_root(&root, &state.active.packs[&module.id]).unwrap();
+    fs::remove_file(module_root.join(&module_file.path)).unwrap();
+    let repair = install::prepare(&root, &archives).unwrap();
+    // Both packages are repaired, but each stages and replaces its own files
+    // before staging the next package. Summing them would overstate the first
+    // operation and could refuse a repair that can fit sequentially.
+    assert_eq!(
+        install::staged_payload_lower_bound(&repair).unwrap(),
+        entry_bytes("game/launcher.json") + entry_bytes("launcher.bin")
+    );
+    install::apply(&repair).unwrap();
+    install::verify(&root).unwrap();
+    assert_eq!(install::staged_payload_lower_bound(&repair).unwrap(), 0);
+}
+
+fn declared_bytes(path: &std::path::Path) -> u64 {
+    let (descriptor, _) = forge_delivery::archive::inspect(path).unwrap();
+    let manifest = u64::try_from(forge_delivery::json(&descriptor).unwrap().len()).unwrap();
+    descriptor
+        .files
+        .iter()
+        .map(|entry| entry.bytes)
+        .sum::<u64>()
+        + manifest
 }
 
 #[test]

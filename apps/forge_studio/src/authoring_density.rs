@@ -181,7 +181,7 @@ pub(super) fn DensityControls(
                 <button disabled=move || inspection.get().is_none_or(|v| !v.has_override || v.locked) on:click=move |_| edit_lock(1)>"Prévisualiser le verrou de densité"</button>
                 <button disabled=move || inspection.get().is_none_or(|v| !v.locked) on:click=move |_| edit_lock(0)>"Prévisualiser le déverrouillage"</button>
                 <button disabled=move || inspection.get().is_none_or(|v| !v.has_override || v.locked) on:click=move |_| edit_lock(2)>"Prévisualiser le retour complet à la recette"</button>
-                <p>"Sans la case, le geste réduit la densité vers zéro avec un bord progressif. Avec la case, il remonte vers 255 : ce n’est pas une restauration du masque de recette. Le retour complet à la recette retire la correction de cette couche. Un geste = un Undo après Appliquer. Le verrou protège tout le masque sélectionné ; déverrouiller ne supprime rien."</p>
+                <p>"Sans la case, le geste réduit la densité ; avec la case, il l’augmente. Pour retrouver la recette, utilisez le retour complet. Après application, chaque geste peut être annulé. Le verrou protège toute la couche ; le déverrouillage ne supprime rien."</p>
             </fieldset>
         </Show>
     }
@@ -206,6 +206,6 @@ fn DensitySettings(
         <label><input type="checkbox" prop:checked=move || restore.get() on:change=move |ev| {
             invalidate(); restore.set(event_target_checked(&ev));
         }/>"Remonter le masque vers 100 % dans le geste"</label>
-        <p>"1 atteint la cible au centre d’un point. Une intensité plus faible modifie progressivement le masque ; les passages superposés se cumulent. Changer ces réglages désarme le pinceau : réactiver le geste."</p>
+        <p>"À 1, le centre atteint la densité cible. Une intensité moindre agit progressivement ; les passages se cumulent. Après modification de ces réglages, réactivez le pinceau."</p>
     }
 }

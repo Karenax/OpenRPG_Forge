@@ -14,3 +14,8 @@ open = false
 stage = "post_build"
 command = "pwsh"
 command_arguments = ["-NoProfile", "-File", "../../scripts/Build-NavigationWorker.ps1", "-StageLocalAssets"]
+
+[[hooks]]
+stage = "post_build"
+command = "pwsh"
+command_arguments = ["-NoProfile", "-File", "../../scripts/Version-StudioStyles.ps1"]

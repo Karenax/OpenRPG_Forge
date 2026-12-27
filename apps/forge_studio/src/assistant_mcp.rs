@@ -41,7 +41,7 @@ impl Server {
         if bytes.len() > MAX_FRAME_BYTES {
             return Some(error(Value::Null, -32600, "MCP frame exceeds 192 KiB"));
         }
-        let message: Value = match serde_json::from_slice(bytes) {
+        let message: Value = match forge_project::assistant::model_json::parse(bytes) {
             Ok(message) => message,
             Err(_) => return Some(error(Value::Null, -32700, "Invalid JSON")),
         };
@@ -166,11 +166,11 @@ fn empty_object() -> Value {
 
 fn call(params: Value, backend: &mut impl Backend) -> Result<Value, (i32, String)> {
     let call: Call = serde_json::from_value(params).map_err(invalid)?;
-    if backend.context().map_err(internal)?.is_none() {
+    let Some(context) = backend.context().map_err(internal)? else {
         return Ok(tool_result(Err(
             "Authorize a selection in Studio first".into()
         )));
-    }
+    };
     let command = match call.name.as_str() {
         "forge_inspect_selection" => {
             let _: Empty = serde_json::from_value(call.arguments).map_err(invalid)?;
@@ -178,7 +178,14 @@ fn call(params: Value, backend: &mut impl Backend) -> Result<Value, (i32, String
         }
         "forge_propose_edits" => {
             let bytes = serde_json::to_vec(&call.arguments).map_err(invalid)?;
-            ToolCall::ProposeEdits(Box::new(PlanProposal::from_bytes(&bytes).map_err(invalid)?))
+            ToolCall::ProposeEdits(Box::new(
+                PlanProposal::from_model(
+                    &bytes,
+                    context.content_hash().map_err(internal)?,
+                    context.creation.as_ref().map(|creation| creation.player_id),
+                )
+                .map_err(invalid)?,
+            ))
         }
         "forge_search_assets" => {
             if !backend.allows_asset_search().map_err(internal)? {

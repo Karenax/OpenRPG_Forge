@@ -1,4 +1,6 @@
 //! Native user-data storage. Authored archives are never storage destinations.
+pub(crate) mod linked;
+
 use crate::{GameSession, GameplayDocument};
 use forge_core::{
     AreaId, ContentHash, ModuleId,
@@ -308,6 +310,25 @@ impl GameStorage {
         if owner.module_id != self.module || owner.area_id != self.area {
             return Err("Cette sauvegarde concerne une autre zone ou aventure. Gardez la partie ouverte et consultez les diagnostics.".into());
         }
+        // A legacy writer must never flatten a campaign at the same entry slot.
+        if self.stored_hash.is_some()
+            && self
+                .store
+                .load()
+                .map_err(|e| e.to_string())?
+                .is_some_and(|doc| linked::is_linked(&doc.bytes) != Ok(false))
+        {
+            return Err("L’emplacement n’est pas une sauvegarde solo autonome.".into());
+        }
+        self.persist_checked(bytes, report_failure)
+    }
+
+    /// The caller has already checked the complete envelope for its own format.
+    fn persist_checked(
+        &mut self,
+        bytes: &[u8],
+        mut report_failure: impl FnMut(&(dyn std::error::Error + 'static)),
+    ) -> Result<(), String> {
         if read_request(&self.directory.join("resume.json"))?.is_some() {
             return Err("Une reprise est déjà demandée. Fermez puis relancez le jeu avant une autre sauvegarde.".into());
         }
@@ -366,12 +387,21 @@ impl GameStorage {
         }
         GameSession::resume(document.clone(), source, &saved.bytes, compatible)
             .map_err(|e| e.to_string())?;
+        self.write_resume_request(saved.hash, compatible, expected.is_some())
+    }
+
+    fn write_resume_request(
+        &mut self,
+        saved_hash: ContentHash,
+        compatible: bool,
+        pinned: bool,
+    ) -> Result<ResumeRequestDisposition, String> {
         let bytes = serde_json::to_vec(&ResumeRequest {
             schema: "forge.native-game-resume".into(),
             version: 1,
-            module: document.module_id,
-            area: document.area_id,
-            saved_hash: saved.hash,
+            module: self.module,
+            area: self.area,
+            saved_hash,
             allow_compatible_edits: compatible,
         })
         .map_err(|e| e.to_string())?;
@@ -383,14 +413,14 @@ impl GameStorage {
                 || owned.version != 1
                 || owned.module != self.module
                 || owned.area != self.area
-                || owned.saved_hash != saved.hash
+                || owned.saved_hash != saved_hash
             {
                 return Err(
                     "La demande de reprise a changé ou appartient à une autre partie.".into(),
                 );
             }
             if previous != bytes {
-                if expected.is_some() {
+                if pinned {
                     return Err("Une autre demande de reprise est déjà présente.".into());
                 }
                 let staging = self.directory.join("resume.pending");
@@ -409,7 +439,7 @@ impl GameStorage {
             }
             // The pinned launcher path must not acquire ownership of a request
             // that was already present, even when its bytes happen to match.
-            self.request_hash = expected.is_none().then(|| forge_core::bytes_sha256(&bytes));
+            self.request_hash = (!pinned).then(|| forge_core::bytes_sha256(&bytes));
             self.consumed_request = false;
             return Ok(ResumeRequestDisposition::Existing);
         }

@@ -4,7 +4,12 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./desktop.js', import.meta.url), 'utf8');
 class Element {
-  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; this.classList = {remove() {}}; }
+  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.value = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; this.classList = {remove() {}}; }
+  set disabled(value) {
+    this._disabled = value;
+    if (value && this.doc.activeElement === this) this.doc.activeElement = this.doc.body;
+  }
+  get disabled() { return this._disabled; }
   set textContent(value) { this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   set innerHTML(value) {
@@ -17,7 +22,14 @@ class Element {
   setAttribute(name,value) { this.attrs[name] = String(value); }
   removeAttribute(name) { delete this.attrs[name]; }
   append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
-  replaceChildren(...children) { for (const child of this.children) child.parent = null; this.children = []; this._text = ''; this.append(...children); }
+  replaceChildren(...children) {
+    const active = this.doc.activeElement;
+    for (const child of this.children) child.parent = null;
+    this.children = []; this._text = '';
+    this.append(...children);
+    // A browser moves the focus to the body when the focused subtree is removed.
+    if (active && active !== this.doc.body && !active.isConnected) this.doc.activeElement = this.doc.body;
+  }
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   fire(name, event = {}) { for (const fn of this.listeners[name] || []) fn({target:this, ...event}); }
   querySelectorAll(selector) { const found=[]; const visit=node=>{ for (const child of node.children) { if (selector === 'button' && child.tagName === 'BUTTON') found.push(child); visit(child); } }; visit(this); return found; }
@@ -32,6 +44,7 @@ class Element {
 }
 function environment(invoke, standalone=true, installer=false) {
   const doc={ documentElement:{dataset:{forgeLauncher:standalone?'standalone':undefined}}, listeners:{}, activeElement:null, title:'Jeu' };
+  doc.hasFocus=()=>true;
   doc.createElement=tag=>new Element(tag,doc); doc.head=doc.createElement('head'); doc.body=doc.createElement('body');
   doc.addEventListener=(name,fn)=>(doc.listeners[name] ||= []).push(fn);
   doc.getElementById=id=>doc.body.find(node=>node.id===id);
@@ -52,7 +65,11 @@ function environment(invoke, standalone=true, installer=false) {
     setTimeout:(fn,delay)=>{timers.push({fn,delay}); return timers.length;}};
   runInNewContext(script,context);
   return {doc,window,location,main,timers,fireHash(){for(const fn of events.hashchange||[])fn();},
-    runTimer(){const timer=timers.shift(); assert.ok(timer,'expected a scheduled observation'); timer.fn();}};
+    runTimer(delay){
+      const index=delay===undefined?0:timers.findIndex(timer=>timer.delay===delay);
+      assert.ok(index>=0,'expected a scheduled observation');
+      const [timer]=timers.splice(index,1); timer.fn();
+    }};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const unsafeText='<img src=x onerror=alert(1)>';
@@ -164,6 +181,9 @@ assert.equal(cooperative.doc.getElementById('cooperative-step').textContent,'1,2
 assert.equal(cooperative.doc.getElementById('cooperative-disk').textContent,'Indisponible');
 assert.equal(cooperative.doc.getElementById('cooperative-rtt').textContent,'Indisponible');
 assert.equal(cooperative.doc.getElementById('cooperative-save').textContent,'Il y a 5 s');
+assert.deepEqual(serverPanel.dataset,{});
+assert.equal(serverPanel.attrs['aria-description'],undefined);
+assert.equal(cooperative.doc.getElementById('cooperative-timing-diagnostic').hidden,true);
 assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,invite);
 assert.equal(coopControl('Jouer dans ma partie').hidden,false);
 const guestInput = cooperative.doc.getElementById('cooperative-join-address');
@@ -180,6 +200,8 @@ assert.equal(coopControl('Fermer la partie').disabled,true);
 assert.equal(cooperative.doc.getElementById('cooperative-host-code').value,'');
 assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Enregistrement… Lancement demandé.');
 assert.equal(cooperative.doc.getElementById('cooperative-players').textContent,'Indisponible');
+assert.deepEqual(serverPanel.dataset,{});
+assert.equal(serverPanel.attrs['aria-description'],undefined);
 cooperative.runTimer(); await flush();
 assert.equal(serverPanel.hidden,true);
 assert.equal(cooperative.doc.getElementById('cooperative-status').textContent,'Partie fermée. Campagne enregistrée. Lancement demandé.');
@@ -188,9 +210,16 @@ const lanCode = 'fq1~192.168.1.20:4100~1234567890abcdef1234567890abcdef~' + '30'
 const shortAddress = '192.168.1.20:4100#' + 'x'.repeat(44);
 const chosenCode = '  Rivage # marée 🐟  ';
 const lanCalls = [];
-const lanServer = {...server,simulation:{...server.simulation,network:{
-  worst_rtt_us:26_400, receive_bits_per_second:45_200, send_bits_per_second:null, loss_percent:0,
-}}};
+let refuseGuest;
+const lanServer = {
+  ...server,
+  simulation_sampled_at_ms: 1_766_450_000_123,
+  timing_diagnostics: true,
+  simulation: {...server.simulation, network: {
+    worst_rtt_us:26_400, receive_bits_per_second:45_200, send_bits_per_second:null, loss_percent:0,
+  }},
+  resources: {...server.resources, cpu_interval:{start_ms:1_766_449_999_900, end_ms:1_766_450_000_900}},
+};
 const lan = environment(async (_name, {command}) => {
   lanCalls.push(command);
   if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
@@ -198,6 +227,9 @@ const lan = environment(async (_name, {command}) => {
   if (command.kind === 'host-network-cooperative') return {kind:'cooperative-status', hosted:true, invitation:shortAddress, custom_code:true, server:lanServer};
   if (command.kind === 'join-local-cooperative' && command.invitation === 'adresse-invalide-essai') {
     return {kind:'rejected', reason:'Code d’invitation invalide.'};
+  }
+  if (command.kind === 'join-local-cooperative' && command.invitation === shortAddress && command.code !== chosenCode) {
+    return new Promise(resolve => { refuseGuest = () => resolve({kind:'rejected', reason:'Invitation refusée.'}); });
   }
   if (command.kind === 'join-local-cooperative') return {kind:'launch-started', launch_id:2};
   throw new Error('unexpected');
@@ -220,9 +252,19 @@ assert.equal(joinError.textContent,'');
 lan.doc.getElementById('cooperative-chosen-code').value=chosenCode;
 lanAddress.value='192.168.1.20'; lanAddress.fire('keydown',{key:'Enter'}); await flush();
 assert.equal(lanCalls.at(-1).kind,'host-network-cooperative');
+assert.equal(lan.doc.activeElement.textContent,'Jouer dans ma partie');
 assert.equal(lanCalls.at(-1).address,'192.168.1.20');
 assert.equal(lanCalls.at(-1).code,chosenCode);
 assert.equal(lan.doc.getElementById('cooperative-host-code').value,shortAddress);
+const lanPanel = lan.doc.getElementById('cooperative-server');
+assert.equal(lanPanel.dataset.simulationSampledAtMs,'1766450000123');
+assert.equal(lanPanel.dataset.cpuIntervalStartMs,'1766449999900');
+assert.equal(lanPanel.dataset.cpuIntervalEndMs,'1766450000900');
+assert.equal(lanPanel.attrs['aria-description'],
+  'simulation_sampled_at_ms=1766450000123;cpu_interval_start_ms=1766449999900;cpu_interval_end_ms=1766450000900');
+const timingDiagnostic = lan.doc.getElementById('cooperative-timing-diagnostic');
+assert.equal(timingDiagnostic.hidden,false);
+assert.equal(timingDiagnostic.textContent,lanPanel.attrs['aria-description']);
 assert.ok(lan.main.querySelectorAll('button').some(control=>control.textContent==='Copier l’adresse'));
 assert.equal(lan.doc.getElementById('cooperative-rtt').textContent,'26,4 ms');
 assert.equal(lan.doc.getElementById('cooperative-receive').textContent,'45,2 kbit/s');
@@ -234,19 +276,237 @@ assert.equal(joinError.attrs.role,'alert');
 assert.equal(joinError.parent,lanInvite.parent);
 assert.equal(lanInvite.attrs['aria-describedby'],joinError.id);
 const lanJoinForm = lan.main.find(node=>node.tagName==='FORM');
+const lanGuestCode = lan.doc.getElementById('cooperative-join-code');
+const joinButton = lanJoinForm.querySelectorAll('button').find(control=>control.textContent==='Rejoindre');
+assert.equal(lanGuestCode.attrs['aria-describedby'],joinError.id);
 lanInvite.value='adresse-invalide-essai';
+lanGuestCode.focus();
 lanJoinForm.fire('submit',{preventDefault(){}});
 await flush();
 assert.equal(joinError.textContent,'Code d’invitation invalide.');
 assert.equal(hostError.textContent,'');
-assert.equal(lanJoinForm.querySelectorAll('button').find(control=>control.textContent==='Rejoindre').disabled,false);
-lanInvite.value=shortAddress;
-lan.doc.getElementById('cooperative-join-code').value=chosenCode;
+assert.equal(joinButton.disabled,false);
+assert.ok(lan.doc.activeElement === lanInvite);
+
+async function refuseFromButton(duringRequest = () => {}, keptCode = 'essai-invalide') {
+  lanInvite.value = shortAddress;
+  lanGuestCode.value = 'essai-invalide';
+  joinButton.focus();
+  lanJoinForm.fire('submit',{preventDefault(){}});
+  assert.ok(joinButton.disabled && lan.doc.activeElement === lan.doc.body);
+  duringRequest();
+  refuseGuest();
+  refuseGuest = null;
+  await flush();
+  assert.equal(joinButton.disabled,false);
+  assert.equal(joinError.textContent,'Invitation refusée.');
+  assert.equal(lanInvite.value,shortAddress);
+  assert.equal(lanGuestCode.value,keptCode);
+}
+await refuseFromButton();
+assert.ok(lan.doc.activeElement === lanGuestCode);
+assert.equal(lanInvite.value,shortAddress);
+await refuseFromButton(() => lanInvite.focus());
+assert.ok(lan.doc.activeElement === lanInvite);
+await refuseFromButton(() => { lanGuestCode.value = 'nouvelle saisie'; }, 'nouvelle saisie');
+assert.ok(lan.doc.activeElement === lan.doc.body);
+const lanExit = lan.doc.getElementById('launcher-exit-dialog');
+await refuseFromButton(() => lanExit.showModal());
+assert.ok(lan.doc.activeElement === lan.doc.body);
+lanExit.close();
+await refuseFromButton(() => { lan.doc.hasFocus = () => false; });
+assert.ok(lan.doc.activeElement === lan.doc.body);
+lan.doc.hasFocus = () => true;
+lanGuestCode.value=chosenCode;
 lanJoinForm.fire('submit',{preventDefault(){}});
 await flush();
 assert.equal(lanCalls.at(-1).invitation,shortAddress);
 assert.equal(lanCalls.at(-1).code,chosenCode);
 assert.equal(joinError.textContent,'');
+
+// A successful reply for a detached panel must not move focus into its replacement.
+const staleHost = environment(async (_name, {command}) => {
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
+  if (command.kind === 'host-local-cooperative') return {kind:'cooperative-status', hosted:true};
+  throw new Error('unexpected');
+});
+await flush();
+staleHost.location.hash='#multijoueur'; staleHost.fireHash(); await flush();
+const oldHost = staleHost.main.querySelectorAll('button').find(control=>control.textContent==='Héberger');
+oldHost.focus(); oldHost.fire('click');
+staleHost.location.hash='#accueil'; staleHost.fireHash();
+staleHost.location.hash='#multijoueur'; staleHost.fireHash(); await flush();
+assert.ok(!oldHost.isConnected && staleHost.doc.activeElement === staleHost.main);
+assert.ok(staleHost.main.querySelectorAll('button').some(control=>control.textContent==='Jouer dans ma partie' && !control.hidden));
+
+// After the guest's own client exits, the useful address comes back in the
+// rebuilt form and receives the focus; the chosen code never stays on screen.
+const returnAddress = '192.168.1.20:4100#' + 'y'.repeat(44);
+const returnCalls = [];
+let returnLaunch = 20;
+const returning = environment(async (_name, {command}) => {
+  returnCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false};
+  if (command.kind === 'game-status') return {kind:'game-status', launch_id:command.launch_id, status:{state:'exited', success:true, exit_code:0}};
+  return {kind:'launch-started', launch_id:++returnLaunch};
+});
+await flush();
+returning.location.hash='#multijoueur'; returning.fireHash(); await flush();
+const submitGuest = address => {
+  returning.doc.getElementById('cooperative-join-address').value = address;
+  returning.doc.getElementById('cooperative-join-code').value = chosenCode;
+  returning.main.querySelectorAll('button').find(control => control.textContent === 'Rejoindre').focus();
+  returning.main.find(node => node.tagName === 'FORM').fire('submit', {preventDefault(){}});
+};
+submitGuest(returnAddress); await flush();
+assert.equal(returnCalls.at(-1).kind, 'join-local-cooperative');
+assert.equal(returning.doc.getElementById('cooperative-join-code').value, '');
+assert.equal(returning.doc.getElementById('cooperative-join-address').value, returnAddress);
+assert.ok(returning.doc.activeElement === returning.doc.body);
+returning.runTimer(2000); await flush();
+const rebuiltAddress = returning.doc.getElementById('cooperative-join-address');
+assert.ok(rebuiltAddress);
+assert.equal(rebuiltAddress.value, returnAddress);
+assert.equal(returning.doc.getElementById('cooperative-join-code').value, '');
+assert.ok(returning.doc.activeElement === rebuiltAddress);
+assert.equal(returnCalls.filter(command => command.kind === 'game-view').length, 2);
+
+// Leaving the page during the game must not pull the focus back.
+submitGuest(returnAddress); await flush();
+returning.location.hash='#accueil'; returning.fireHash();
+returning.runTimer(2000); await flush();
+assert.equal(returning.doc.getElementById('cooperative-join-address'), null);
+assert.ok(returning.doc.activeElement === returning.main);
+returning.location.hash='#multijoueur'; returning.fireHash(); await flush();
+assert.equal(returning.doc.getElementById('cooperative-join-address').value, returnAddress);
+
+// A pasted full code carries the admission key: it is erased, never restored.
+submitGuest(lanCode); await flush();
+assert.equal(returning.doc.getElementById('cooperative-join-address').value, '');
+assert.equal(returning.doc.getElementById('cooperative-join-code').value, '');
+returning.runTimer(2000); await flush();
+assert.equal(returning.doc.getElementById('cooperative-join-address').value, '');
+assert.ok(returning.doc.activeElement === returning.doc.getElementById('cooperative-join-address'));
+console.log('PASS UX-24 simulated DOM: host, guest refusal, retry, focus guards, return address');
+
+// LIV-14: a failed host start or guest join must not expose the native
+// diagnostic, the English store lock, or a guessed cause.
+const rawFailure = 'Error: Os { code: 10048, kind: AddrInUse, message: "Only one usage of each socket address" } marqueur-prive-essai';
+const lockFailure = 'document is open for editing in another session';
+const lockMessage = 'Cette campagne est déjà ouverte dans une autre session. Fermez l’autre partie ou attendez qu’elle ait fini de s’ouvrir, puis réessayez.';
+const exposedDiagnostic = text => /Error:|AddrInUse|Os \{|10048|marqueur-prive-essai/.test(text);
+const failedHostCalls = [];
+const failedHost = environment(async (_name, {command}) => {
+  failedHostCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, stopping:false};
+  if (command.kind.startsWith('host-')) return {kind:'rejected', reason:rawFailure};
+  throw new Error('unexpected');
+});
+await flush();
+failedHost.location.hash='#multijoueur'; failedHost.fireHash(); await flush();
+const failedScope = failedHost.doc.getElementById('cooperative-host-scope');
+const failedAddress = failedHost.doc.getElementById('cooperative-host-address');
+const failedPublic = failedHost.doc.getElementById('cooperative-public-address');
+const failedPort = failedHost.doc.getElementById('cooperative-host-port');
+const failedHostError = failedHost.doc.getElementById('cooperative-host-error');
+const openFailedHost = () => failedHost.main.querySelectorAll('button').find(control => control.textContent === 'Héberger');
+failedScope.value='internet'; failedScope.fire('change');
+failedAddress.value='192.168.1.20';
+failedPublic.value='93.184.216.34';
+failedPort.value='46080';
+openFailedHost().fire('click'); await flush();
+assert.equal(failedHostCalls.at(-1).kind,'host-internet-cooperative');
+assert.equal(failedHostError.textContent,'La partie n’a pas pu s’ouvrir. Vérifiez l’adresse de ce PC et la connexion réseau, puis réessayez avec un autre port UDP.');
+assert.equal(exposedDiagnostic(failedHostError.textContent),false);
+assert.equal(failedHostError.textContent.includes('192.168.1.20'),false);
+assert.equal(failedHostError.textContent.includes('46080'),false);
+failedScope.value='lan'; failedScope.fire('change');
+openFailedHost().fire('click'); await flush();
+assert.equal(failedHostCalls.at(-1).kind,'host-network-cooperative');
+assert.equal(failedHostError.textContent,'La partie n’a pas pu s’ouvrir. Vérifiez l’adresse de ce PC et la connexion au réseau local, puis réessayez.');
+assert.equal(exposedDiagnostic(failedHostError.textContent),false);
+failedScope.value='computer'; failedScope.fire('change');
+openFailedHost().fire('click'); await flush();
+assert.equal(failedHostCalls.at(-1).kind,'host-local-cooperative');
+assert.equal(failedHostError.textContent,'La partie n’a pas pu s’ouvrir. Vérifiez la version du jeu installé, puis rouvrez le lanceur et réessayez.');
+assert.equal(exposedDiagnostic(failedHostError.textContent),false);
+
+let lockAttempts = 0;
+const lockedHost = environment(async (_name, {command}) => {
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, stopping:false};
+  if (command.kind === 'host-local-cooperative') {
+    lockAttempts += 1;
+    return {kind:'rejected',
+      reason:lockAttempts === 1 ? lockFailure : `Error: "${lockFailure}"`};
+  }
+  throw new Error('unexpected');
+});
+await flush();
+lockedHost.location.hash='#multijoueur'; lockedHost.fireHash(); await flush();
+const lockedHostError = lockedHost.doc.getElementById('cooperative-host-error');
+const openLockedHost = () => lockedHost.main.querySelectorAll('button').find(control => control.textContent === 'Héberger');
+openLockedHost().fire('click'); await flush();
+assert.equal(lockedHostError.textContent,lockMessage);
+assert.doesNotMatch(lockedHostError.textContent,/document is open/);
+openLockedHost().fire('click'); await flush();
+assert.equal(lockAttempts,2);
+assert.equal(lockedHostError.textContent,lockMessage);
+assert.doesNotMatch(lockedHostError.textContent,/document is open|Error:/);
+
+// A known French compatibility refusal stays exact; only diagnostics change.
+const frenchRefusal = 'Le registre de la partie ouverte est indisponible. Vérifiez la version du jeu installé.';
+const frenchHost = environment(async (_name, {command}) => {
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, stopping:false};
+  if (command.kind === 'host-local-cooperative') return {kind:'rejected', reason:frenchRefusal};
+  throw new Error('unexpected');
+});
+await flush();
+frenchHost.location.hash='#multijoueur'; frenchHost.fireHash(); await flush();
+frenchHost.main.querySelectorAll('button').find(control => control.textContent === 'Héberger').fire('click'); await flush();
+assert.equal(frenchHost.doc.getElementById('cooperative-host-error').textContent,frenchRefusal);
+
+const failedJoinCalls = [];
+const failedJoin = environment(async (_name, {command}) => {
+  failedJoinCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, stopping:false};
+  if (command.kind === 'join-local-cooperative') return {
+    kind:'launch-blocked', code:'cooperative-launch-failed',
+    reason:failedJoinCalls.filter(call => call.kind === 'join-local-cooperative').length === 1
+      ? rawFailure : `Connexion refusée pour ${command.invitation} avec ${command.code}`,
+  };
+  throw new Error('unexpected');
+});
+await flush();
+failedJoin.location.hash='#multijoueur'; failedJoin.fireHash(); await flush();
+const failedInvite = failedJoin.doc.getElementById('cooperative-join-address');
+const failedCode = failedJoin.doc.getElementById('cooperative-join-code');
+const failedJoinError = failedJoin.doc.getElementById('cooperative-join-error');
+const failedJoinButton = failedJoin.main.querySelectorAll('button').find(control => control.textContent === 'Rejoindre');
+failedInvite.value=shortAddress;
+failedCode.value='essai-invalide';
+failedJoinButton.focus();
+failedJoin.main.find(node => node.tagName === 'FORM').fire('submit',{preventDefault(){}});
+await flush();
+assert.equal(failedJoinCalls.at(-1).kind,'join-local-cooperative');
+assert.equal(failedJoinError.textContent,'La partie n’a pas pu être rejointe. Vérifiez l’adresse d’invitation et la connexion réseau, puis réessayez.');
+assert.equal(exposedDiagnostic(failedJoinError.textContent),false);
+assert.equal(failedJoinError.textContent.includes(shortAddress),false);
+assert.equal(failedJoinError.textContent.includes('essai-invalide'),false);
+assert.equal(failedJoin.doc.getElementById('cooperative-host-error').textContent,'');
+assert.equal(failedInvite.value,shortAddress);
+assert.ok(failedJoin.doc.activeElement === failedCode);
+failedJoin.main.find(node => node.tagName === 'FORM').fire('submit',{preventDefault(){}});
+await flush();
+assert.equal(failedJoinError.textContent,'La partie n’a pas pu être rejointe. Vérifiez l’adresse d’invitation et la connexion réseau, puis réessayez.');
+assert.equal(failedJoinError.textContent.includes(shortAddress),false);
+assert.equal(failedJoinError.textContent.includes('essai-invalide'),false);
+console.log('PASS LIV-14 simulated DOM: French connection recourses, lock translation, no raw diagnostic');
 
 const internetCalls = [];
 const internetCode = `fi1~93.184.216.34:46080~${'a'.repeat(32)}~3042`;
@@ -312,6 +572,65 @@ assert.equal(recoveryCalls.at(-1).address,'192.168.1.20');
 assert.equal(recoveryCalls.at(-1).recovery,recoveryPins);
 assert.equal(recoveryNote.hidden,true);
 assert.equal(recovering.doc.getElementById('cooperative-status').textContent,'Sauvegarde reprise. Partie ouverte sur le réseau local.');
+
+const interruptedPins = {committed: 'c'.repeat(64), interrupted: 'd'.repeat(64)};
+let currentInterruptedPins = interruptedPins;
+const interruptedCalls = [];
+const interrupted = environment(async (_name, {command}) => {
+  interruptedCalls.push(command);
+  if (command.kind === 'game-view') return {kind:'game-view', runtime_connected:true, game:{...game, local_cooperative:true}};
+  if (command.kind === 'cooperative-status') return {kind:'cooperative-status', hosted:false, recovery: currentInterruptedPins};
+  if (command.kind === 'recover-cooperative') return {kind:'cooperative-status', hosted:true, invitation:lanCode,
+    message:'Copie interrompue restaurée. Elle peut contenir des modifications non confirmées ; vérifiez la partie. Partie ouverte sur le réseau local.', server};
+  throw new Error('unexpected');
+});
+await flush();
+interrupted.location.hash='#multijoueur'; interrupted.fireHash(); await flush();
+const recoveryChoiceBox = interrupted.doc.getElementById('cooperative-recovery-choice');
+const chooseInterrupted = interrupted.doc.getElementById('cooperative-recovery-interrupted');
+const chooseValidated = interrupted.doc.getElementById('cooperative-recovery-committed');
+const confirmInterrupted = interrupted.doc.getElementById('cooperative-recovery-confirm');
+const confirmField = confirmInterrupted.parent;
+const campaignButton = interrupted.main.querySelectorAll('button').find(control=>control.textContent==='Reprendre la sauvegarde');
+assert.equal(recoveryChoiceBox.hidden,false);
+assert.equal(confirmField.hidden,true);
+assert.equal(interrupted.doc.getElementById('cooperative-recovery-committed-hash').textContent,`Empreinte ${'c'.repeat(16)}`);
+assert.equal(interrupted.doc.getElementById('cooperative-recovery-interrupted-hash').textContent,`Empreinte ${'d'.repeat(16)}`);
+chooseInterrupted.checked = true; chooseInterrupted.fire('change');
+assert.equal(campaignButton.textContent,'Restaurer la copie interrompue');
+assert.equal(confirmField.hidden,false);
+assert.equal(campaignButton.disabled,true);
+campaignButton.fire('click'); await flush();
+assert.equal(interruptedCalls.some(call=>call.kind==='recover-cooperative'),false);
+confirmInterrupted.checked = true; confirmInterrupted.fire('change');
+assert.equal(campaignButton.disabled,false);
+chooseValidated.checked = true; chooseValidated.fire('change');
+assert.equal(campaignButton.textContent,'Reprendre la sauvegarde');
+assert.equal(confirmField.hidden,true);
+chooseInterrupted.checked = true; chooseInterrupted.fire('change');
+assert.equal(campaignButton.disabled,true);
+confirmInterrupted.checked = true; confirmInterrupted.fire('change');
+assert.equal(campaignButton.disabled,false);
+
+// A copy that changed since the inspection invalidates the confirmation and the choice.
+const changedInterruptedPins = {committed: 'e'.repeat(64), interrupted: 'f'.repeat(64)};
+currentInterruptedPins = changedInterruptedPins;
+interrupted.runTimer(); await flush();
+assert.equal(campaignButton.textContent,'Reprendre la sauvegarde');
+assert.equal(confirmField.hidden,true);
+assert.equal(confirmInterrupted.checked,false);
+assert.equal(interruptedCalls.some(call=>call.kind==='recover-cooperative'),false);
+assert.equal(interrupted.doc.getElementById('cooperative-recovery-committed-hash').textContent,`Empreinte ${'e'.repeat(16)}`);
+chooseInterrupted.checked = true; chooseInterrupted.fire('change');
+confirmInterrupted.checked = true; confirmInterrupted.fire('change');
+campaignButton.fire('click'); await flush();
+assert.equal(interruptedCalls.at(-1).kind,'recover-cooperative');
+assert.equal(interruptedCalls.at(-1).restore,'interrupted');
+assert.equal(interruptedCalls.at(-1).recovery,changedInterruptedPins);
+assert.equal(interruptedCalls.at(-1).address,null);
+assert.equal(recoveryChoiceBox.hidden,true);
+assert.equal(confirmField.hidden,true);
+assert.equal(interrupted.doc.getElementById('cooperative-status').textContent,'Copie interrompue restaurée. Elle peut contenir des modifications non confirmées ; vérifiez la partie. Partie ouverte sur le réseau local.');
 
 const groupInvites = ['first-invite','second-invite','third-invite'];
 const partyCalls = [];

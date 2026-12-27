@@ -14,6 +14,7 @@ struct Fields {
     participants: RwSignal<BTreeSet<EntityId>>,
     recurrent: RwSignal<bool>,
     cooldown: RwSignal<String>,
+    experience: RwSignal<String>,
     condition: ConditionFields,
 }
 
@@ -25,6 +26,7 @@ impl Fields {
             super::super::draft::Field::new(self.participants),
             super::super::draft::Field::new(self.recurrent),
             super::super::draft::Field::new(self.cooldown),
+            super::super::draft::Field::new(self.experience),
         ];
         fields.extend(self.condition.draft_fields());
         fields
@@ -60,8 +62,36 @@ impl Fields {
                     EncounterRearm::Once
                 },
             };
+            let experience =
+                integer::<u32>(&self.experience.get_untracked(), "Récompense d’expérience")?;
+            if experience > forge_gameplay::MAX_EXPERIENCE_REWARD {
+                return Err(format!(
+                    "Récompense d’expérience : saisir au plus {}.",
+                    forge_gameplay::MAX_EXPERIENCE_REWARD
+                ));
+            }
+            let mut simulation = source
+                .simulation
+                .clone()
+                .ok_or("Activer les règles de jeu")?;
+            if let Some(current) = simulation
+                .encounters
+                .iter_mut()
+                .find(|current| current.id == encounter_id)
+            {
+                *current = encounter;
+            } else {
+                simulation.encounters.push(encounter);
+            }
+            if experience == 0 {
+                simulation.encounter_experience.remove(&encounter_id);
+            } else {
+                simulation
+                    .encounter_experience
+                    .insert(encounter_id, experience);
+            }
             *source = source
-                .with_encounter_definition(encounter)
+                .with_simulation_definition(Some(simulation))
                 .map_err(|error| error.to_string())?;
             Ok(())
         })
@@ -78,6 +108,7 @@ impl Fields {
                 return Err("Choisir une rencontre courante.".into());
             }
             simulation.encounters.retain(|entry| entry.id != encounter);
+            simulation.encounter_experience.remove(&encounter);
             *source = source
                 .with_simulation_definition(Some(simulation))
                 .map_err(|error| error.to_string())?;
@@ -85,8 +116,8 @@ impl Fields {
         })
     }
 
-    fn load(self, current: Option<EncounterDefinition>) {
-        if let Some(current) = current {
+    fn load(self, current: Option<(EncounterDefinition, u32)>) {
+        if let Some((current, experience)) = current {
             self.name.set(current.name);
             self.event.set(current.event.to_string());
             self.participants
@@ -98,6 +129,7 @@ impl Fields {
                 EncounterRearm::Once => "1".into(),
                 EncounterRearm::AfterDefeat { cooldown_minutes } => cooldown_minutes.to_string(),
             });
+            self.experience.set(experience.to_string());
         } else {
             self.name.set("Nouvelle rencontre".into());
             self.event.set(String::new());
@@ -105,6 +137,7 @@ impl Fields {
             self.condition.load(Condition::Always);
             self.recurrent.set(false);
             self.cooldown.set("1".into());
+            self.experience.set("0".into());
         }
     }
 }
@@ -121,9 +154,11 @@ pub(super) fn EncounterControls(
         participants: RwSignal::new(BTreeSet::new()),
         recurrent: RwSignal::new(false),
         cooldown: RwSignal::new("1".into()),
+        experience: RwSignal::new("0".into()),
         condition: ConditionFields::new(),
     };
     let draft_notice_fields_selected = super::super::draft::bind(
+        "editor.temporal_controls.encounters.1",
         move || {
             let selected = fields.selected.get();
             let source = super::super::draft::records(state, &selected);
@@ -131,15 +166,19 @@ pub(super) fn EncounterControls(
         },
         fields.draft_fields(),
         move || {
-            fields.load(
-                document(state)
-                    .and_then(|source| source.simulation)
-                    .and_then(|simulation| {
-                        id(&fields.selected.get_untracked())
-                            .ok()
-                            .and_then(|id| simulation.encounter(id).cloned())
-                    }),
-            );
+            fields.load(document(state).and_then(|source| {
+                let simulation = source.simulation?;
+                let encounter = id(&fields.selected.get_untracked()).ok()?;
+                let reward = simulation
+                    .encounter_experience
+                    .get(&encounter)
+                    .copied()
+                    .unwrap_or(0);
+                simulation
+                    .encounter(encounter)
+                    .cloned()
+                    .map(|definition| (definition, reward))
+            }));
         },
     );
     let preview_send = draft_notice_fields_selected.submitter(send);
@@ -164,6 +203,8 @@ pub(super) fn EncounterControls(
             })/>{actor.name}</label>}
         }).collect_view())}
         <ConditionControls fields=fields.condition state=state/>
+        <label>"Expérience à la défaite du dernier participant"<input type="number" min="0" max=forge_gameplay::MAX_EXPERIENCE_REWARD.to_string() step="1" prop:value=move ||fields.experience.get() on:input=move |event|fields.experience.set(event_target_value(&event))/></label>
+        <p>"0 = aucune attribution. Partage entre joueurs vivants et présents. Le rang se déduit de l’expérience et ne modifie pas les dégâts."</p>
         <label><input type="checkbox" prop:checked=move ||fields.recurrent.get() on:change=move |event|fields.recurrent.set(event_target_checked(&event)) />"Réarmer après la défaite de tous les participants"</label>
         <Show when=move ||fields.recurrent.get()><label>"Délai depuis la dernière activation (minutes du calendrier)"<input type="number" min="0" max="1000000000" step="1" prop:value=move ||fields.cooldown.get() on:input=move |event|fields.cooldown.set(event_target_value(&event))/></label></Show>
         <button on:click=move |_|preview_send.run(fields.preview(state.get_untracked(),true))>"Examiner une nouvelle rencontre"</button>

@@ -31,6 +31,7 @@ enum PreviewRequest {
         SceneLayout,
         Option<super::source_graph_physics::SourcePhysicsPayload>,
         Option<Box<super::source_graph_particles::SourceParticlePayload>>,
+        Option<crate::asset_library_protocol::VaultAttestationReport>,
     ),
     Clear,
 }
@@ -151,6 +152,7 @@ pub(super) fn submit_scene_with_physics(
     bytes: Vec<u8>,
     physics: Option<super::source_graph_physics::SourcePhysicsPayload>,
     particles: Option<super::source_graph_particles::SourceParticlePayload>,
+    attestations: Option<crate::asset_library_protocol::VaultAttestationReport>,
 ) -> bool {
     if !is_current(ticket) {
         return false;
@@ -162,6 +164,7 @@ pub(super) fn submit_scene_with_physics(
             SceneLayout::AutonomousScene,
             physics,
             particles.map(Box::new),
+            attestations,
         )))
     });
     true
@@ -171,8 +174,11 @@ fn submit_layout(ticket: u64, id: String, bytes: Vec<u8>, layout: SceneLayout) -
     if !is_current(ticket) {
         return false;
     }
-    REQUEST
-        .with(|request| request.replace(Some(PreviewRequest::Show(id, bytes, layout, None, None))));
+    REQUEST.with(|request| {
+        request.replace(Some(PreviewRequest::Show(
+            id, bytes, layout, None, None, None,
+        )))
+    });
     true
 }
 
@@ -272,7 +278,7 @@ fn update(
         super::source_graph_preview::cancel();
         super::source_decal_preview::cancel();
         state.clear(&mut commands);
-        if let PreviewRequest::Show(id, bytes, layout, physics, particles) = request {
+        if let PreviewRequest::Show(id, bytes, layout, physics, particles, attestations) = request {
             let particles = particles.map(|payload| *payload);
             let carrier = match classify_preview_carrier(&bytes) {
                 Ok(carrier) => carrier,
@@ -281,11 +287,15 @@ fn update(
                     return;
                 }
             };
+            let attested = attestations.as_ref().is_some_and(|report| {
+                report.state
+                    == crate::asset_library_protocol::VaultAttestationReportState::AttestedByRegistryPin
+            });
             match carrier {
                 PreviewCarrier::Decal => {
-                    if physics.is_some() || particles.is_some() {
+                    if physics.is_some() || particles.is_some() || attested {
                         super::preview_status(
-                            "Aperçu refusé : la toile ne peut pas porter de physique ou de particules.",
+                            "Aperçu refusé : la toile ne peut pas porter de physique, de particules ou d’ancres attestées.",
                         );
                     } else {
                         super::source_decal_preview::submit(EPOCH.with(Cell::get), bytes);
@@ -293,13 +303,19 @@ fn update(
                     return;
                 }
                 PreviewCarrier::Graph => {
-                    super::source_graph_preview::submit(id, bytes, physics, particles);
+                    super::source_graph_preview::submit(
+                        id,
+                        bytes,
+                        physics,
+                        particles,
+                        attestations,
+                    );
                     return;
                 }
                 PreviewCarrier::Fragment | PreviewCarrier::Ordinary => {
-                    if physics.is_some() || particles.is_some() {
+                    if physics.is_some() || particles.is_some() || attested {
                         super::preview_status(
-                            "Aperçu refusé : données physiques sans déclaration source.",
+                            "Aperçu refusé : données physiques ou ancres attestées sans déclaration source.",
                         );
                         return;
                     }
@@ -350,7 +366,7 @@ fn update(
         &nodes,
         &mut commands,
     );
-    let (pivot, distance) = match framing {
+    let frame = match framing {
         Ok(Some(frame)) => frame,
         Ok(None) => return,
         Err(reason) => {
@@ -360,12 +376,19 @@ fn update(
         }
     };
     commands.entity(*root).insert(Visibility::Inherited);
-    state.ready = true;
     // Isolated presentation position above the zone; coordinates are not persisted.
-    crate::authoring_camera::frame_preview(pivot, distance);
+    crate::authoring_camera::frame_preview(frame.pivot, frame.distance);
+    super::record_preview_dimensions(id, frame.dimensions.to_array());
+    state.ready = true;
     super::preview_status(
         "Aperçu chargé au-dessus de la zone, sans collision ni placement. Rotation et zoom disponibles ; rendu à inspecter.",
     );
+}
+
+pub(super) struct PreviewFrame {
+    pub pivot: Vec3,
+    pub distance: f32,
+    dimensions: Vec3,
 }
 
 pub(super) fn configure_layout(
@@ -375,7 +398,7 @@ pub(super) fn configure_layout(
     entities: impl Iterator<Item = Entity>,
     nodes: &PreviewNodes,
     commands: &mut Commands,
-) -> Result<Option<(Vec3, f32)>, &'static str> {
+) -> Result<Option<PreviewFrame>, &'static str> {
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut visible = 0;
@@ -419,11 +442,16 @@ pub(super) fn configure_layout(
     if pending {
         return Ok(None);
     }
-    let radius = (max - min).length() * 0.5;
+    let dimensions = max - min;
+    let radius = dimensions.length() * 0.5;
     if !radius.is_finite() || radius > 300.0 {
         return Err("Aperçu refusé : gabarit supérieur à 600 mètres, hors vue individuelle.");
     }
-    Ok(Some(((min + max) * 0.5, (radius * 3.0).max(0.001))))
+    Ok(Some(PreviewFrame {
+        pivot: (min + max) * 0.5,
+        distance: (radius * 3.0).max(0.001),
+        dimensions,
+    }))
 }
 
 pub(super) fn is_lod0(mut entity: Entity, root: Entity, id: &str, nodes: &PreviewNodes) -> bool {

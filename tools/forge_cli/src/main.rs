@@ -4,11 +4,48 @@ use clap::{Parser, Subcommand};
 use forge_aurora_runtime::{
     project_module, render_zone_map_svg, run_scripted_visit, validate_forge_navigation,
 };
+use forge_cli::assistant;
 use forge_cli::{
     CliError, compile_world_sketch_file, hash_file, validate_file, validate_world_sketch_file,
     write_default_proof,
 };
+use forge_core::{AreaId, CommandId, ContentHash};
+use forge_project::audit::AuditStamp;
 use std::path::PathBuf;
+
+#[derive(Debug, clap::Args)]
+struct AssistantZone {
+    /// Existing authoring root.
+    #[arg(long)]
+    root: PathBuf,
+    /// Exact zone identity.
+    #[arg(long)]
+    area: AreaId,
+    /// Open a zone owned by the workspace.
+    #[arg(long)]
+    managed: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct AssistantPlan {
+    #[command(flatten)]
+    zone: AssistantZone,
+    /// JSON with selection and region, reviewed locally.
+    #[arg(long)]
+    scope: PathBuf,
+    /// Typed plan proposal JSON.
+    #[arg(long)]
+    proposal: PathBuf,
+    /// Stable command identity for preview and approval.
+    #[arg(long)]
+    command_id: CommandId,
+    /// Proposal author identity.
+    #[arg(long)]
+    proposer: String,
+    /// UTC timestamp, identical for preview and application.
+    #[arg(long)]
+    at: String,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,6 +60,40 @@ struct Arguments {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Inspect the exact authorized context without changing the zone.
+    AssistantContext {
+        #[command(flatten)]
+        zone: AssistantZone,
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Simulate a scoped proposal and print the review hash.
+    AssistantPreview {
+        #[command(flatten)]
+        plan: AssistantPlan,
+    },
+    /// Apply and save only the exact previously reviewed proposal.
+    AssistantApply {
+        #[command(flatten)]
+        plan: AssistantPlan,
+        #[arg(long)]
+        approve_review: ContentHash,
+    },
+    /// Undo or redo a zone command at the explicitly inspected head.
+    AssistantHistory {
+        #[command(flatten)]
+        zone: AssistantZone,
+        #[arg(long)]
+        expected_head: ContentHash,
+        #[arg(long)]
+        command_id: CommandId,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        redo: bool,
+    },
     /// Validate a versioned scene-proof document and report its canonical hash.
     Validate {
         /// Path to a forge.scene-proof JSON document.
@@ -157,6 +228,37 @@ fn main() {
 #[allow(clippy::too_many_lines)]
 fn run(arguments: Arguments) -> Result<(), forge_cli::CliError> {
     match arguments.command {
+        Command::AssistantContext { zone, scope } => {
+            let mut host = assistant::open(&zone.root, zone.area, zone.managed)?;
+            let scope = assistant::read_scope(&scope)?;
+            let context = assistant::context(&mut host, &scope)?;
+            print_json(&assistant::context_output(&context)?)?;
+        }
+        Command::AssistantPreview { plan } => {
+            let (_host, _scope, review) = prepare_assistant(&plan)?;
+            print_json(&assistant::review_output(&review)?)?;
+        }
+        Command::AssistantApply {
+            plan,
+            approve_review,
+        } => {
+            let (mut host, scope, review) = prepare_assistant(&plan)?;
+            let state = assistant::apply(&mut host, &scope, &review, approve_review)?;
+            print_json(&assistant::state_summary(&state)?)?;
+        }
+        Command::AssistantHistory {
+            zone,
+            expected_head,
+            command_id,
+            actor,
+            at,
+            redo,
+        } => {
+            let mut host = assistant::open(&zone.root, zone.area, zone.managed)?;
+            let audit = AuditStamp::human(actor, at).map_err(CliError::Assistant)?;
+            let state = assistant::history(&mut host, expected_head, command_id, audit, redo)?;
+            print_json(&assistant::state_summary(&state)?)?;
+        }
         Command::Validate { document } => {
             let report = validate_file(document)?;
             println!(
@@ -533,5 +635,32 @@ fn run(arguments: Arguments) -> Result<(), forge_cli::CliError> {
             }
         }
     }
+    Ok(())
+}
+
+fn prepare_assistant(
+    plan: &AssistantPlan,
+) -> Result<
+    (
+        forge_project::authoring::host::AuthoringHost,
+        forge_project::assistant::selection::SelectionScope,
+        forge_project::assistant::PlanReview,
+    ),
+    CliError,
+> {
+    let mut host = assistant::open(&plan.zone.root, plan.zone.area, plan.zone.managed)?;
+    let scope = assistant::read_scope(&plan.scope)?;
+    let proposal = assistant::read_proposal(&plan.proposal)?;
+    let audit = AuditStamp::ai(&plan.proposer, &plan.at).map_err(CliError::Assistant)?;
+    let (scope, review) = assistant::preview(&mut host, &scope, &proposal, plan.command_id, audit)?;
+    Ok((host, scope, review))
+}
+
+fn print_json(value: &serde_json::Value) -> Result<(), CliError> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value)
+            .map_err(|error| CliError::Assistant(error.to_string()))?
+    );
     Ok(())
 }

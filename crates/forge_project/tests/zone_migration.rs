@@ -1,5 +1,6 @@
 use forge_core::CommandId;
 use forge_project::{
+    TerrainMaterialOverride, TerrainMaterialWeight,
     authoring::new_terrain,
     terrain_edit::{TerrainAction, TerrainEdit, TerrainEditRequest, TerrainEditSession},
     zone_authoring::{GeneratorStamp, migration::ZoneMigrationProposal},
@@ -84,4 +85,67 @@ fn migration_preserves_current_state_original_bytes_and_historical_undo() {
         serde_json::from_slice(&proposal.to_bytes().unwrap()).unwrap();
     tampered["head"]["corrections"]["name"] = "Lost edit".into();
     assert!(ZoneMigrationProposal::from_bytes(&serde_json::to_vec(&tampered).unwrap()).is_err());
+}
+
+#[test]
+fn migration_round_trips_supported_values_and_refuses_lossy_downgrade_on_a_copy() {
+    let mut source =
+        TerrainEditSession::new(new_terrain("migration-roundtrip", "zone", "Original").unwrap())
+            .unwrap();
+    edit(
+        &mut source,
+        TerrainAction::Edit(TerrainEdit::Rename {
+            name: "Nom conservé".into(),
+        }),
+    );
+    let original = source.archive_bytes().unwrap();
+    let proposal = ZoneMigrationProposal::prepare(
+        &original,
+        source.document().content_hash().unwrap(),
+        GeneratorStamp {
+            name: "roundtrip".into(),
+            version: "1".into(),
+            inputs_hash: source.initial_document().content_hash().unwrap(),
+        },
+        None,
+    )
+    .unwrap();
+    let reopened = ZoneMigrationProposal::from_bytes(&proposal.to_bytes().unwrap()).unwrap();
+    let mut expected = source.document().clone();
+    expected.schema_version = expected.schema_version.max(3);
+    assert_eq!(reopened.head().effective().unwrap().0, expected);
+    let restored = TerrainEditSession::from_archive_bytes(reopened.legacy_archive()).unwrap();
+    assert_eq!(restored.archive_bytes().unwrap(), original);
+    assert_eq!(restored.document(), source.document());
+
+    let mut upgraded = TerrainEditSession::from_archive_bytes(&original).unwrap();
+    edit(
+        &mut upgraded,
+        TerrainAction::Edit(TerrainEdit::SetSchemaVersion { version: 3 }),
+    );
+    let layer = upgraded.document().material_layers[1].id.clone();
+    edit(
+        &mut upgraded,
+        TerrainAction::Edit(TerrainEdit::SetMaterialOverrides {
+            samples: vec![TerrainMaterialOverride {
+                sample_x: 32,
+                sample_z: 32,
+                weights: vec![TerrainMaterialWeight {
+                    layer_id: layer,
+                    weight: u16::MAX,
+                }],
+            }],
+        }),
+    );
+    let before = upgraded.archive_bytes().unwrap();
+    let downgrade = TerrainEditRequest {
+        command_id: CommandId::deterministic("migration-roundtrip/downgrade"),
+        expected_hash: upgraded.document().content_hash().unwrap(),
+        expected_revision: upgraded.document().revision,
+        action: TerrainAction::Edit(TerrainEdit::SetSchemaVersion { version: 2 }),
+    };
+    assert!(upgraded.execute(&downgrade).is_err());
+    assert_eq!(upgraded.archive_bytes().unwrap(), before);
+    assert_eq!(source.archive_bytes().unwrap(), original);
+    assert_eq!(restored.archive_bytes().unwrap(), original);
 }

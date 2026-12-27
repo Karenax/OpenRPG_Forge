@@ -7,6 +7,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urljoin, urlsplit
@@ -19,6 +20,52 @@ LOCAL_REFERENCE = re.compile(r'(?<![\w/])(?:[a-z]:[/\\]|file:[/\\]|\\\\[^\\\s]+\
 PUBLIC_TEXT_TYPES = {'.css', '.html', '.js', '.json', '.md', '.svg', '.txt', '.webmanifest', '.xml'}
 COMMON_UI = Path(__file__).resolve().parents[1] / 'apps' / 'forge_launcher' / 'canonical-ui'
 RENDER_PUBLIC = COMMON_UI.parent / 'scripts' / 'render-public-pages.mjs'
+PUBLIC_INPUT_POLICY = Path(__file__).with_name('public-codex-inputs.json')
+TEXT_INPUTS = {'.css', '.html', '.js', '.mjs', '.json', '.md', '.svg', '.txt', '.webmanifest', '.xml'}
+PRIVATE_REFERENCE = re.compile(
+    r'(?i)(?:\b(?:https?|ftp)://[^\s/@]+@|'
+    r'(?<![\w/])/(?:Users|home|root|tmp|private|var|mnt|etc|opt|srv|Volumes|workspace)/[^\s"<>]+|'
+    r'\b(?:gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|'
+    r'sk-[a-z0-9_-]{20,})\b|'
+    r'\b(?:bearer\s+|(?:api[_-]?key|access[_-]?token|password)\s*[:=]\s*)[a-z0-9_./+-]{8,})'
+)
+
+
+def input_digest(path):
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_INPUTS:
+        # Match across Git's Windows and Unix line endings.
+        data = path.read_text(encoding='utf-8-sig').encode('utf-8')
+    return hashlib.sha256(data).hexdigest()
+
+
+def validate_public_inputs(source):
+    """Only admit the reviewed site inventory and pinned canonical UI inputs."""
+    policy = read_json(PUBLIC_INPUT_POLICY)
+    if policy['schema'] != 1:
+        raise ValueError('Unsupported public input policy')
+    allowed = policy['site_files']
+    directories = {str(parent) for name in allowed
+                   for parent in PurePosixPath(name).parents if str(parent) != '.'}
+    for path in source.rglob('*'):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('Links are not admitted in public inputs')
+        name = path.relative_to(source).as_posix()
+        if name == 'codex/assets' or name.startswith('codex/assets/'):
+            # The derivative inventory validates these separately.
+            continue
+        if path.is_dir():
+            if name not in directories:
+                raise ValueError('Undeclared public input directory')
+        elif not path.is_file() or name not in allowed or input_digest(path) not in allowed[name]:
+            raise ValueError('Undeclared or changed public input')
+    for name, expected in policy['canonical_files'].items():
+        if input_digest(COMMON_UI / name) != expected:
+            raise ValueError('Canonical public input changed; review its publication scope')
+    for name in ('render-public-pages.mjs', 'split-codex-content.mjs'):
+        if input_digest(RENDER_PUBLIC.parent / name) != policy['renderer_files'][name]:
+            raise ValueError('Public renderer changed; review its publication scope')
 
 
 def read_json(path):
@@ -29,6 +76,30 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
+def public_manifest(manifest):
+    """Keep provenance hashes and admitted destinations without local source paths."""
+    sources = []
+    for entry in manifest['sources']:
+        source_id = hashlib.sha256(entry['path'].encode('utf-8')).hexdigest()
+        item = {'source_id': source_id, 'sha256': entry['sha256'],
+                'destination': entry.get('destination')}
+        if entry.get('distribution_status') == 'withheld':
+            item['distribution_status'] = 'withheld'
+        sources.append(item)
+    return {'schema': 2, 'notice': 'Documentary sources remain private to the project.',
+            'sources': sources}
+
+
+def public_derivatives(derivatives, images, source_records, restore_ovh):
+    # Source paths and generation metadata are local provenance. Public
+    # destinations are retained for the admitted downloadable files.
+    def public_file(entry):
+        return {key: entry[key] for key in ('web', 'web_sha256', 'dimensions') if key in entry}
+    files = derivatives['files'] if restore_ovh else source_records
+    return {'schema': 1, 'files': [public_file(entry) for entry in files],
+            'withheld_count': 0 if restore_ovh else len(images)}
+
+
 def require_portable_text(value, field='content'):
     if isinstance(value, dict):
         for key, child in value.items():
@@ -37,7 +108,7 @@ def require_portable_text(value, field='content'):
     elif isinstance(value, list):
         for index, child in enumerate(value):
             require_portable_text(child, f'{field}[{index}]')
-    elif isinstance(value, str) and LOCAL_REFERENCE.search(value):
+    elif isinstance(value, str) and (LOCAL_REFERENCE.search(value) or PRIVATE_REFERENCE.search(value)):
         raise ValueError(f'Local filesystem reference in {field}')
 
 
@@ -96,17 +167,28 @@ def serialize_page_meta(page, url, visual, icon, page_type):
     return page.replace('</head>', f'<link rel="canonical" href="{escape(url)}">\n{tags}</head>', 1)
 
 
-def direct_page(template, codex_prefix, title, description, body):
+def direct_page(template, codex_prefix, title, description, body, *, creature=False):
     page = re.sub(r'\n[ \t]*<script\b[^>]*></script>', '', template)
+    if not creature:
+        page = re.sub(r'\n[ \t]*<link rel="stylesheet" href="\.\./assets/fiches-animation\.css(?:\?[^"]*)?">', '', page)
+    else:
+        animation = re.search(r'<script defer src="(\.\./assets/bestiaire\.js(?:\?[^"]*)?)"></script>', template)
+        if animation:
+            page = page.replace('</head>', f'<script defer src="{codex_prefix}{animation[1]}"></script></head>', 1)
     page = re.sub(r'<noscript>.*?</noscript>', '', page, flags=re.DOTALL)
     page = re.sub(r'<button id="motion"[^>]*>[^<]*</button>', '', page)
     page = re.sub(r'<div id="announcer"[^>]*></div>', '', page)
     page = re.sub(r'href="([^"]+)"',
-                  lambda match: match[0] if match[1] == '#main'
+                  lambda match: match[0] if match[1] == '#main' or urlsplit(match[1]).scheme
                   else f'href="{codex_prefix}{match[1]}"', page)
     page = re.sub(r'<title>[^<]+</title>', lambda _: f'<title>{escape(title)} — OpenRPG Forge</title>', page)
     page = re.sub(r'<meta name="description" content="[^"]+">',
                   lambda _: f'<meta name="description" content="{escape(description)}">', page)
+    # Static articles keep the site menu even without the interactive reader.
+    navigation = re.search(r'<script [^>]*src="(\.\./assets/navigation\.js(?:\?[^"]*)?)"', template)
+    if navigation:
+        script = f'<script defer src="{codex_prefix}{navigation[1]}"></script>'
+        page = page.replace('</head>', script + '</head>', 1)
     page = page.replace('<body>', '<body class="reading paused">', 1)
     page, count = re.subn(r'<main id="main" tabindex="-1"></main>',
                           lambda _: '<main id="main" tabindex="-1" class="codex-direct">'
@@ -146,7 +228,8 @@ def stage_direct_pages(codex, index, pages, codex_url, image):
         url = urljoin(codex_url, key)
         directory = codex / key
         directory.mkdir(parents=True, exist_ok=True)
-        article = direct_page(index, '../../', page['title'], page['description'], page['body'])
+        body = re.sub(r'((?:src|href)=")assets/(guide|bestiary)/', r'\1../../assets/\2/', page['body'])
+        article = direct_page(index, '../../', page['title'], page['description'], body, creature=page['type'] == 'bestiaire')
         (directory / 'index.html').write_text(
             serialize_page_meta(article, url, image, '../../../assets/forge-mark.svg', 'article'),
             encoding='utf-8',
@@ -180,7 +263,7 @@ def stage_landing_in_text_edition(generated, homepage):
     return versioned_index(homepage, {'assets/style.css': style})
 
 
-def stage_page_metadata(generated, index, pages):
+def stage_page_metadata(generated, index, pages, *, restore_ovh=False):
     landing = generated / 'index.html'
     manifeste = generated / 'manifeste.html'
     homepage = landing.read_text(encoding='utf-8')
@@ -192,12 +275,26 @@ def stage_page_metadata(generated, index, pages):
     image = urljoin(base, 'assets/world-valley.webp')
     manifesto_url = urljoin(base, 'manifeste.html')
     codex_url = urljoin(base, 'codex/')
-    homepage = stage_landing_in_text_edition(generated, homepage)
+    if restore_ovh:
+        if base != 'https://karenax.net/openrpgforge/':
+            raise ValueError('Restoration is restricted to the existing OVH site')
+        homepage = versioned_index(homepage, {'assets/style.css': (generated / 'assets/style.css').read_bytes()})
+    else:
+        homepage = stage_landing_in_text_edition(generated, homepage)
     landing.write_text(serialize_page_meta(homepage, base, image, 'assets/forge-mark.svg', 'website'),
                        encoding='utf-8')
     archive = manifeste.read_text(encoding='utf-8')
     manifeste.write_text(serialize_page_meta(archive, manifesto_url, image, 'assets/forge-mark.svg', 'article'),
                          encoding='utf-8')
+    section_urls = []
+    for name in ('studio.html', 'avancement.html'):
+        section = generated / name
+        if section.is_file():
+            url = urljoin(base, name)
+            html = serialize_page_meta(section.read_text(encoding='utf-8'), url, image,
+                                       'assets/forge-mark.svg', 'website')
+            section.write_text(html, encoding='utf-8')
+            section_urls.append(url)
     public_codex = generated / 'codex'
     direct_links = re.sub(r'<noscript>.*?</noscript>', lambda _: '<noscript><p class="notice">'
                           '<a href="fiches/">Consulter les fiches sans JavaScript</a>.</p></noscript>',
@@ -209,7 +306,7 @@ def stage_page_metadata(generated, index, pages):
     page_urls = stage_direct_pages(public_codex, index, pages, codex_url, image)
 
     sitemap = ElementTree.Element('urlset', xmlns='http://www.sitemaps.org/schemas/sitemap/0.9')
-    for url in (base, manifesto_url, codex_url, *page_urls):
+    for url in (base, manifesto_url, *section_urls, codex_url, *page_urls):
         ElementTree.SubElement(ElementTree.SubElement(sitemap, 'url'), 'loc').text = url
     ElementTree.ElementTree(sitemap).write(generated / 'sitemap.xml', encoding='utf-8', xml_declaration=True)
     base_path = escape(base_parts.path)
@@ -239,10 +336,29 @@ def illustration_inventory(codex, images):
     return tracked
 
 
-def stage(source, output):
+# Only refer to the unchanged WebP inventory already hosted on karenax.net.
+# The restoration payload never uploads artwork or grants distribution rights.
+OVH_WEBP_MANIFEST = 'af280056634e2667cf1b3d10dd4180d4f9eca437372e5533e6de29d59eceb9c2'
+
+
+def restore_ovh_links(content, images, sources):
+    fingerprint = hashlib.sha256((sources / 'web-derivatives.json').read_bytes()).hexdigest()
+    if fingerprint != OVH_WEBP_MANIFEST:
+        raise ValueError('OVH illustration inventory changed. Review before restoring links.')
+    paths = {image['source']: image['web'] for image in images}
+    for creature in content['creatures']:
+        for plate in creature['plates']:
+            plate['image'] = PurePosixPath(paths['assets/bestiary/' + plate['image']]).name
+    for page in content['guide']:
+        page['html'] = re.sub(r'src="(assets/guide/[^"]+)"',
+                              lambda m: f'src="{paths[m[1]]}"', page['html'])
+
+
+def stage(source, output, *, restore_ovh=False):
     source, output = source.resolve(), output.resolve()
     if output.exists() or output.is_relative_to(source):
         raise ValueError('The output must be a fresh directory outside the source')
+    validate_public_inputs(source)
 
     codex = source / 'codex'
     sources = codex / 'sources'
@@ -261,7 +377,7 @@ def stage(source, output):
         (images if relative.parts[0] == 'assets' else source_records).append(entry)
     illustrations = illustration_inventory(codex, images)
     manifest = read_json(sources / 'manifest.json')
-    excluded = {entry['source'] for entry in images}
+    excluded = set() if restore_ovh else {entry['source'] for entry in images}
     for entry in manifest['sources']:
         if LOCAL_PATH.match(entry['path']):
             raise ValueError('A source path is not portable')
@@ -273,20 +389,24 @@ def stage(source, output):
     if not content.startswith(CONTENT_PREFIX) or not content.endswith(';'):
         raise ValueError('Unrecognized codex content format')
     content = json.loads(content[len(CONTENT_PREFIX):-1])
+    if restore_ovh:
+        restore_ovh_links(content, images, sources)
     require_portable_text(content)
 
     index = (codex / 'index.html').read_text(encoding='utf-8')
     if index.count('<html lang="fr">') != 1:
         raise ValueError('Unrecognized public Codex page template')
     index = index.replace('<html lang="fr">', '<html lang="fr" data-forge-launcher="public" data-codex-pages="1">')
-    index = re.sub(r'\b(\d+ créatures) illustrées\b', r'\1', index)
+    if not restore_ovh:
+        index = re.sub(r'\b(\d+ créatures) illustrées\b', r'\1', index)
     styles = (COMMON_UI / 'styles.css').read_text(encoding='utf-8')
     styles, background_count = re.subn(r",url\('assets/aube\.png'\)\s+center/cover", '', styles)
     if background_count != 1:
         raise ValueError('Unrecognized codex background')
     styles += '\n' + (COMMON_UI / 'public-codex.css').read_text(encoding='utf-8')
     data = json.dumps(content, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
-    rendered = subprocess.run(['node', str(RENDER_PUBLIC)], input=data, encoding='utf-8',
+    command = ['node', str(RENDER_PUBLIC)] + (['--restore-ovh'] if restore_ovh else [])
+    rendered = subprocess.run(command, input=data, encoding='utf-8',
                               stdout=subprocess.PIPE, check=True)
     publication = json.loads(rendered.stdout)
     pages = publication['pages']
@@ -298,8 +418,8 @@ def stage(source, output):
     }
     index = versioned_index(index, {name: payload for name, payload in assets.items() if not name.endswith('.json')})
 
-    derivatives['withheld'] = images
-    derivatives['files'] = source_records
+    public_sources = public_manifest(manifest)
+    public_assets = public_derivatives(derivatives, images, source_records, restore_ovh)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='.build-codex-', dir=output.parent) as temporary:
         generated = Path(temporary) / 'site'
@@ -310,14 +430,15 @@ def stage(source, output):
         public_codex = generated / 'codex'
         for name, payload in assets.items():
             (public_codex / name).write_bytes(payload)
-        stage_page_metadata(generated, index, pages)
-        write_json(public_codex / 'sources' / 'manifest.json', manifest)
-        write_json(public_codex / 'sources' / 'web-derivatives.json', derivatives)
+        stage_page_metadata(generated, index, pages, restore_ovh=restore_ovh)
+        write_json(public_codex / 'sources' / 'manifest.json', public_sources)
+        write_json(public_codex / 'sources' / 'web-derivatives.json', public_assets)
         require_portable_public_files(generated)
         if output.exists():
             raise FileExistsError(output)
         generated.rename(output)
-    print(f'{len(illustrations)} illustrations withheld | {len(content["guide"])} guide pages | '
+    status = 'existing OVH links restored' if restore_ovh else 'illustrations withheld'
+    print(f'{len(illustrations)} {status} | {len(content["guide"])} guide pages | '
           f'{len(content["creatures"])} creatures | {len(pages)} direct pages | {output}')
 
 
@@ -325,5 +446,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--restore-ovh', action='store_true',
+                        help='Restore links to the existing OVH WebP inventory without copying it')
     args = parser.parse_args()
-    stage(args.source, args.output)
+    stage(args.source, args.output, restore_ovh=args.restore_ovh)

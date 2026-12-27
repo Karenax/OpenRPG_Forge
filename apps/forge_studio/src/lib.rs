@@ -27,6 +27,8 @@ pub mod assistant_mcp_controller;
 pub mod assistant_mcp_native;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod assistant_native;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod assistant_profiles_native;
 pub mod assistant_protocol;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod assistant_provider_native;
@@ -35,6 +37,7 @@ pub mod authoring_history_request;
 mod authoring_module_resources;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_module_viewport;
+pub mod draft_recovery_protocol;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod editor_draft;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +45,7 @@ pub mod gameplay_visual_native;
 pub mod gameplay_visual_transform;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod governed_kit_export;
+pub mod local_quest_repair_protocol;
 pub mod mcp_protocol;
 pub mod module_export_protocol;
 pub mod module_import_protocol;
@@ -51,6 +55,9 @@ pub mod module_resources_native;
 pub mod module_resources_protocol;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod module_workspace_bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recent_projects_native;
+pub mod recent_projects_protocol;
 
 use forge_core::EntityId;
 use forge_project::WeatherState;
@@ -67,6 +74,7 @@ use forge_world::{
     embedded_visual_valley_water_document, embedded_visual_valley_weather_profile,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub(crate) mod asset_attestation_contract;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod asset_import_ui;
 pub mod asset_library_model_wire;
@@ -77,6 +85,10 @@ pub mod asset_library_protocol;
 mod asset_library_ui;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod audit_labels;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod export_cancel_ui;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+mod faction_trial;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_export_native;
 pub mod game_export_protocol;
@@ -877,14 +889,20 @@ mod authoring_density;
 mod authoring_density_inspector;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_density_review;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod authoring_documents;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_draft_scope;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_exclusions;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_gameplay;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+mod authoring_gameplay_links;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_gameplay_visuals;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod authoring_geometry_diagnostics;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_index_page;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
@@ -922,6 +940,10 @@ mod authoring_scene;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_scene_index;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod authoring_scene_look;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+mod authoring_scene_look_request;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_species;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_start_label;
@@ -958,6 +980,8 @@ mod authoring_preview;
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_camera;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod authoring_camera_diagnostic;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
 mod authoring_camera_distance;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
@@ -996,6 +1020,22 @@ mod authoring_imported_shadows;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StudioCommand {
+    ReviewAssetSubstitution {
+        selection: assistant_asset_protocol::AssetSelection,
+        original: String,
+        candidate: String,
+        minimum_width_m: f64,
+        scale: f64,
+    },
+    LocalQuestRepair {
+        request: Box<local_quest_repair_protocol::Request>,
+    },
+    RecentProjects {
+        request: Box<recent_projects_protocol::Request>,
+    },
+    DraftRecovery {
+        request: Box<draft_recovery_protocol::Request>,
+    },
     ModuleResources {
         request: Box<module_resources_protocol::Request>,
     },
@@ -1040,6 +1080,9 @@ pub mod atelier_drafts;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod atelier_inspector;
 pub mod atelier_protocol;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+#[path = "authoring_gameplay/editor/draft/recovery.rs"]
+mod atelier_recovery;
 pub mod atelier_transform;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod atelier_ui;
@@ -1053,6 +1096,18 @@ mod panel_layout;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "response", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StudioResponse {
+    AssetSubstitution {
+        review: Box<forge_project::assistant::assets::SubstitutionReview>,
+    },
+    LocalQuestRepair {
+        reply: Box<local_quest_repair_protocol::Reply>,
+    },
+    RecentProjects {
+        reply: Box<recent_projects_protocol::Reply>,
+    },
+    DraftRecovery {
+        reply: Box<draft_recovery_protocol::Reply>,
+    },
     ModuleResources {
         reply: Box<module_resources_protocol::Reply>,
     },
@@ -1127,6 +1182,10 @@ fn validate_selection_response(
         | StudioResponse::VegetationSource { .. }
         | StudioResponse::ModuleResources { .. }
         | StudioResponse::Atelier { .. }
+        | StudioResponse::AssetSubstitution { .. }
+        | StudioResponse::LocalQuestRepair { .. }
+        | StudioResponse::RecentProjects { .. }
+        | StudioResponse::DraftRecovery { .. }
         | StudioResponse::Reconciliation { .. }
         | StudioResponse::Authoring { .. }
         | StudioResponse::GameSave { .. }
@@ -2390,7 +2449,16 @@ mod web {
     }
 
     fn js_error(value: &JsValue) -> String {
-        value.as_string().unwrap_or_else(|| format!("{value:?}"))
+        // Debug formatting of JavaScript errors can expose a full stack in the editor.
+        value
+            .as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(value, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|message| message.as_string())
+            })
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "Le service n’a pas pu terminer cette opération.".to_owned())
     }
 
     fn start_viewport_once(

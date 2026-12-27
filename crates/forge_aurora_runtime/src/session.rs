@@ -827,6 +827,7 @@ mod tests {
                 max_stamina: 100,
                 max_action_receipts: 128,
                 max_events_per_tick: 64,
+                environment: None,
             },
             creator: None,
             narrative: None,
@@ -834,6 +835,7 @@ mod tests {
             simulation: None,
             scripting: None,
             cinematics: None,
+            audio: None,
             player,
             actors: vec![forge_gameplay::ActorDefinition {
                 id: player,

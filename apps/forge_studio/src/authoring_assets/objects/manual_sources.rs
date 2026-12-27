@@ -79,7 +79,9 @@ fn concerned_assets(
 ) -> BTreeSet<AssetKey> {
     let mut result = BTreeSet::new();
     match action {
-        PlacementEdit::Insert { placement } => insert_key(&mut result, placement),
+        PlacementEdit::Insert { placement } | PlacementEdit::InsertAttested { placement, .. } => {
+            insert_key(&mut result, placement)
+        }
         PlacementEdit::InsertMany { placements } => {
             for placement in placements {
                 insert_key(&mut result, placement);

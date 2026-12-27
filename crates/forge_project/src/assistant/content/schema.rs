@@ -28,7 +28,7 @@ fn tagged(kind: &str, mut properties: Value) -> Value {
 }
 
 pub(crate) fn identifier() -> Value {
-    json!({"type":"string","pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"})
+    json!({"type":"string","pattern":"^([a-zA-Z0-9_-]{1,64}|@player)$"})
 }
 
 fn id_reference() -> Value {
@@ -43,6 +43,7 @@ pub(crate) fn condition() -> Value {
         tagged("always",json!({})),
         tagged("quest",json!({"quest":id,"status":{"type":"string","enum":["available","active","completed","failed"]}})),
         tagged("has_item",json!({"item":id,"quantity":integer})),
+        tagged("lacks_item",json!({"item":id})),
         tagged("actor_defeated",json!({"actor":id})),
         tagged("object_destroyed",json!({"object":id})),
         tagged("all",json!({"conditions":array(recursive.clone())})),
@@ -72,6 +73,7 @@ fn effect() -> Value {
 }
 
 pub(crate) fn operation() -> Value {
+    let key = json!({"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"});
     let id = id_reference();
     let text = json!({"type":"string"});
     let integer = json!({"type":"integer","minimum":0,"maximum":1_000_000});
@@ -80,31 +82,31 @@ pub(crate) fn operation() -> Value {
         object(json!({"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}));
     let condition = json!({"$ref":"#/$defs/forge_content_condition"});
     let actor = object(
-        json!({"id":id,"name":text,"role":{"type":"string","enum":["friendly","enemy"]},"position":position,"max_vitality":integer,"protection":integer,"inventory_capacity":integer,"dialogue":optional(id.clone()),"patrol":array(position.clone()),"flees_danger":boolean}),
+        json!({"id":key,"name":text,"role":{"type":"string","enum":["friendly","enemy"]},"position":position,"max_vitality":integer,"protection":integer,"inventory_capacity":integer,"dialogue":optional(id.clone()),"patrol":array(position.clone()),"flees_danger":boolean}),
     );
-    let item = object(json!({"id":id,"name":text,"max_stack":integer}));
+    let item = object(json!({"id":key,"name":text,"max_stack":integer}));
     let physics = object(
         json!({"body_half_extents_m":position,"mass_kg":{"type":"number"},"pushable":boolean,"throwable":boolean,"break_energy_j":optional(json!({"type":"number"})),"supports":array(id.clone()),"flammable":boolean,"heat_damage_per_tick":integer}),
     );
     let kind = json!({"anyOf":[tagged("pickup",json!({"item":id,"quantity":integer})),tagged("door",json!({"initially_open":boolean})),tagged("prop",json!({}))]});
     let object_definition =
-        object(json!({"id":id,"name":text,"position":position,"kind":kind,"physics":physics}));
-    let place = object(json!({"id":id,"name":text,"position":position,"links":array(id.clone())}));
+        object(json!({"id":key,"name":text,"position":position,"kind":kind,"physics":physics}));
+    let place = object(json!({"id":key,"name":text,"position":position,"links":array(id.clone())}));
     let choice = object(
-        json!({"id":id,"text":text,"condition":condition,"effects":array(effect()),"next":optional(id.clone())}),
+        json!({"id":key,"text":text,"condition":condition,"effects":array(effect()),"next":optional(id.clone())}),
     );
-    let node = object(json!({"id":id,"text":text,"choices":array(choice)}));
-    let dialogue = object(json!({"id":id,"start":id,"nodes":array(node)}));
+    let node = object(json!({"id":key,"text":text,"choices":array(choice)}));
+    let dialogue = object(json!({"id":key,"start":id,"nodes":array(node)}));
     let quest = object(
-        json!({"id":id,"name":text,"giver":id,"required_item":id,"required_quantity":integer,"reward_item":optional(id.clone()),"reward_quantity":integer}),
+        json!({"id":key,"name":text,"giver":id,"required_item":id,"required_quantity":integer,"reward_item":optional(id.clone()),"reward_quantity":integer}),
     );
     let consume = object(json!({"item":id,"quantity":integer}));
     let solution =
-        object(json!({"id":id,"name":text,"condition":condition,"consume":array(consume)}));
+        object(json!({"id":key,"name":text,"condition":condition,"consume":array(consume)}));
     let flow = object(
         json!({"quest":id,"prerequisites":array(id.clone()),"solutions":array(solution),"failure_condition":optional(condition),"journal_available":text,"journal_active":text,"journal_completed":text,"journal_failed":text}),
     );
-    let variable = object(json!({"id":id,"name":text,"initial":narrative_value()}));
+    let variable = object(json!({"id":key,"name":text,"initial":narrative_value()}));
     let narrative = object(
         json!({"version":{"type":"integer","enum":[1]},"variables":array(variable),"quests":array(flow)}),
     );

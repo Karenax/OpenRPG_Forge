@@ -38,6 +38,7 @@ fn fixture() -> (ExpectedProjection, ProjectionObservation) {
         source_hash,
         functional_hash,
         visuals: vec![GameplayVisualBinding {
+            animation: None,
             area_id,
             entity_id: id,
             asset,

@@ -19,6 +19,7 @@ fn fixture() -> (ZoneEditSession, GameplayVisualBinding, [VisualAssetPin; 2]) {
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -35,6 +36,7 @@ fn fixture() -> (ZoneEditSession, GameplayVisualBinding, [VisualAssetPin; 2]) {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         actors: [(player, ActorRole::Player), (actor, ActorRole::Friendly)]
             .into_iter()
@@ -70,6 +72,7 @@ fn fixture() -> (ZoneEditSession, GameplayVisualBinding, [VisualAssetPin; 2]) {
         sha256: bytes_sha256(bytes),
     });
     let binding = GameplayVisualBinding {
+        animation: None,
         area_id: session.head().base.terrain.area_id,
         entity_id: actor,
         asset: assets[0],

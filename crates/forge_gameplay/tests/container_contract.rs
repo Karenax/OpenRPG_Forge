@@ -691,6 +691,7 @@ fn structural_sources_include_containers_and_do_not_invent_an_unavailable_key() 
 fn catalog_edits_share_stack_rules_and_refuse_to_delete_referenced_items() {
     let (source, ids) = fixture();
     let added = ItemDefinition {
+        rules: None,
         id: EntityId::deterministic("containers/catalog-new"),
         name: "Nouveau".into(),
         max_stack: 4,
@@ -715,6 +716,7 @@ fn catalog_edits_share_stack_rules_and_refuse_to_delete_referenced_items() {
     assert!(
         source
             .with_item_definition(ItemDefinition {
+                rules: None,
                 id: source.player,
                 name: "Collision".into(),
                 max_stack: 1
@@ -723,3 +725,6 @@ fn catalog_edits_share_stack_rules_and_refuse_to_delete_referenced_items() {
     );
     assert_eq!(source, before);
 }
+
+#[path = "container_contract/village.rs"]
+mod village;

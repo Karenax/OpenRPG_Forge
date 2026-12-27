@@ -1,15 +1,22 @@
 use super::super::motion::MotionInput;
+#[cfg(feature = "qualification")]
+use super::super::zone::tests::step_script;
 use super::super::zone::tests::{linked_fixture, passage_quest};
 use super::*;
+use crate::module_game::cooperative::party_wire::{
+    PartyIntent, PartyOutcome, PartyReply, PartyRequest,
+};
 use forge_core::{CommandId, EntityId, bytes_sha256, canonical_json_bytes, canonical_json_sha256};
 use forge_delivery::cooperative_status::{invitations::InvitationCommand, polling::StatusReader};
 use forge_delivery::module_runtime::prepare_cooperative_party;
-use forge_gameplay::{ActionObservation, GameAction, GameRequest, QuestStatus};
+use forge_gameplay::{ActionObservation, GameAction, GameRequest, QuestStatus, TradeStack};
 use serde_json::{Value, json};
 use std::{fs, thread};
 
 mod narrative;
+mod progression;
 mod reward;
+mod scope;
 
 #[test]
 fn unbounded_host_requires_the_launcher_stop_command() {
@@ -36,6 +43,124 @@ fn unbounded_host_requires_the_launcher_stop_command() {
         assert!(config.time_limit(true, true).is_err());
         assert!(config.time_limit(false, false).is_err());
     }
+}
+
+#[test]
+fn bind_status_is_classified_from_error_kind_only() {
+    for (kind, status) in [
+        (std::io::ErrorKind::AddrInUse, "address-in-use"),
+        (std::io::ErrorKind::AddrNotAvailable, "address-unavailable"),
+        (std::io::ErrorKind::NetworkDown, "network-unavailable"),
+        (
+            std::io::ErrorKind::NetworkUnreachable,
+            "network-unavailable",
+        ),
+        (std::io::ErrorKind::PermissionDenied, "permission-denied"),
+    ] {
+        assert_eq!(bind_status(kind), Some(status));
+    }
+    for kind in [
+        std::io::ErrorKind::InvalidInput,
+        std::io::ErrorKind::ConnectionRefused,
+        std::io::ErrorKind::TimedOut,
+    ] {
+        assert_eq!(bind_status(kind), None);
+    }
+}
+
+#[cfg(feature = "qualification")]
+#[test]
+fn scripted_authority_is_window_and_cadence_independent() {
+    use super::qualification::{AuthorityTick, Script, ScriptStep};
+
+    let (fixture, passage, loaded, _) = linked_fixture();
+    let pickup = EntityId::deterministic("coop-worlds/pickup");
+    let steps = step_script(pickup)
+        .into_iter()
+        .map(|input| ScriptStep {
+            tick: input.sequence,
+            seat: 0,
+            sequence: input.sequence,
+            axis: input.axis,
+            heading: input.heading,
+            sprint: input.sprint,
+            jump: input.jump,
+            pickup: input.pickup,
+            attack: input.attack,
+            talk: input.talk,
+            dialogue_choice: input.dialogue_choice,
+        })
+        .collect::<Vec<_>>();
+    let script = Script {
+        schema: "forge.cooperative-script.v1".into(),
+        module: loaded[0].manifest.module_id,
+        area: passage.source,
+        first_tick: 1,
+        cursor: 0,
+        steps,
+    };
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(32), "b".repeat(32)],
+        seconds: 10,
+        campaign: fixture.root.join("scripted-authority"),
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    fs::create_dir(&config.campaign).unwrap();
+    let (listener, _) = quic::Listener::bind(config.address).unwrap();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    server.install_script(Some(script.clone()));
+
+    let head = loaded[0].zone.head();
+    let (session, roster) =
+        prepare_cooperative_party(head, head.content_hash().unwrap(), 2).unwrap();
+    let mut reference = Zone::new(
+        &loaded[0],
+        session,
+        roster,
+        &[SeatProgress::default(); 2],
+        &[passage.source; 2],
+    )
+    .unwrap();
+    reference.prime_qualification_clock();
+    let start = reference.state().positions().next().unwrap();
+    let mut expected = Vec::new();
+    for step in &script.steps {
+        server.advance().unwrap();
+        super::qualification::apply_step(&mut reference, step, Instant::now()).unwrap();
+        reference.step(true).unwrap();
+        assert_eq!(reference.state().tick(), step.tick);
+        expected.push(AuthorityTick::single(step.tick, passage.source, &reference));
+    }
+
+    assert_eq!(server.authority_trace.len(), script.steps.len());
+    // Save timing is host-dependent; only the authoritative state is compared.
+    for (authoritative, reference) in server.authority_trace.iter().zip(&expected) {
+        assert_eq!(authoritative.tick, reference.tick);
+        assert_eq!(
+            authoritative.areas, reference.areas,
+            "la trace autoritaire diverge au tick {}",
+            authoritative.tick
+        );
+    }
+    let last = server.authority_trace.last().unwrap();
+    assert_eq!(last.areas.len(), 1);
+    assert_eq!(last.areas[0].inventory, [1, 0]);
+    assert!(last.areas[0].taken.contains(&pickup));
+    let end = f32::from_bits(last.areas[0].positions[0][0]);
+    assert!(
+        (end - start.x).abs() > 0.25,
+        "le script n’a pas déplacé la place autoritaire: {start:?} → x={end}"
+    );
+
+    if server.staged.is_some() {
+        server.campaign.wait().unwrap();
+        server.confirm_checkpoint().unwrap();
+    }
+    server.campaign.stage(server.worlds.checkpoint()).unwrap();
+    server.campaign.finish().unwrap();
 }
 
 fn write_candidate(
@@ -87,14 +212,55 @@ fn join(
     area: &LoadedModuleZone,
     follow_passages: bool,
 ) -> Link {
-    join_with_identity(
+    join_request(
         address,
         certificate,
-        &config.keys,
+        config.keys[seat].clone(),
         seat,
         identity(area).unwrap().on_wire(config.keys.len()),
+        Some(config.keys.len()),
         follow_passages,
     )
+}
+
+fn connect(address: SocketAddr, certificate: &str) -> Link {
+    let mut pending = quic::Client::new(certificate)
+        .unwrap()
+        .connect(address)
+        .unwrap();
+    let started = Instant::now();
+    loop {
+        if let Ok(link) = pending.try_recv() {
+            return Link::Quic(link);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "QUIC handshake timed out"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn join_request(
+    address: SocketAddr,
+    certificate: &str,
+    key: String,
+    seat: usize,
+    offered: Identity,
+    player_count: Option<usize>,
+    follow_passages: bool,
+) -> Link {
+    let mut link = connect(address, certificate);
+    link.queue(&Request::Join {
+        identity: offered,
+        seat,
+        key,
+        player_count,
+        follow_passages,
+        campaign_journal: follow_passages,
+    })
+    .unwrap();
+    link
 }
 
 fn join_with_identity(
@@ -105,31 +271,15 @@ fn join_with_identity(
     offered: Identity,
     follow_passages: bool,
 ) -> Link {
-    let mut pending = quic::Client::new(certificate)
-        .unwrap()
-        .connect(address)
-        .unwrap();
-    let started = Instant::now();
-    let mut link = loop {
-        if let Ok(link) = pending.try_recv() {
-            break Link::Quic(link);
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "QUIC handshake timed out"
-        );
-        thread::sleep(Duration::from_millis(1));
-    };
-    link.queue(&Request::Join {
-        identity: offered,
+    join_request(
+        address,
+        certificate,
+        keys[seat].clone(),
         seat,
-        key: keys[seat].clone(),
-        player_count: None,
+        offered,
+        None,
         follow_passages,
-        campaign_journal: follow_passages,
-    })
-    .unwrap();
-    link
+    )
 }
 
 fn expect_rejected(server: &mut Server, mut link: Link) {
@@ -181,6 +331,230 @@ fn await_snapshot(
         );
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+fn refused_reason(server: &mut Server, mut link: Link) -> String {
+    let started = Instant::now();
+    loop {
+        server.advance().unwrap();
+        match link.receive::<Response>() {
+            Ok(replies) => {
+                for reply in replies {
+                    match reply {
+                        Response::Refused { reason } => return reason,
+                        Response::Snapshot(_) => panic!("A refused join received a snapshot"),
+                        _ => {}
+                    }
+                }
+            }
+            Err(error) => panic!("Join closed before its refusal: {error}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "Join was not refused"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One server proves the neutral refusals, the authenticated causes and the preserved reroute."
+)]
+fn join_refusals_name_the_cause_only_after_the_invitation_is_authenticated() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(32), "b".repeat(32)],
+        seconds: 10,
+        campaign: fixture.root.join("admission-refusals"),
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    write_candidate(
+        &config.campaign,
+        &config.keys,
+        &loaded,
+        vec![route.source, route.destination],
+        EntityId::deterministic("coop-worlds/pickup"),
+    );
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    // The live table rotates the guest code, so the former campaign key is stale.
+    let fresh = vec!["e".repeat(32), "f".repeat(32)];
+    server.live_invitations =
+        Some(LiveInvitations::new(fresh.clone(), Duration::from_secs(30), true).unwrap());
+    let home = identity(&loaded[1]).unwrap().on_wire(config.keys.len());
+    let elsewhere = identity(&loaded[0]).unwrap().on_wire(config.keys.len());
+    let legacy = Identity { version: 3, ..home };
+    let other_module = Identity {
+        manifest: bytes_sha256(b"another module"),
+        ..home
+    };
+
+    // Before the code is valid, every cause gets the same neutral answer.
+    for key in [config.keys[1].clone(), "c".repeat(32)] {
+        assert_eq!(
+            refused_reason(
+                &mut server,
+                join_request(address, &certificate, key, 1, home, None, false),
+            ),
+            JOIN_CODE_REFUSED_REASON
+        );
+    }
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                "c".repeat(32),
+                1,
+                legacy,
+                None,
+                false,
+            ),
+        ),
+        JOIN_CODE_REFUSED_REASON
+    );
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                fresh[1].clone(),
+                2,
+                home,
+                None,
+                false
+            ),
+        ),
+        JOIN_CODE_REFUSED_REASON
+    );
+    assert!(!server.worlds.online().nth(1).unwrap());
+    assert_eq!(server.presence_revision, 0);
+
+    // A valid code keeps the normal passage reroute.
+    let mut redirected = join_request(
+        address,
+        &certificate,
+        fresh[1].clone(),
+        1,
+        elsewhere,
+        None,
+        true,
+    );
+    assert_eq!(await_passage(&mut server, &mut redirected, 0), Some(home));
+    assert!(!server.worlds.online().nth(1).unwrap());
+
+    // Only an authenticated seat learns why it cannot enter.
+    for offered in [legacy, other_module] {
+        assert_eq!(
+            refused_reason(
+                &mut server,
+                join_request(
+                    address,
+                    &certificate,
+                    fresh[1].clone(),
+                    1,
+                    offered,
+                    None,
+                    false
+                ),
+            ),
+            JOIN_COMPATIBILITY_REFUSED_REASON
+        );
+    }
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                fresh[1].clone(),
+                1,
+                home,
+                Some(3),
+                false,
+            ),
+        ),
+        JOIN_COMPATIBILITY_REFUSED_REASON
+    );
+
+    let mut guest = join_request(
+        address,
+        &certificate,
+        fresh[1].clone(),
+        1,
+        home,
+        None,
+        false,
+    );
+    let admitted = await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players[1].online
+    });
+    assert!(!admitted.players[0].online);
+    assert_eq!(server.presence_revision, 1);
+
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                fresh[1].clone(),
+                1,
+                home,
+                None,
+                false
+            ),
+        ),
+        JOIN_SEAT_TAKEN_REASON
+    );
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                config.keys[1].clone(),
+                1,
+                home,
+                None,
+                false,
+            ),
+        ),
+        JOIN_CODE_REFUSED_REASON
+    );
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_request(
+                address,
+                &certificate,
+                fresh[1].clone(),
+                1,
+                legacy,
+                None,
+                false
+            ),
+        ),
+        JOIN_COMPATIBILITY_REFUSED_REASON
+    );
+    for reason in [
+        JOIN_CODE_REFUSED_REASON,
+        JOIN_COMPATIBILITY_REFUSED_REASON,
+        JOIN_SEAT_TAKEN_REASON,
+    ] {
+        assert!(!reason.contains(fresh[1].as_str()));
+        assert!(!reason.contains(address.to_string().as_str()));
+    }
+    assert!(server.worlds.online().nth(1).unwrap());
+    server.campaign.finish().unwrap();
 }
 
 #[test]
@@ -242,8 +616,13 @@ fn previous_session_invitation_cannot_claim_the_restored_guest() {
     let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
     server.live_invitations = Some(live);
     for invalid in [&old, &config.keys] {
-        let rejected = join_with_identity(address, &certificate, invalid, 1, offered, false);
-        expect_rejected(&mut server, rejected);
+        assert_eq!(
+            refused_reason(
+                &mut server,
+                join_with_identity(address, &certificate, invalid, 1, offered, false),
+            ),
+            JOIN_CODE_REFUSED_REASON
+        );
         assert!(!server.worlds.online().nth(1).unwrap());
     }
     let mut guest = join_with_identity(address, &certificate, &fresh, 1, offered, false);
@@ -292,13 +671,19 @@ fn previous_session_invitation_cannot_claim_the_restored_guest() {
         thread::sleep(Duration::from_millis(1));
     }
     drop(guest);
-    expect_rejected(
-        &mut server,
-        join_with_identity(address, &certificate, &fresh, 1, offered, false),
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_with_identity(address, &certificate, &fresh, 1, offered, false),
+        ),
+        JOIN_CODE_REFUSED_REASON
     );
-    expect_rejected(
-        &mut server,
-        join_with_identity(address, &certificate, &replacement, 1, offered, false),
+    assert_eq!(
+        refused_reason(
+            &mut server,
+            join_with_identity(address, &certificate, &replacement, 1, offered, false),
+        ),
+        JOIN_CODE_REFUSED_REASON
     );
     let mut guest = join_with_identity(address, &certificate, &after_disconnect, 1, offered, false);
     let restored = await_snapshot(&mut server, &mut guest, |snapshot| {
@@ -359,6 +744,7 @@ fn split_party_resumes_one_physical_body_and_one_network_route_per_seat() {
     config.recovery = Some(CampaignRecovery {
         committed: bytes_sha256(&committed),
         interrupted: bytes_sha256(&interrupted),
+        restore: forge_delivery::cooperative_status::CampaignRestore::Committed,
     });
     let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
     let address = listener.local_addr();
@@ -506,6 +892,26 @@ fn await_passage(server: &mut Server, link: &mut Link, sequence: u64) -> Option<
     }
 }
 
+fn await_doors(server: &mut Server, link: &mut Link, after: u64) -> (u64, Vec<bool>) {
+    let started = Instant::now();
+    loop {
+        server.advance().unwrap();
+        for reply in link.receive::<Response>().unwrap() {
+            if let Response::Doors { revision, states } = reply
+                && revision > after
+            {
+                let states = states.into_states().expect("admitted door states");
+                return (revision, states);
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "Door state timed out"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn refuse_unpaired_inventory_save(
     path: PathBuf,
     loaded: &LoadedModuleZone,
@@ -543,6 +949,238 @@ fn refuse_unpaired_inventory_save(
         Ok(_) => panic!("An unpaired transfer opened the campaign"),
         Err(error) => assert!(error.contains("transferts d’inventaire"), "{error}"),
     }
+}
+
+#[test]
+fn party_close_notifies_admitted_quic_peers() {
+    for outcome in [PartyClose::Saved, PartyClose::Unconfirmed] {
+        let (fixture, _, loaded, _) = linked_fixture();
+        let campaign = fixture.root.join("party-close");
+        fs::create_dir(&campaign).unwrap();
+        let config = Config {
+            address: "127.0.0.1:0".parse().unwrap(),
+            keys: vec!["a".repeat(64), "b".repeat(64)],
+            seconds: 10,
+            campaign,
+            stop: None,
+            quic: true,
+            recovery: None,
+        };
+        let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+        let address = listener.local_addr();
+        let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+        let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+        await_snapshot(&mut server, &mut guest, |snapshot| {
+            snapshot.players[1].online
+        });
+        announce_party_close(&mut server.peers, outcome);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if guest.receive::<Response>().unwrap().iter().any(
+                |reply| matches!(reply, Response::Refused { reason } if reason == outcome.reason()),
+            ) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "close notice timed out");
+            thread::sleep(Duration::from_millis(2));
+        }
+        server.campaign.finish().unwrap();
+    }
+}
+
+#[test]
+fn simultaneous_valid_crossings_are_serialized_and_confirmed_once() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("concurrent-passages");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    let zone = &mut server.worlds.areas.get_mut(&route.source).unwrap().zone;
+    for index in 0..2 {
+        super::super::zone::tests::place_seat_near_passage(zone, index);
+        let mut state = zone.state_mut();
+        state.seats[index].input.sequence = 1;
+        state.seats[index].pending_action = Some((1, Intent::Cross(route.door)));
+    }
+    let destination = identity(&loaded[1]).unwrap().on_wire(2);
+    assert_eq!(await_passage(&mut server, &mut host, 1), Some(destination));
+    assert_eq!(await_passage(&mut server, &mut guest, 1), Some(destination));
+    assert_eq!(server.worlds.residence, [route.destination; 2]);
+    assert!(
+        server.worlds.areas[&route.source]
+            .zone
+            .state()
+            .seats
+            .iter()
+            .all(|seat| seat.body.is_none())
+    );
+    assert!(
+        server.worlds.areas[&route.destination]
+            .zone
+            .state()
+            .seats
+            .iter()
+            .all(|seat| seat.body.is_some())
+    );
+    server.campaign.finish().unwrap();
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Checks both door orders, the campaign confirmation and the reopened state as one transaction."
+)]
+fn opposing_door_orders_publish_one_state_only_after_the_campaign_confirm() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("door-durable");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let door = route.door;
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], false);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], false);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players.iter().all(|player| player.online)
+    });
+    await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players.iter().all(|player| player.online)
+    });
+
+    {
+        let zone = &mut server.worlds.areas.get_mut(&route.source).unwrap().zone;
+        super::super::zone::tests::place_seat_near_passage(zone, 0);
+        super::super::zone::tests::place_seat_near_passage(zone, 1);
+        let mut state = zone.state_mut();
+        state.seats[0].input.sequence = 1;
+        state.seats[0].pending_action = Some((1, Intent::SetDoor { door, open: false }));
+        state.seats[1].input.sequence = 1;
+        state.seats[1].pending_action = Some((1, Intent::SetDoor { door, open: true }));
+    }
+    server.advance().unwrap();
+    let published = server.worlds.areas[&route.source].published.doors.clone();
+    assert_eq!(
+        published,
+        super::super::DoorStates::from_states([false].into_iter()),
+        "the closed door must stay published until the campaign write confirms"
+    );
+    assert!(
+        server.staged.is_some(),
+        "both door orders must stage one campaign checkpoint"
+    );
+    assert_eq!(
+        server.worlds.areas[&route.source]
+            .zone
+            .door_collider_disabled(door),
+        Some(false)
+    );
+    let early = host.receive::<Response>().unwrap();
+    assert!(
+        !early
+            .iter()
+            .any(|reply| matches!(reply, Response::Doors { revision, .. } if *revision > 0)),
+        "a door state cannot be acknowledged before the campaign write"
+    );
+
+    server.campaign.wait().unwrap();
+    server.confirm_checkpoint().unwrap();
+    assert_eq!(
+        server.worlds.areas[&route.source]
+            .zone
+            .door_collider_disabled(door),
+        Some(true)
+    );
+    assert_eq!(
+        server.worlds.areas[&route.source].published.doors,
+        super::super::DoorStates::from_states([true].into_iter())
+    );
+    let (revision, states) = await_doors(&mut server, &mut host, 0);
+    assert_eq!((revision, states), (1, vec![true]));
+    let (_, states) = await_doors(&mut server, &mut guest, 0);
+    assert_eq!(states, vec![true]);
+    let receipts = server.worlds.areas[&route.source]
+        .zone
+        .state()
+        .session
+        .state()
+        .receipts
+        .len();
+    for peer in &mut server.peers {
+        if peer.seat.is_some() {
+            peer.reliable_input_sequence = 1;
+        }
+    }
+    host.queue(&Request::Input(Input {
+        sequence: 1,
+        door: Some(super::super::DoorIntent {
+            object: door,
+            open: false,
+        }),
+        ..default()
+    }))
+    .unwrap();
+    for _ in 0..3 {
+        server.advance().unwrap();
+    }
+    let state = server.worlds.areas[&route.source].zone.state();
+    assert!(state.session.state().objects[&door].open);
+    assert_eq!(state.session.state().receipts.len(), receipts);
+    drop(host);
+    drop(guest);
+    let Server {
+        campaign,
+        listener,
+        peers,
+        worlds,
+        ..
+    } = server;
+    drop((listener, peers, worlds));
+    campaign.finish().unwrap();
+    let (listener, _) = quic::Listener::bind(config.address).unwrap();
+    let reopened = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    assert!(
+        reopened.worlds.areas[&route.source]
+            .zone
+            .state()
+            .session
+            .state()
+            .objects[&door]
+            .open
+    );
+    assert_eq!(
+        reopened.worlds.areas[&route.source]
+            .zone
+            .door_collider_disabled(door),
+        Some(true)
+    );
+    reopened.campaign.finish().unwrap();
 }
 
 #[test]
@@ -803,6 +1441,83 @@ fn crossing_persists_before_moving_the_body_or_notifying_the_client() {
 }
 
 #[test]
+fn door_intent_is_reliable_and_a_stale_sequence_is_ignored() {
+    let now = Instant::now();
+    let door = EntityId::deterministic("cooperative-door");
+    let mut seat = Seat {
+        actor: EntityId::deterministic("cooperative-player"),
+        body: None,
+        online: true,
+        input: Input {
+            sequence: 1,
+            ..default()
+        },
+        action: None,
+        last_door: None,
+        pending_door: None,
+        pending_action: None,
+        dialogue_reply: None,
+        seen: now,
+        arrival: false,
+        frozen: false,
+        passage: None,
+        party: None,
+        return_pending: None,
+    };
+    let mut last_reliable = 1;
+    let stale = Input {
+        sequence: 1,
+        door: Some(super::super::DoorIntent {
+            object: door,
+            open: true,
+        }),
+        ..default()
+    };
+    assert!(!apply_reliable_input(
+        &mut seat,
+        &mut last_reliable,
+        false,
+        stale,
+        now
+    ));
+    assert!(seat.pending_action.is_none());
+
+    let fresh = Input {
+        sequence: 2,
+        door: Some(super::super::DoorIntent {
+            object: door,
+            open: false,
+        }),
+        ..default()
+    };
+    assert!(apply_reliable_input(
+        &mut seat,
+        &mut last_reliable,
+        false,
+        fresh,
+        now
+    ));
+    assert!(matches!(
+        seat.pending_action.take(),
+        Some((
+            2,
+            Intent::SetDoor {
+                door: target,
+                open: false
+            }
+        )) if target == door
+    ));
+    assert!(!apply_reliable_input(
+        &mut seat,
+        &mut last_reliable,
+        false,
+        fresh,
+        now
+    ));
+    assert!(seat.pending_action.is_none());
+}
+
+#[test]
 #[expect(
     clippy::float_cmp,
     reason = "The retained wire input must preserve its exact axis values."
@@ -816,12 +1531,16 @@ fn reliable_action_after_newer_motion_is_retained_once() {
         online: true,
         input: Input::default(),
         action: None,
+        last_door: None,
+        pending_door: None,
         pending_action: None,
         dialogue_reply: None,
         seen: now,
         arrival: false,
         frozen: false,
         passage: None,
+        party: None,
+        return_pending: None,
     };
     assert!(apply_motion_input(
         &mut seat,
@@ -862,4 +1581,241 @@ fn reliable_action_after_newer_motion_is_retained_once() {
         now
     ));
     assert!(seat.pending_action.is_none());
+}
+
+fn await_party(server: &mut Server, link: &mut Link, sequence: u64) -> PartyReply {
+    let started = Instant::now();
+    loop {
+        server.advance().unwrap();
+        for reply in link.receive::<Response>().unwrap() {
+            match reply {
+                Response::Party(reply) if reply.sequence == sequence => return reply,
+                Response::Refused { reason } => panic!("Party refused: {reason}"),
+                _ => {}
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "party reply timed out"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// RPG-32: a trade proposal and its acceptance are answered only after the
+/// campaign checkpoint, the recipient learns about the offer while its overlay
+/// stays closed, and replaying a request cannot move the stack twice.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One server checks proposal, closed-panel notification, acceptance, checkpoint and both replays."
+)]
+fn party_trade_outcomes_wait_for_the_checkpoint_and_replay_once() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("party-trade");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign: campaign.clone(),
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players.iter().all(|player| player.online)
+    });
+    await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players.iter().all(|player| player.online)
+    });
+
+    let pickup = EntityId::deterministic("coop-worlds/pickup");
+    let item = EntityId::deterministic("coop-worlds/item");
+    host.queue(&Request::Input(Input {
+        sequence: 1,
+        pickup: Some(pickup),
+        ..Default::default()
+    }))
+    .unwrap();
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players[0].inventory == 1
+    });
+    let host_actor = server.worlds.area_mut(0).zone.state().seats[0].actor;
+    let guest_actor = server.worlds.area_mut(1).zone.state().seats[1].actor;
+    let proposal = PartyIntent::ProposeTrade {
+        recipient: guest_actor,
+        offered: TradeStack::new(item, 1),
+        requested: None,
+    };
+    host.queue(&Request::Party(PartyRequest {
+        sequence: 1,
+        page: 0,
+        intent: Some(proposal),
+    }))
+    .unwrap();
+    let proposed = await_party(&mut server, &mut host, 1);
+    assert_eq!(proposed.outcome, Some(PartyOutcome::Accepted));
+    assert_eq!(proposed.view.offers_total, 1);
+    let offer = proposed.view.offers[0].id;
+
+    // The recipient sees the offer without ever opening its panel.
+    let notified = await_party(&mut server, &mut guest, 0);
+    assert_eq!(notified.outcome, None);
+    assert_eq!(notified.view.offers_total, 1);
+    assert_eq!(notified.view.offers[0].id, offer);
+    assert!(fs::read(campaign.join("authoring.json")).is_ok());
+
+    // Replaying the exact proposal sequence is ignored before any second offer.
+    host.queue(&Request::Party(PartyRequest {
+        sequence: 1,
+        page: 0,
+        intent: Some(proposal),
+    }))
+    .unwrap();
+    for _ in 0..6 {
+        server.advance().unwrap();
+    }
+    assert_eq!(
+        server.worlds.areas[&route.source]
+            .zone
+            .state()
+            .session
+            .trade_offers_for(host_actor)
+            .unwrap()
+            .iter()
+            .filter(|view| view.status == forge_gameplay::TradeStatus::Open)
+            .count(),
+        1
+    );
+
+    guest
+        .queue(&Request::Party(PartyRequest {
+            sequence: 2,
+            page: 0,
+            intent: Some(PartyIntent::AcceptTrade { offer }),
+        }))
+        .unwrap();
+    let accepted = await_party(&mut server, &mut guest, 2);
+    assert_eq!(accepted.outcome, Some(PartyOutcome::Accepted));
+    assert_eq!(
+        accepted
+            .view
+            .inventory
+            .iter()
+            .filter(|stack| stack.item == item)
+            .map(|stack| stack.quantity)
+            .sum::<u32>(),
+        1
+    );
+    let host_view = await_party(&mut server, &mut host, 0);
+    assert_eq!(host_view.outcome, None);
+    assert_eq!(host_view.view.inventory_total, 0);
+
+    // Replaying the exact acceptance sequence cannot move the stack again.
+    guest
+        .queue(&Request::Party(PartyRequest {
+            sequence: 2,
+            page: 0,
+            intent: Some(PartyIntent::AcceptTrade { offer }),
+        }))
+        .unwrap();
+    for _ in 0..6 {
+        server.advance().unwrap();
+    }
+    let session = &server.worlds.areas[&route.source].zone.state().session;
+    assert_eq!(session.state().actors[&guest_actor].inventory[&item], 1);
+    assert_eq!(
+        session.state().actors[&host_actor]
+            .inventory
+            .get(&item)
+            .copied()
+            .unwrap_or_default(),
+        0
+    );
+    assert!(
+        session
+            .trade_offers_for(guest_actor)
+            .unwrap()
+            .iter()
+            .all(|view| view.status != forge_gameplay::TradeStatus::Open)
+    );
+    assert!(fs::read(campaign.join("authoring.json")).is_ok());
+    server.campaign.finish().unwrap();
+}
+
+#[test]
+fn idle_guest_keeps_its_seat_without_freezing_the_authoritative_encounter_clock() {
+    // RPG-25 study only. No pause packet or collective pause rule is added.
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("guest-decision-time");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |s| {
+        s.players.iter().all(|p| p.online)
+    });
+    let admission = await_snapshot(&mut server, &mut guest, |s| {
+        s.players.iter().all(|p| p.online)
+    });
+    let guest_sequence = admission.players[1].applied;
+    let start_server = server.tick;
+    let start_zone = server.worlds.areas[&route.source].zone.state().tick();
+    let started = Instant::now();
+    for _ in 0..30 {
+        server.advance().unwrap();
+        // Keep the host responsive. The guest makes no choice and does not
+        // poll its own application queue during these authoritative steps.
+        for reply in host.receive::<Response>().unwrap() {
+            assert!(!matches!(reply, Response::Refused { .. }));
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let elapsed = started.elapsed();
+    let zone = server.worlds.areas[&route.source].zone.state();
+    assert_eq!(server.tick - start_server, 30);
+    assert_eq!(zone.tick() - start_zone, 30);
+    assert!(zone.seats.iter().take(2).all(|s| s.online));
+    assert_eq!(zone.seats[1].input.sequence, guest_sequence);
+    // The QUIC link only retransmits a durable snapshot on change. Movement
+    // and the current tick are transported separately even at rest.
+    let wait = Instant::now();
+    loop {
+        server.advance().unwrap();
+        for reply in guest.receive::<Response>().unwrap() {
+            assert!(!matches!(reply, Response::Refused { .. }));
+        }
+        if let Some(MotionDatagram::State(current)) = guest.receive_motion()
+            && current.tick >= start_zone + 30
+        {
+            assert_eq!(current.players()[1].applied, guest_sequence);
+            break;
+        }
+        assert!(
+            wait.elapsed() < Duration::from_secs(3),
+            "Guest never received the new tick"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    eprintln!(
+        "RPG-25 guest idle, authority advanced 30 steps in {elapsed:?}, guest still online, guest input {guest_sequence}"
+    );
+    server.campaign.finish().unwrap();
 }

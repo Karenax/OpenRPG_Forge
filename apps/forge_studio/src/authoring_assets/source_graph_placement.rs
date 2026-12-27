@@ -183,8 +183,11 @@ pub(super) fn submit(
     carrier: Arc<[u8]>,
     physics: Option<forge_engine::source_graph_mount::SourcePhysicsPayload>,
     particles: Option<forge_engine::source_graph_mount::SourceParticlePayload>,
+    derived: Option<forge_engine::source_graph_placement::SourceDerivedAnchorsPayload>,
 ) {
-    forge_engine::source_graph_placement::submit(commands, root, carrier, physics, particles, 31);
+    forge_engine::source_graph_placement::submit(
+        commands, root, carrier, physics, particles, derived, 31,
+    );
 }
 
 pub(super) fn remove(commands: &mut Commands, root: Entity) {

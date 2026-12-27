@@ -1,7 +1,7 @@
 //! Prepared lot D candidates; normal project commands own preview/apply/history.
 use crate::temporal::{
-    AbilityDefinition, CalendarEventDefinition, EncounterDefinition, SimulationDefinition,
-    TimedEffectDefinition,
+    AbilityDefinition, CalendarEventDefinition, EncounterDefinition, ProgressionDefinition,
+    SimulationDefinition, TimedEffectDefinition,
 };
 use crate::{GameplayDocument, GameplayError};
 use forge_core::EntityId;
@@ -96,6 +96,36 @@ impl GameplayDocument {
         } else {
             simulation.encounters.push(encounter);
         }
+        self.with_simulation_definition(Some(simulation))
+    }
+
+    pub fn with_progression_definition(
+        &self,
+        progression: Option<ProgressionDefinition>,
+    ) -> Result<Self, GameplayError> {
+        let mut simulation = self
+            .simulation
+            .clone()
+            .or_else(|| {
+                progression
+                    .as_ref()
+                    .map(|_| SimulationDefinition::default())
+            })
+            .ok_or_else(|| GameplayError::ActionRefused("gameplay rules are not enabled".into()))?;
+        simulation.progression = progression;
+        self.with_simulation_definition(Some(simulation))
+    }
+
+    /// Party combat stays inside the common simulation; no document field is added.
+    pub fn with_party_combat_definition(
+        &self,
+        party_combat: Option<crate::PartyCombatDefinition>,
+    ) -> Result<Self, GameplayError> {
+        let mut simulation = self
+            .simulation
+            .clone()
+            .ok_or_else(|| GameplayError::ActionRefused("gameplay rules are not enabled".into()))?;
+        simulation.party_combat = party_combat;
         self.with_simulation_definition(Some(simulation))
     }
 }

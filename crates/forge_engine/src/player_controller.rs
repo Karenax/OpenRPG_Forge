@@ -16,13 +16,70 @@ use bevy_rapier3d::{
         RapierContextEntityLink, ReadRapierContext, ShapeCastOptions,
     },
 };
-use forge_core::ContentHash;
+use forge_core::{
+    ContentHash,
+    player_preferences::{MovementKey, PlayerPreferences},
+};
 use forge_project::{PlayerControllerProfile, PlayerControllerProfileDocument};
 use std::{error::Error, fmt};
 
 const CAMERA_COLLISION_MARGIN_M: f32 = 0.05;
 /// Mouse-look sensitivity used by the shared source playable camera.
 pub const SOURCE_CAMERA_LOOK_RADIANS_PER_UNIT: f32 = 0.0022;
+
+/// Local player preferences, never part of the authored controller document.
+#[derive(Clone, Debug, Default, Resource)]
+pub struct LocalPlayerPreferences(PlayerPreferences);
+
+/// A player-settings modal blocks authored game shortcuts and movement.
+#[derive(Clone, Copy, Debug, Default, Resource)]
+pub struct PlayerSettingsOverlay(pub bool);
+
+impl LocalPlayerPreferences {
+    pub fn new(preferences: PlayerPreferences) -> Result<Self, String> {
+        preferences.validate()?;
+        Ok(Self(preferences))
+    }
+    #[must_use]
+    pub fn get(&self) -> &PlayerPreferences {
+        &self.0
+    }
+    pub fn set(&mut self, preferences: PlayerPreferences) -> Result<(), String> {
+        preferences.validate()?;
+        self.0 = preferences;
+        Ok(())
+    }
+}
+
+fn movement_key(key: MovementKey) -> KeyCode {
+    match key {
+        MovementKey::A => KeyCode::KeyA,
+        MovementKey::D => KeyCode::KeyD,
+        MovementKey::Q => KeyCode::KeyQ,
+        MovementKey::S => KeyCode::KeyS,
+        MovementKey::W => KeyCode::KeyW,
+        MovementKey::Z => KeyCode::KeyZ,
+        MovementKey::ArrowDown => KeyCode::ArrowDown,
+        MovementKey::ArrowLeft => KeyCode::ArrowLeft,
+        MovementKey::ArrowRight => KeyCode::ArrowRight,
+        MovementKey::ArrowUp => KeyCode::ArrowUp,
+    }
+}
+
+fn preferred_boom_distance(
+    current: f32,
+    maximum: f32,
+    limit: Option<f32>,
+    speed: f32,
+    seconds: f32,
+    reduce_motion: bool,
+) -> f32 {
+    if reduce_motion {
+        limit.unwrap_or(maximum).clamp(0.0, maximum)
+    } else {
+        resolve_boom_distance(current, maximum, limit, speed, seconds)
+    }
+}
 
 use crate::player_motion_extension::{PlayerMotionExtension, PlayerMotionPublication};
 
@@ -840,6 +897,7 @@ fn sample_player_input(
     mouse_motion: Option<Res<AccumulatedMouseMotion>>,
     focus: Res<PlayerInputFocus>,
     warmup: Option<Res<crate::ProfileWarmup>>,
+    preferences: Option<Res<LocalPlayerPreferences>>,
     mut pending: ResMut<PendingPlayerControlCommand>,
 ) {
     if !focus.0
@@ -857,9 +915,20 @@ fn sample_player_input(
     // frames without a fixed tick. A key mask preserves opposite-key intent.
     let mut held_keys = 0;
     let mut tap_keys = pending.queued_tap_keys;
-    for (index, code) in [KeyCode::KeyD, KeyCode::KeyA, KeyCode::KeyW, KeyCode::KeyS]
-        .into_iter()
-        .enumerate()
+    let defaults = PlayerPreferences::default();
+    let preferences = preferences
+        .as_deref()
+        .map_or(&defaults, LocalPlayerPreferences::get);
+    let movement = preferences.movement;
+    for (index, code) in [
+        movement.right,
+        movement.left,
+        movement.forward,
+        movement.backward,
+    ]
+    .map(movement_key)
+    .into_iter()
+    .enumerate()
     {
         let bit = 1 << index;
         if keyboard.pressed(code) {
@@ -873,7 +942,8 @@ fn sample_player_input(
         move_axis: axis,
         sprint: keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight),
         jump: keyboard.just_pressed(KeyCode::Space),
-        look_delta: mouse_motion.map_or(Vec2::ZERO, |motion| motion.delta),
+        look_delta: mouse_motion.map_or(Vec2::ZERO, |motion| motion.delta)
+            * (f32::from(preferences.sensitivity_percent) / 100.0),
         toggle_camera: keyboard.just_pressed(KeyCode::KeyV),
     };
     let held_axis = movement_axis_for_keys(held_keys);
@@ -1022,6 +1092,7 @@ pub fn observe_player_controller(
 fn update_player_camera(
     fixed_time: Res<Time<Fixed>>,
     profile: Res<PlayerRuntimeProfile>,
+    preferences: Option<Res<LocalPlayerPreferences>>,
     bindings: Res<PlayerRuntimeBindings>,
     rapier: ReadRapierContext,
     mut snapshot: ResMut<PlayerRuntimeSnapshot>,
@@ -1114,12 +1185,15 @@ fn update_player_camera(
             } else {
                 snapshot.camera_query_succeeded = false;
             }
-            rig.boom_distance_m = resolve_boom_distance(
+            rig.boom_distance_m = preferred_boom_distance(
                 rig.boom_distance_m,
                 camera_profile.third_person_distance_m,
                 collision_limit,
                 camera_profile.recovery_speed_mps,
                 fixed_time.timestep().as_secs_f32(),
+                preferences
+                    .as_deref()
+                    .is_some_and(|preferences| preferences.get().reduce_motion),
             );
             let pose = third_person_pose(player_center, capsule_half_height, *rig, camera_profile);
             camera_transform.set_if_neq(
@@ -1387,6 +1461,39 @@ mod tests {
             Err(PlayerControlCommandError::NonFiniteMoveAxis)
         );
         assert_eq!(pending.drain_tick().1.move_axis, Vec2::X);
+    }
+
+    #[test]
+    fn interactive_sampling_uses_local_remap_and_preserves_menu_keys() {
+        let mut app = test_app_with_interactive_input(test_profile(), Vec3::ZERO, true);
+        app.insert_resource(ButtonInput::<KeyCode>::default());
+        let mut preferences = PlayerPreferences::default();
+        preferences.movement.forward = MovementKey::Z;
+        app.insert_resource(LocalPlayerPreferences::new(preferences).unwrap());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyZ);
+        app.world_mut().run_schedule(PreUpdate);
+        let (_, sampled) = app
+            .world_mut()
+            .resource_mut::<PendingPlayerControlCommand>()
+            .drain_tick();
+        assert_eq!(sampled.move_axis, Vec2::Y);
+        assert_ne!(movement_key(MovementKey::Z), KeyCode::Escape);
+        assert_ne!(movement_key(MovementKey::Z), KeyCode::F2);
+    }
+
+    #[test]
+    fn reduced_motion_skips_slow_camera_boom_recovery_without_crossing_collisions() {
+        assert_eq!(
+            preferred_boom_distance(1.0, 5.0, None, 2.0, 0.1, true).to_bits(),
+            5.0_f32.to_bits()
+        );
+        assert_eq!(
+            preferred_boom_distance(1.0, 5.0, Some(2.0), 2.0, 0.1, true).to_bits(),
+            2.0_f32.to_bits()
+        );
+        assert!((preferred_boom_distance(1.0, 5.0, None, 2.0, 0.1, false) - 1.2).abs() < 1.0e-5);
     }
 
     #[test]

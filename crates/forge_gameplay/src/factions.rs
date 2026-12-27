@@ -35,10 +35,22 @@ pub struct FactionRelation {
 #[serde(deny_unknown_fields)]
 pub struct FactionsDefinition {
     pub version: u32,
+    /// Only factions explicitly opted in by the author may pursue a witness's aggressor.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pursuit: BTreeMap<EntityId, PursuitPolicy>,
     pub factions: Vec<FactionDefinition>,
     pub memberships: BTreeMap<EntityId, EntityId>,
     pub relations: Vec<FactionRelation>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PursuitPolicy {
+    pub hostility_at_or_below: i16,
+    pub memory_ms: u32,
+}
+
+pub const MAX_PURSUIT_MEMORY_MS: u32 = 60_000;
 
 /// Trusted engine observation, like the existing contact and visibility inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,13 +119,23 @@ impl FactionsDefinition {
         document: &GameplayDocument,
         identities: &mut BTreeSet<EntityId>,
     ) -> Result<(), GameplayError> {
-        if self.version != 1
+        if self.version != if self.pursuit.is_empty() { 1 } else { 2 }
             || self.factions.is_empty()
             || self.factions.len() > MAX_FACTIONS
             || self.memberships.len() > crate::MAX_GAMEPLAY_ENTRIES
             || self.relations.len() > MAX_FACTIONS * MAX_FACTIONS
         {
             return Err(invalid("unsupported version or definition quota exceeded"));
+        }
+        for (group, policy) in &self.pursuit {
+            if self
+                .faction(*group)
+                .is_none_or(|f| f.perception_range_m <= 0.0)
+                || !(MIN_RELATION..0).contains(&policy.hostility_at_or_below)
+                || policy.memory_ms > MAX_PURSUIT_MEMORY_MS
+            {
+                return Err(invalid(format!("invalid pursuit policy for {group}")));
+            }
         }
         for faction in &self.factions {
             if !identities.insert(faction.id) {

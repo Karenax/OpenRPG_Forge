@@ -1,11 +1,24 @@
 //! Reviewed pin replacement, never an implicit reload of authored placements.
 use super::{SendCommand, edit, head};
 use forge_assets::asset_browser::AssetBrowser;
-use forge_core::EntityId;
+use forge_core::{ContentHash, EntityId};
 use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
 
 mod request;
+
+const CHOOSE_MODEL: &str = "Choisir le modèle de remplacement dans Modèles.";
+
+fn selected_target(target: &str) -> Option<&str> {
+    (!target.trim().is_empty()).then_some(target)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReplacementScope {
+    summary: String,
+    source_revision: ContentHash,
+    target_revision: ContentHash,
+}
 
 #[component]
 pub(super) fn ReplacementControls(
@@ -19,6 +32,15 @@ pub(super) fn ReplacementControls(
 ) -> impl IntoView {
     let matching = RwSignal::new(false);
     let remove_physics = RwSignal::new(false);
+    let attested = Memo::new(move |_| {
+        state.with(|state| {
+            state
+                .as_ref()
+                .and_then(|state| state.zone_head.as_ref())
+                .and_then(|head| super::super::placements::derived_pin(head, id))
+                .is_some()
+        })
+    });
     let physical_source = Memo::new(move |_| {
         state.with(|state| {
             state
@@ -32,34 +54,54 @@ pub(super) fn ReplacementControls(
                 })
         })
     });
+    let scope = Memo::new(move |_| {
+        let target = selected.get();
+        let include_matching = matching.get();
+        state.with(|state| {
+            catalog.with(|catalog| {
+                replacement_scope(
+                    state.as_ref(),
+                    catalog.as_ref(),
+                    id,
+                    &target,
+                    include_matching,
+                )
+            })
+        })
+    });
     view! {
-        <details><summary>"Remplacer la référence d’asset"</summary>
-            <p>"Choisir le nouvel asset dans le catalogue. Position, rotation, échelle, nom et identifiant restent inchangés. Aucun ajustement automatique du pivot ou des dimensions."</p>
+        <details><summary>"Remplacer le modèle"</summary>
+            <output aria-live="polite">{move || match scope.get() {
+                Ok(Some(scope)) => scope.summary,
+                Ok(None) => CHOOSE_MODEL.into(),
+                Err(error) => format!("Remplacement indisponible. {error}"),
+            }}</output>
+            <p>"Le nouveau modèle reprend le nom, la position, la rotation et l’échelle de l’objet placé. Vérifier son encombrement dans l’aperçu."</p>
+            <Show when=move || attested.get()>
+                <p class="authoring-hint">"Cet objet conserve des ancres attestées du Vault. Le remplacement est indisponible ; retirez l’objet, puis placez le nouveau modèle."</p>
+            </Show>
             <label><input type="checkbox" prop:checked=move || matching.get()
                 on:change=move |ev| matching.set(event_target_checked(&ev))/>
-                "Inclure les objets de cette zone portant exactement la même référence (256 maximum)"</label>
+                "Inclure les objets de même révision, physique, effets et éclairage (256 maximum)"</label>
             <Show when=move ||physical_source.get()>
                 <label><input type="checkbox" prop:checked=move ||remove_physics.get()
                     on:change=move |ev| remove_physics.set(event_target_checked(&ev))/>
-                    "Retirer les données physiques, d’effet et d’éclairage"</label>
-                <p>"Les références précédentes seront conservées dans l’historique pour Annuler."</p>
+                    "Retirer les réglages de physique, d’effets et d’éclairage"</label>
             </Show>
-            <output aria-live="polite">{move || {
-                let include_matching = matching.get();
-                let target = selected.get();
-                state.with(|state| catalog.with(|catalog| {
-                    replacement_scope(state.as_ref(), catalog.as_ref(), id, &target, include_matching)
-                        .unwrap_or_else(|error| error)
-                }))
-            }}</output>
-            <p>"Un objet verrouillé fait refuser tout le remplacement. Examiner l’aperçu avant Appliquer ; une seule annulation restaure les références précédentes."</p>
-            <button disabled=locked on:click=move |_| {
+            {move || scope.get().ok().flatten().map(|scope| view! {
+                <details><summary>"Révisions des modèles"</summary>
+                    <p class="forge-wrap-content">{format!("Modèle actuel · SHA-256 {}", scope.source_revision)}</p>
+                    <p class="forge-wrap-content">{format!("Nouveau modèle · SHA-256 {}", scope.target_revision)}</p>
+                </details>
+            })}
+            <button disabled=move || locked || attested.get() || selected.with(|target| selected_target(target).is_none()) on:click=move |_| {
                 let setup = (|| {
+                    let name = selected.get_untracked();
+                    let target = selected_target(&name).ok_or(CHOOSE_MODEL)?;
                     let original = head(state.get_untracked())?;
                     let placements = super::super::objects::matching(&original,id)?;
-                    let source = placements.iter().find(|p| p.id == id).ok_or("Objet absent")?;
-                    let name = selected.get_untracked();
-                    let browser = super::super::catalog::resolve(catalog.get_untracked().as_ref(), &name)?;
+                    let source = placements.iter().find(|p| p.id == id).ok_or("L’objet a quitté la zone.")?;
+                    let browser = super::super::catalog::resolve(catalog.get_untracked().as_ref(), target)?;
                     let reference = browser.reference();
                     let action = request::prepare(&placements, source, reference,
                         matching.get_untracked(), remove_physics.get_untracked())?;
@@ -80,13 +122,14 @@ pub(super) fn ReplacementControls(
                     let result = checked.and_then(|()| {
                         browser.still_available()?;
                         if head(state.get_untracked())?.content_hash()? != hash {
-                            return Err("Zone modifiée ; recommencer l’examen du remplacement".into());
+                            return Err("La zone a changé. Prévisualiser de nouveau le remplacement.".into());
                         }
                         Ok(request)
                     });
                     on_command.run(result);
                 });
-            }>"Prévisualiser le remplacement par l’asset du catalogue"</button>
+            }>"Prévisualiser le remplacement"</button>
+            <p>"Appliquer pour confirmer. Une annulation restaure les modèles précédents."</p>
         </details>
     }
 }
@@ -98,20 +141,29 @@ fn replacement_scope(
     id: EntityId,
     target: &str,
     include_matching: bool,
-) -> Result<String, String> {
+) -> Result<Option<ReplacementScope>, String> {
+    let Some(target) = selected_target(target) else {
+        return Ok(None);
+    };
     let head = state
         .and_then(|state| state.zone_head.as_ref())
-        .ok_or("Ouvrir une zone contenant des objets")?;
+        .ok_or("Ouvrir une zone contenant des objets.")?;
     let placements = super::super::objects::matching(head, id)?;
     let source = placements
         .iter()
         .find(|p| p.id == id)
-        .ok_or("Objet absent")?;
-    let reference = super::super::catalog::resolve(catalog, target)?.reference();
-    let source_name = super::super::catalog::entries(catalog)
-        .into_iter()
+        .ok_or("L’objet a quitté la zone.")?;
+    let model = super::super::catalog::resolve(catalog, target)?;
+    let reference = model.reference();
+    let entries = super::super::catalog::entries(catalog);
+    let source_name = entries
+        .iter()
         .find(|entry| entry.reference == (source.asset_id, source.asset_hash))
-        .map_or_else(|| source.asset_id.to_string(), |entry| entry.label);
+        .map_or_else(|| source.name.clone(), super::super::catalog::display_label);
+    let target_name = entries
+        .iter()
+        .find(|entry| entry.id == target)
+        .map_or_else(|| model.label(target), super::super::catalog::display_label);
     let (count, locked) = placements
         .iter()
         .filter(|p| p.id == id || (include_matching && request::same_reference(p, source)))
@@ -119,16 +171,51 @@ fn replacement_scope(
             (count + 1, locked + usize::from(p.locked))
         });
     let warning = if reference == (source.asset_id, source.asset_hash) {
-        " · Choisir une référence différente : cible déjà utilisée."
+        " Cet objet utilise déjà cette révision. Choisir un autre modèle."
     } else if locked > 0 {
-        " · Remplacement refusé tant que ces objets restent verrouillés."
+        " Déverrouiller les objets concernés avant de les remplacer."
     } else if count > 256 {
-        " · Lot supérieur à 256 : limiter le remplacement à un objet."
+        " Plus de 256 objets sont concernés. Limiter le remplacement à cet objet."
     } else {
-        " · Aucun changement avant examen puis application."
+        ""
     };
-    Ok(format!(
-        "Source : {source_name} (SHA-256 {}). Cible : {target} (SHA-256 {}). {count} objet(s) concerné(s), {locked} verrouillé(s).{warning}",
-        source.asset_hash, reference.1
-    ))
+    let objects = if count == 1 {
+        "objet concerné"
+    } else {
+        "objets concernés"
+    };
+    let locked_label = if locked == 1 {
+        "verrouillé"
+    } else {
+        "verrouillés"
+    };
+    Ok(Some(ReplacementScope {
+        summary: format!(
+            "« {source_name} » → « {target_name} ». {count} {objects}, {locked} {locked_label}.{warning}"
+        ),
+        source_revision: source.asset_hash,
+        target_revision: reference.1,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_selection_never_performs_a_catalog_lookup() {
+        let id = EntityId::deterministic("replacement-target-required");
+        for empty in ["", "  "] {
+            assert!(selected_target(empty).is_none());
+            assert!(matches!(
+                replacement_scope(None, None, id, empty, true),
+                Ok(None)
+            ));
+        }
+        assert_eq!(selected_target("known-model"), Some("known-model"));
+        assert!(
+            matches!(replacement_scope(None, None, id, "known-model", false),
+            Err(error) if error == "Ouvrir une zone contenant des objets.")
+        );
+    }
 }

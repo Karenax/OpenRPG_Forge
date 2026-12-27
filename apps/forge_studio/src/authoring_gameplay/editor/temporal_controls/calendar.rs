@@ -120,6 +120,7 @@ fn ClockControls(state: RwSignal<Option<AuthoringState>>, send: Callback<Edit>) 
         duration: RwSignal::new("1000".into()),
     };
     let clock_notice = super::super::draft::bind(
+        "editor.temporal_controls.calendar.1",
         move || {
             let clock = document(state)
                 .and_then(|source| source.simulation)
@@ -169,6 +170,7 @@ fn EventControls(state: RwSignal<Option<AuthoringState>>, send: Callback<Edit>) 
         period: RwSignal::new("1".into()),
     };
     let draft_notice_fields_selected = super::super::draft::bind(
+        "editor.temporal_controls.calendar.2",
         move || {
             let selected = fields.selected.get();
             let source = super::super::draft::records(state, &selected);

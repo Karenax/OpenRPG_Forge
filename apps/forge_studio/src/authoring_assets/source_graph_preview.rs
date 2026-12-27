@@ -2,7 +2,12 @@
 //! Source mounting never falls back to ordinary PBR.
 use super::source_graph_draw_probe as probe;
 use super::source_graph_runtime::{self, RuntimePolicy, SourceClock};
+use crate::asset_library_protocol::{
+    VaultAttestationReport, VaultAttestationReportState, VaultAttestedAnchorReport,
+    VaultTrustedAnchorWire,
+};
 use bevy::{camera::Exposure, diagnostic::FrameCount, ecs as bevy_ecs, prelude::*};
+use forge_engine::source_graph::SourceGraphDerivedRecordAnchor;
 use forge_engine::{source_graph_context, source_graph_mount, source_graph_route};
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -20,6 +25,7 @@ enum Request {
         Vec<u8>,
         Option<super::source_graph_physics::SourcePhysicsPayload>,
         Option<Box<super::source_graph_particles::SourceParticlePayload>>,
+        Option<VaultAttestationReport>,
     ),
     Clear,
 }
@@ -38,6 +44,7 @@ struct Active {
     framed_eye: Option<Vec3>,
     framed: bool,
     exposure: Option<PreviewExposure>,
+    attested: bool,
 }
 
 /// Reversible inspection exposure owned by one active preview.
@@ -86,6 +93,7 @@ pub(super) fn submit(
     bytes: Vec<u8>,
     physics: Option<super::source_graph_physics::SourcePhysicsPayload>,
     particles: Option<super::source_graph_particles::SourceParticlePayload>,
+    attestations: Option<VaultAttestationReport>,
 ) {
     REQUEST.with(|r| {
         r.replace(Some(Request::Show(
@@ -93,6 +101,7 @@ pub(super) fn submit(
             bytes,
             physics,
             particles.map(Box::new),
+            attestations,
         )))
     });
 }
@@ -128,6 +137,7 @@ fn mount(
     bytes: &[u8],
     physics: Option<&super::source_graph_physics::SourcePhysicsPayload>,
     particles: Option<&super::source_graph_particles::SourceParticlePayload>,
+    attestations: Option<&VaultAttestationReport>,
 ) -> Result<Active, String> {
     let offset = Vec3::new(0., 1024., 0.);
     let transform = Transform::from_translation(offset);
@@ -138,6 +148,12 @@ fn mount(
     let basis = source_graph_context::ObjectBasis::from_document(glb.document())?
         .ok_or("Conversion de coordonnées source absente de l’aperçu")?;
     let policy = policy(basis, offset)?;
+    let anchors = admitted_record_anchors(id, bytes, attestations)?;
+    let mask_sampler = if anchors.is_some() {
+        source_graph_mount::attested_mask_sampler(&glb)?
+    } else {
+        None
+    };
     let clock = world
         .get_resource::<SourceClock>()
         .copied()
@@ -161,35 +177,39 @@ fn mount(
             Name::new(format!("Aperçu temporaire source · {id}")),
         ))
         .id();
-    let result = source_graph_mount::mount(
-        world,
-        source_graph_mount::SourceSceneMount {
-            root,
-            carrier: bytes,
-            selected_scene: None,
-            target_world_from_root: transform.to_matrix(),
-            frame: &frame,
-            ordinary: BTreeMap::new(),
-            physics,
-            particles,
-            contacts: contacts.as_ref(),
-            shadow_layer: 31,
-        },
-    )
-    .and_then(|host| host.ok_or_else(|| "Déclaration source absente au montage".to_owned()))
-    .and_then(|host| {
-        // A camera-driven LOD may hide every level at the current overview
-        // distance. Probe the declared highest-detail level instead, so the
-        // first reveal is independent of the camera position. The visible
-        // scene still follows the LOD driver after it is revealed.
-        let probe_parts = host.probe_primitives(world);
-        let parts = (!probe_parts.is_empty()).then_some(probe_parts);
-        source_graph_runtime::retain(world, host, policy).map_err(|failure| {
-            failure.host.rollback_unpublished(world);
-            failure.reason
-        })?;
-        Ok(parts)
-    });
+    let request = source_graph_mount::SourceSceneMount {
+        root,
+        carrier: bytes,
+        selected_scene: None,
+        target_world_from_root: transform.to_matrix(),
+        frame: &frame,
+        ordinary: BTreeMap::new(),
+        physics,
+        particles,
+        contacts: contacts.as_ref(),
+        shadow_layer: 31,
+    };
+    let mounted = match anchors {
+        Some(ref anchors) => {
+            source_graph_mount::mount_with_derived_anchors(world, request, anchors, mask_sampler)
+        }
+        None => source_graph_mount::mount(world, request),
+    };
+    let result = mounted
+        .and_then(|host| host.ok_or_else(|| "Déclaration source absente au montage".to_owned()))
+        .and_then(|host| {
+            // A camera-driven LOD may hide every level at the current overview
+            // distance. Probe the declared highest-detail level instead, so the
+            // first reveal is independent of the camera position. The visible
+            // scene still follows the LOD driver after it is revealed.
+            let probe_parts = host.probe_primitives(world);
+            let parts = (!probe_parts.is_empty()).then_some(probe_parts);
+            source_graph_runtime::retain(world, host, policy).map_err(|failure| {
+                failure.host.rollback_unpublished(world);
+                failure.reason
+            })?;
+            Ok(parts)
+        });
     let parts = result.inspect_err(|_| {
         world.despawn(root);
     })?;
@@ -203,7 +223,74 @@ fn mount(
         framed_eye: None,
         framed: false,
         exposure: None,
+        attested: anchors.is_some(),
     })
+}
+
+/// Bind native-admitted anchors to the exact previewed card and carrier.
+///
+/// A report from another card, another model hash or another contract revision
+/// is refused instead of falling back to the legacy route. An absent report
+/// keeps the existing route unchanged.
+fn admitted_record_anchors(
+    id: &str,
+    bytes: &[u8],
+    attestations: Option<&VaultAttestationReport>,
+) -> Result<Option<Vec<SourceGraphDerivedRecordAnchor>>, String> {
+    let Some(report) = attestations else {
+        return Ok(None);
+    };
+    match report.state {
+        VaultAttestationReportState::Absent => Ok(None),
+        VaultAttestationReportState::AttestedByRegistryPin => {
+            if report.schema_version
+                != crate::asset_library_protocol::VAULT_ATTESTATION_REPORT_SCHEMA_VERSION
+            {
+                return Err("Version de projection d’attestations inattendue".into());
+            }
+            if report.asset_id != id {
+                return Err("Ancres attestées liées à une autre fiche".into());
+            }
+            if report.model_sha256 != Some(forge_core::bytes_sha256(bytes)) {
+                return Err("Ancres attestées liées à un autre modèle".into());
+            }
+            if report.contract_revision != crate::asset_attestation_contract::CONTRACT_REVISION {
+                return Err(
+                    "Contrat d’attestation différent de celui attendu par le Studio".into(),
+                );
+            }
+            if report.entries.is_empty() {
+                return Err("Attestation admise sans ancre".into());
+            }
+            report
+                .entries
+                .iter()
+                .map(record_anchor)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        }
+    }
+}
+
+fn record_anchor(
+    entry: &VaultAttestedAnchorReport,
+) -> Result<SourceGraphDerivedRecordAnchor, String> {
+    use forge_assets::source_graph_bundle::derived_texture_bindings::DerivedTextureFamily;
+    match (entry.family, &entry.anchor) {
+        (DerivedTextureFamily::NormalPair, VaultTrustedAnchorWire::NormalPair(anchor)) => {
+            Ok(SourceGraphDerivedRecordAnchor::NormalPair {
+                record_index: entry.record_index,
+                anchor: anchor.clone(),
+            })
+        }
+        (DerivedTextureFamily::Mask, VaultTrustedAnchorWire::Mask(anchor)) => {
+            Ok(SourceGraphDerivedRecordAnchor::Mask {
+                record_index: entry.record_index,
+                anchor: anchor.clone(),
+            })
+        }
+        _ => Err("Famille et ancre attestées incohérentes".into()),
+    }
 }
 
 impl Active {
@@ -300,9 +387,11 @@ impl Active {
             >= PREVIEW_FRAMING_TIMEOUT_FRAMES;
         if reached || timed_out {
             self.framed = true;
-            super::preview_status(
-                "Aperçu source dessiné. Inspectez le modèle avec la rotation et le zoom.",
-            );
+            super::preview_status(if self.attested {
+                "Aperçu source dessiné avec les ancres attestées du Vault ; rendu non qualifié."
+            } else {
+                "Aperçu source dessiné. Inspectez le modèle avec la rotation et le zoom."
+            });
         }
     }
 }
@@ -313,11 +402,20 @@ pub(super) fn update(world: &mut World) {
         if let Some(previous) = active.take() {
             previous.retire(world);
         }
-        if let Request::Show(id, bytes, physics, particles) = request {
+        if let Request::Show(id, bytes, physics, particles, attestations) = request {
             let particles = particles.map(|payload| *payload);
-            match mount(world, &id, &bytes, physics.as_ref(), particles.as_ref()) {
+            match mount(
+                world,
+                &id,
+                &bytes,
+                physics.as_ref(),
+                particles.as_ref(),
+                attestations.as_ref(),
+            ) {
                 Ok(preview) => {
-                    super::preview_status(if preview.parts.is_some() {
+                    super::preview_status(if preview.attested {
+                        "Ancres attestées admises ; vérification du rendu de l’aperçu…"
+                    } else if preview.parts.is_some() {
                         "Vérification du rendu de l’aperçu…"
                     } else {
                         "Scène source chargée ; l’aperçu de cette scène requiert un contrôle des niveaux de détail ou des effets."

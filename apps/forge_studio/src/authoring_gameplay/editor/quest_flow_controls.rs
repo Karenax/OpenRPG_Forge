@@ -2,7 +2,8 @@
 use super::{Edit, edit, id};
 use forge_core::{EntityId, canonical_json_sha256};
 use forge_gameplay::{
-    Condition, CreatorSurface, GameplayDocument, QuestConsumption, QuestFlow, QuestSolution,
+    Condition, CreatorSurface, GameplayDocument, QuestConsumption, QuestFlow, QuestScope,
+    QuestSolution,
 };
 use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
@@ -12,6 +13,7 @@ use std::collections::BTreeSet;
 struct Fields {
     quest: RwSignal<String>,
     solutions: RwSignal<Vec<QuestSolution>>,
+    scope: RwSignal<String>,
     prerequisites: RwSignal<BTreeSet<EntityId>>,
     available: RwSignal<String>,
     active: RwSignal<String>,
@@ -21,7 +23,9 @@ struct Fields {
     failure_value: RwSignal<String>,
     failure_comparison: RwSignal<String>,
     name: RwSignal<String>,
+    condition_kind: RwSignal<String>,
     variable: RwSignal<String>,
+    door: RwSignal<String>,
     value: RwSignal<String>,
     comparison: RwSignal<String>,
     item: RwSignal<String>,
@@ -29,24 +33,73 @@ struct Fields {
     legacy_solution: RwSignal<String>,
 }
 
+fn destructible_door(object: &forge_gameplay::ObjectDefinition) -> bool {
+    matches!(object.kind, forge_gameplay::ObjectKind::Door { .. })
+        && object.physics.break_energy_j.is_some()
+}
+
 impl Fields {
+    fn reset_solution(self) {
+        self.name.set("Nouvelle solution".into());
+        self.condition_kind.set("always".into());
+        self.variable.set(String::new());
+        self.door.set(String::new());
+        self.value.set("true".into());
+        self.comparison.set("equal".into());
+        self.item.set(String::new());
+        self.quantity.set("1".into());
+    }
+
     fn prepare_solution(self, document: &GameplayDocument) -> Result<QuestSolution, String> {
-        let variable = self.variable.get_untracked();
-        let condition = if variable.is_empty() {
-            Condition::Always
-        } else {
-            let variable = id(&variable)?;
-            Condition::Variable {
-                variable,
-                comparison: super::variable_value_field::parse_comparison(
-                    &self.comparison.get_untracked(),
-                )?,
-                value: super::dialogue_controls::variable_value(
-                    document,
-                    variable,
-                    &self.value.get_untracked(),
-                )?,
+        let quest = id(&self.quest.get_untracked())?;
+        if document.quest(quest).is_none() {
+            return Err("Choisissez une quête de cette carte.".into());
+        }
+        let condition = match self.condition_kind.get_untracked().as_str() {
+            "always" => Condition::Always,
+            "exclusive_item" => {
+                let present = id(&self.variable.get_untracked())?;
+                let absent = id(&self.door.get_untracked())?;
+                if present == absent
+                    || document.item(present).is_none()
+                    || document.item(absent).is_none()
+                {
+                    return Err("Choisissez deux objets différents de cette carte.".into());
+                }
+                Condition::All {
+                    conditions: vec![
+                        Condition::HasItem {
+                            item: present,
+                            quantity: 1,
+                        },
+                        Condition::LacksItem { item: absent },
+                    ],
+                }
             }
+            "variable" => {
+                let variable = id(&self.variable.get_untracked())?;
+                Condition::Variable {
+                    variable,
+                    comparison: super::variable_value_field::parse_comparison(
+                        &self.comparison.get_untracked(),
+                    )?,
+                    value: super::dialogue_controls::variable_value(
+                        document,
+                        variable,
+                        &self.value.get_untracked(),
+                    )?,
+                }
+            }
+            "door" => {
+                let door = id(&self.door.get_untracked())?;
+                if !document.surface_visible(CreatorSurface::Objects)
+                    || !document.object(door).is_some_and(destructible_door)
+                {
+                    return Err("Choisissez une porte destructible de cette carte.".into());
+                }
+                Condition::ObjectDestroyed { object: door }
+            }
+            _ => return Err("Choisissez une condition pour cette solution.".into()),
         };
         let item = self.item.get_untracked();
         let consume = if item.is_empty() {
@@ -119,6 +172,11 @@ impl Fields {
             }
             let flow = QuestFlow {
                 quest,
+                scope: if self.scope.get_untracked() == "personal" {
+                    QuestScope::Personal
+                } else {
+                    QuestScope::Group
+                },
                 prerequisites,
                 solutions: self.solutions.get_untracked(),
                 failure_condition,
@@ -145,6 +203,7 @@ fn initial_flow(document: &GameplayDocument, quest: EntityId) -> Option<QuestFlo
     let definition = document.quest(quest)?;
     Some(QuestFlow {
         quest,
+        scope: QuestScope::Group,
         prerequisites: vec![],
         solutions: vec![QuestSolution {
             id: EntityId::deterministic(format!("legacy-quest-solution/{quest}")),
@@ -176,9 +235,12 @@ pub(super) fn QuestFlowControls(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
+    let navigation = super::super::navigation::GameplayNavigation::context();
+    let documents = use_context::<crate::authoring_documents::DocumentNavigation>();
     let fields = Fields {
-        quest: RwSignal::new(String::new()),
+        quest: navigation.quest,
         solutions: RwSignal::new(vec![]),
+        scope: RwSignal::new("group".into()),
         prerequisites: RwSignal::new(BTreeSet::new()),
         available: RwSignal::new(String::new()),
         active: RwSignal::new(String::new()),
@@ -188,7 +250,9 @@ pub(super) fn QuestFlowControls(
         failure_value: RwSignal::new("false".into()),
         failure_comparison: RwSignal::new("equal".into()),
         name: RwSignal::new("Nouvelle solution".into()),
+        condition_kind: RwSignal::new("always".into()),
         variable: RwSignal::new(String::new()),
+        door: RwSignal::new(String::new()),
         value: RwSignal::new("true".into()),
         comparison: RwSignal::new("equal".into()),
         item: RwSignal::new(String::new()),
@@ -202,6 +266,7 @@ pub(super) fn QuestFlowControls(
             .and_then(|head| head.corrections.gameplay.map(|document| *document))
     };
     let draft_notice = super::draft::bind(
+        "editor.quest_flow_controls.1",
         move || {
             let quest = fields.quest.get();
             let current = document().and_then(|document| {
@@ -213,6 +278,7 @@ pub(super) fn QuestFlowControls(
         },
         vec![
             super::draft::Field::new(fields.solutions),
+            super::draft::Field::new(fields.scope),
             super::draft::Field::new(fields.prerequisites),
             super::draft::Field::new(fields.available),
             super::draft::Field::new(fields.active),
@@ -228,8 +294,11 @@ pub(super) fn QuestFlowControls(
             super::draft::Field::new(fields.item),
             super::draft::Field::new(fields.quantity),
             super::draft::Field::new(fields.legacy_solution),
+            super::draft::Field::new(fields.condition_kind),
+            super::draft::Field::new(fields.door),
         ],
         move || {
+            fields.reset_solution();
             if let Some(flow) = document().and_then(|document| {
                 id(&fields.quest.get())
                     .ok()
@@ -241,6 +310,11 @@ pub(super) fn QuestFlowControls(
                         .map_or_else(String::new, |solution| solution.id.to_string()),
                 );
                 fields.solutions.set(flow.solutions);
+                let scope = match flow.scope {
+                    QuestScope::Group => "group",
+                    QuestScope::Personal => "personal",
+                };
+                fields.scope.set(scope.into());
                 fields
                     .prerequisites
                     .set(flow.prerequisites.into_iter().collect());
@@ -265,25 +339,44 @@ pub(super) fn QuestFlowControls(
                     });
                 } else {
                     fields.failure_variable.set(String::new());
+                    fields.failure_value.set("false".into());
                     fields.failure_comparison.set("equal".into());
                 }
+            } else {
+                fields.solutions.set(Vec::new());
+                fields.legacy_solution.set(String::new());
+                fields.scope.set("group".into());
+                fields.prerequisites.set(BTreeSet::new());
+                fields.available.set(String::new());
+                fields.active.set(String::new());
+                fields.completed.set(String::new());
+                fields.failed.set(String::new());
+                fields.failure_variable.set(String::new());
+                fields.failure_value.set("false".into());
+                fields.failure_comparison.set("equal".into());
             }
         },
     );
-    let preview_send = draft_notice.submitter_for(send, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let preview_send = draft_notice.submitter_for(send, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
+    let drafts = expect_context::<crate::authoring_controls::DraftRegistry>();
+    let profile_visible =
+        move || document().is_some_and(|source| source.surface_visible(CreatorSurface::Quests));
     let disabled = move || {
-        busy.get()
+        !profile_visible()
+            || busy.get()
             || state
                 .get()
                 .is_none_or(|state| state.zone_head.is_none() || state.playtest_hash.is_some())
     };
     view! {
-        <Show when=move ||document().is_some_and(|document|document.surface_visible(CreatorSurface::Quests))>
-            <details class="creator-quest-flow"><summary>"Solutions et journal de quête"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
-                <label>"Quête"<select prop:value=move ||fields.quest.get() on:change=move |event|fields.quest.set(event_target_value(&event))><option value="">"Choisir une quête"</option>{move ||document().map(|document|document.quests.into_iter().map(|quest|view!{<option value=quest.id.to_string()>{quest.name}</option>}).collect_view())}</select></label>
+        <Show when=move || profile_visible() || drafts.is_dirty_for(&["editor.quest_definition_controls.", "editor.quest_flow_controls."])>
+            <Show when=move || !profile_visible()><p role="status">"Brouillon conservé en lecture seule. Réactivez cet outil dans le profil pour le modifier."</p></Show>
+            <details class="creator-quest-flow" open=move ||documents.is_some_and(|documents|documents.active.get()==crate::authoring_documents::DocumentKind::Quest)><summary>"Solutions et journal de quête"</summary><h2 id="gameplay-quest-heading" tabindex="-1">{move ||document().and_then(|document|id(&fields.quest.get()).ok().and_then(|id|document.quest(id).map(|quest|quest.name.clone()))).unwrap_or_else(||"Choisir une quête".into())}</h2><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
+                <label>"Quête"<select prop:value=move ||fields.quest.get() on:change=move |event|{navigation.clear_reply_return();fields.quest.set(event_target_value(&event));}><option value="">"Choisir une quête"</option>{move ||document().map(|document|document.quests.into_iter().map(|quest|view!{<option value=quest.id.to_string()>{quest.name}</option>}).collect_view())}</select></label>
                 <super::quest_definition_controls::QuestDefinitionControls state=state busy=busy selected=fields.quest send=send/>
-                <p>"Les solutions partagent la récompense définie sur la quête. Une seule solution peut être validée pendant une partie."</p>
+                <p>"Toutes les solutions utilisent la récompense définie sur la quête."</p>
+                <label>"Portée de la progression"<select prop:value=move ||fields.scope.get() on:change=move |event|fields.scope.set(event_target_value(&event))><option value="group">"Groupe — journal et progression partagés"</option><option value="personal">"Personnelle — progression et récompense par joueur"</option></select></label>
                 <ul>{move ||fields.solutions.get().into_iter().map(|solution| {
                     let key=solution.id;
                     let description=document().map_or_else(String::new,|document| {
@@ -297,10 +390,35 @@ pub(super) fn QuestFlowControls(
                     }/></label>{description}<button on:click=move |_|fields.solutions.update(|solutions|solutions.retain(|entry|entry.id!=key))>"Retirer de la préparation"</button></li>}
                 }).collect_view()}</ul>
                 <label>"Nom de la solution"<input prop:value=move ||fields.name.get() on:input=move |event|fields.name.set(event_target_value(&event))/></label>
-                <label>"Variable requise"<select prop:value=move ||fields.variable.get() on:change=move |event|fields.variable.set(event_target_value(&event))><option value="">"Aucune condition de variable"</option>{move ||document().and_then(|document|document.narrative).map(|narrative|narrative.variables.into_iter().map(|variable|view!{<option value=variable.id.to_string()>{variable.name}</option>}).collect_view())}</select></label>
-                <Show when=move ||!fields.variable.get().is_empty()>
-                    <super::variable_value_field::ComparisonField value=fields.comparison label="Comparaison de la solution"/>
-                    <super::variable_value_field::VariableValueField state=state selected=fields.variable value=fields.value label="Valeur attendue"/>
+                <label>"Condition de la nouvelle solution"
+                    <select prop:value=move ||fields.condition_kind.get() on:change=move |event|fields.condition_kind.set(event_target_value(&event))>
+                        <option value="always">"Sans condition"</option>
+                        <option value="variable">"Variable"</option>
+                        <option value="exclusive_item">"Posséder une preuve sans l’autre"</option>
+                        <option value="door" disabled=move ||!document().is_some_and(|d|d.surface_visible(CreatorSurface::Objects))>"Porte détruite"</option>
+                    </select>
+                </label>
+                <Show when=move ||fields.condition_kind.get()=="exclusive_item">
+                    <label>"Preuve requise"<select prop:value=move ||fields.variable.get() on:change=move |event|fields.variable.set(event_target_value(&event))><option value="">"Choisir une preuve"</option>{move ||document().map(|document|document.items.into_iter().map(|item|view!{<option value=item.id.to_string()>{item.name}</option>}).collect_view())}</select></label>
+                    <label>"Preuve qui doit être absente"<select prop:value=move ||fields.door.get() on:change=move |event|fields.door.set(event_target_value(&event))><option value="">"Choisir une autre preuve"</option>{move ||document().map(|document|document.items.into_iter().map(|item|view!{<option value=item.id.to_string()>{item.name}</option>}).collect_view())}</select></label>
+                </Show>
+                <div hidden=move ||fields.condition_kind.get()!="variable">
+                    <label>"Variable requise"<select prop:value=move ||fields.variable.get() on:change=move |event|fields.variable.set(event_target_value(&event))><option value="">"Choisir une variable"</option>{move ||document().and_then(|document|document.narrative).map(|narrative|narrative.variables.into_iter().map(|variable|view!{<option value=variable.id.to_string()>{variable.name}</option>}).collect_view())}</select></label>
+                    <Show when=move ||!fields.variable.get().is_empty()>
+                        <super::variable_value_field::ComparisonField value=fields.comparison label="Comparaison de la solution"/>
+                        <super::variable_value_field::VariableValueField state=state selected=fields.variable value=fields.value label="Valeur attendue"/>
+                    </Show>
+                </div>
+                <Show when=move ||fields.condition_kind.get()=="door">
+                    <label>"Porte à détruire"
+                        <select prop:value=move ||fields.door.get() on:change=move |event|fields.door.set(event_target_value(&event))>
+                            <option value="">"Choisir une porte destructible"</option>
+                            {move ||document().filter(|d|d.surface_visible(CreatorSurface::Objects)).map(|d|d.objects.iter()
+                                .filter(|object|destructible_door(object))
+                                .filter_map(|object|crate::authoring_gameplay_links::door_label(&d, object.id)
+                                    .map(|label|view!{<option value=object.id.to_string()>{label}</option>})).collect_view())}
+                        </select>
+                    </label>
                 </Show>
                 <label>"Objet d’inventaire consommé"<select prop:value=move ||fields.item.get() on:change=move |event|fields.item.set(event_target_value(&event))><option value="">"Aucun objet d’inventaire consommé"</option>{move ||document().map(|document|document.items.into_iter().map(|item|view!{<option value=item.id.to_string()>{item.name}</option>}).collect_view())}</select></label>
                 <label>"Quantité consommée"<input type="number" min="1" prop:value=move ||fields.quantity.get() on:input=move |event|fields.quantity.set(event_target_value(&event))/></label>

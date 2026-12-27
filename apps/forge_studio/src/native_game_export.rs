@@ -18,57 +18,74 @@ fn load_kit() -> Result<(VerifiedGameKit, ContentHash), String> {
     Ok((kit, bytes_sha256(&bytes)))
 }
 
-pub(super) fn execute(request: &GameExportRequest) -> Result<GameExportResult, String> {
+pub(super) fn execute(
+    request: &GameExportRequest,
+    attempt: forge_studio_frontend::game_export_native::ExportAttempt,
+) -> Result<GameExportResult, String> {
     request.validate()?;
     let root = forge_studio_frontend::launch_configuration::authoring_root()?
         .ok_or("Ouvrir un espace auteur avant l’export")?;
     super::with_authoring_host(|host| {
-        let candidate = forge_studio_frontend::game_export_native::export_game_with_presentation(
-            host,
-            &root.join("exports"),
-            request,
-            load_kit,
-            |scratch, selection, snapshot, metadata| {
-                super::native_module_export::build_snapshot(
-                    &root,
+        attempt.publish(&root.join("exports"), |scratch, destination| {
+            let candidate =
+                forge_studio_frontend::game_export_native::export_game_with_presentation(
+                    host,
                     scratch,
-                    snapshot,
-                    selection.origin,
-                    metadata,
-                )
-            },
-            |game| {
-                let pins: Vec<_> = forge_delivery::game_presentation::selections(game)
-                    .into_iter()
-                    .map(|pin| (pin.asset_id, pin.content_hash))
-                    .collect();
-                if pins.is_empty() {
-                    return Ok(None);
-                }
-                super::with_asset_imports(|store| {
-                    let snapshot =
-                        store.export_module_snapshot(&pins, &[], request.redistributable)?;
-                    Ok(Some(
-                        forge_delivery::game_presentation::PresentationBundle {
-                            catalog: snapshot.catalog,
-                            files: snapshot.files,
-                        },
-                    ))
-                })
-                .map_err(|error| format!("Visuels du jeu indisponibles : {error}"))
-            },
-        )?;
-        Ok(GameExportResult {
-            directory: candidate
-                .directory
-                .to_str()
-                .ok_or("Chemin d’export non Unicode")?
-                .to_owned(),
-            application_sha256: candidate.application_sha256,
-            module_count: candidate.modules.len(),
-            workspace_sha256: candidate.workspace_sha256,
-            installation_verified: candidate.installation_verified,
-            distribution_qualified: candidate.distribution_qualified,
+                    request,
+                    load_kit,
+                    |scratch, selection, snapshot, metadata| {
+                        super::native_module_export::build_snapshot(
+                            &root,
+                            scratch,
+                            snapshot,
+                            selection.origin,
+                            metadata,
+                        )
+                    },
+                    |game| {
+                        let pins: Vec<_> = forge_delivery::game_presentation::selections(game)
+                            .into_iter()
+                            .map(|pin| (pin.asset_id, pin.content_hash))
+                            .collect();
+                        if pins.is_empty() {
+                            return Ok(None);
+                        }
+                        super::with_asset_imports(|store| {
+                            let snapshot = store.export_module_snapshot(
+                                &pins,
+                                &[],
+                                request.redistributable,
+                            )?;
+                            Ok(Some(
+                                forge_delivery::game_presentation::PresentationBundle {
+                                    catalog: snapshot.catalog,
+                                    files: snapshot.files,
+                                },
+                            ))
+                        })
+                        .map_err(|error| format!("Visuels du jeu indisponibles : {error}"))
+                    },
+                )?;
+            let published = destination.join(
+                candidate
+                    .directory
+                    .file_name()
+                    .ok_or("Nom d’export absent")?,
+            );
+            Ok((
+                candidate.directory,
+                GameExportResult {
+                    directory: published
+                        .to_str()
+                        .ok_or("Chemin d’export non Unicode")?
+                        .to_owned(),
+                    application_sha256: candidate.application_sha256,
+                    module_count: candidate.modules.len(),
+                    workspace_sha256: candidate.workspace_sha256,
+                    installation_verified: candidate.installation_verified,
+                    distribution_qualified: candidate.distribution_qualified,
+                },
+            ))
         })
     })
 }
@@ -176,7 +193,6 @@ mod gate7_headless_export {
         let root = fs::canonicalize(&supplied).map_err(|e| e.to_string())?;
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
-            .and_then(Path::parent)
             .and_then(Path::parent)
             .ok_or("Workspace unavailable")?;
         let parent = fs::canonicalize(workspace.join(".build/tmp")).map_err(|e| e.to_string())?;

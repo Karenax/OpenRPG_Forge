@@ -1,5 +1,24 @@
 # Reprendre OpenRPG Forge hors Codex
 
+## Avancement au 27 décembre 2026
+
+Le [registre des actions](planning/ACTIONS_FORGE.md) recense 202 actions, dont 117 vérifiées. Les 32 arbitrages ont été rendus.
+
+| Périmètre | Vérifiées | En revue | Bloquées |
+| --- | ---: | ---: | ---: |
+| Gate 8 | 44 sur 48 | 0 | 4 |
+| Suite Forge | 73 sur 154 | 81 | 0 |
+
+Pour la Gate 8, LIV-13 attend une seconde machine et RES-32 deux accès Internet indépendants. QUA-12 exige ensuite un rejeu indépendant des scénarios réseau et des parcours humains. QUA-13 porte sur la revue des réserves avec le propriétaire. Les lots décrits plus bas retracent les essais antérieurs.
+
+Pour la suite, les 81 actions en revue comprennent 52 actions de la suite, 15 travaux ou études autorisés, 10 préparations techniques et 4 reports décidés. Les derniers essais graphiques ont utilisé le PC Windows en 1920 × 1080. La matrice de qualification visuelle couvre aussi 2560 × 1440 et 3840 × 2160.
+
+- **MOT-11** · L’export de Camp correspond à la révision sauvegardée. Sur Tidewater, le jeu et le Studio ont les mêmes matrices de caméra et une heure solaire fixe à 17 h 45. Le Studio reste plus sombre malgré la préparation de l’environnement. Relever l’exposition et les lumières effectives, puis comparer la rive, le sol et le mouvement. [Comparaison et captures](../Preuves-et-analyses/suite/MOT-11/20261227-synchronisation/RAPPORT.md)
+- **MOT-21, MOT-24 et MOT-31** · Le dernier quart du trajet est le plus lent en Ultra. High atteint 60,06 images/s en marche contre 53,55 en Ultra. À l’arrêt, la synchronisation limite les mesures d’eau et d’ombres à environ 60 images/s. Les coûts GPU par effet restent à isoler. [Trajet](../Preuves-et-analyses/suite/MOT-21/20261227-trajet/RAPPORT.md) · [Effets](../Preuves-et-analyses/suite/MOT-24/20261227-couts/RAPPORT.md) · [Profils](../Preuves-et-analyses/suite/MOT-31/20261227-profils/RAPPORT.md)
+- **MOT-12, MOT-13 et MOT-32** · Les temps de préchauffage sont cumulés. La comparaison à froid et à chaud reste à établir. La vue fixe du pont est proche sur les deux plateformes. Les interactions et le mouvement restent à comparer. [Préchauffage](../Preuves-et-analyses/suite/MOT-32/20261227-rapprochement/RAPPORT.md) · [Pont](../Preuves-et-analyses/suite/MOT-13/20261226-human-bridge/REVUE-VISUELLE-CODEX.md)
+
+## Historique de la Gate 8
+
 **Gate 8 ouverte le 18 novembre 2026.** La qualification vise un jeu coopératif
 exporté à faible latence, avec serveur Rust et administration graphique.
 Voir le [plan](planning/GATE8_IMPLEMENTATION_PLAN.md) et le
@@ -10711,13 +10730,16 @@ Depuis le 29 novembre 2026, ces chemins ont été vérifiés sur le poste de rep
 
 | Rôle | Chemin |
 | --- | --- |
-| Checkout, caches Cargo, temporaires et travail de conversion | `H:\OpenRPG`, `.build\cargo-target`, `.build\cargo-home`, `.build\tmp` et `.build\asset-conversion` |
+| Checkout, caches Cargo et temporaires de développement | `H:\OpenRPG`, `.build\cargo-target`, `.build\cargo-home`, `.build\tmp` |
 | Lanceur et profil Studio | `H:\OpenRPG\Lancer-Editeur.cmd` et `.build\frontend\studio-native\forge-studio.local.json` |
 | Espace auteur et assets du frontend | `.forge-local\studio-reprise\workspace` et `.forge-local\studio-assets` |
 | Vault de référence | `H:\OpenRPG\OpenRPG_AssetVault`, sélectionné par le lanceur et le profil local |
-| Import et preuves actives | `H:\OpenRPG\OpenRPG_ImportWork` pour les dossiers importés, `H:\OpenRPG\Preuves-et-analyses\actives` pour les campagnes |
+| Travail de conversion en pause depuis le 16 décembre | `G:\OpenRPG_Forge\Conversion-en-pause-20261216`, [guide de reprise](ASSET_STORAGE_POLICY.md#pause-des-conversions-depuis-le-16-décembre-2026) |
+| Chemins de travail à restaurer à la reprise des conversions | `H:\OpenRPG\OpenRPG_ImportWork`, `OpenRPG_ImportWorkCache`, `.build\asset-conversion`, `.build\unity-reference` et les lots utiles de `.build\tmp` |
+| Preuves des campagnes de développement actives | `H:\OpenRPG\Preuves-et-analyses\actives`. Les preuves de conversion suspendues figurent dans le dossier sur G: |
+| Avancement des conversions d’assets | [Classeur et procédure de mise à jour](ASSET_STORAGE_POLICY.md#suivi-des-conversions) |
 | Archives locales et clone de transport | `G:\OpenRPG_Forge\Preuves-et-analyses\archives` et `G:\OpenRPG_Forge\OpenRPG_Forge-Rust` |
-| Outils de conversion | Python sous `D:\OpenRPG-Tools\conversion-python`, Blender 5.3 sur D: et Unity 6000.5.8f1 sous `G:\Unity\6000.5.8f1` |
+| Outils de conversion | Python sous `D:\OpenRPG-Tools\conversion-python`, Blender 5.3 sur D: ; Unity 6000.6.11f1 installé sur `H:\Unity\6000.6.11f1\Editor\Unity.exe` depuis le 22 décembre 2026 (jonction de compatibilité depuis `C:\Program Files\Unity\Hub\Editor\6000.6.11f1`). Pour les lots antérieurs épinglés à Unity 6000.5.8f1, le chemin historique `G:\Unity\6000.5.8f1` doit être retrouvé ou restauré avant rejeu. |
 | Copie USB de reprise | `I:\Reprise-conversion-OpenRPG-20261129` |
 | Archives et preuves historiques sur le NAS | `\\DS218\home\Sauvegarde\OpenRPG\Preuves-et-historiques`. Le ZIP de clôture Gate 5 se trouve sous `archives/source-F/gate5-20261022-e-001.zip`. |
 

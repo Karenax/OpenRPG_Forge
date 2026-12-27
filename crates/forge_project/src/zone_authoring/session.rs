@@ -21,6 +21,8 @@ const PLACEMENT_PHYSICS_ARCHIVE_VERSION: u32 = 43;
 const GAMEPLAY_VISUALS_ARCHIVE_VERSION: u32 = 46;
 const LOCAL_LIGHTS_ARCHIVE_VERSION: u32 = 49;
 const SCENE_WIND_ARCHIVE_VERSION: u32 = 52;
+const DERIVED_TEXTURE_ARCHIVE_VERSION: u32 = 55;
+const SCENE_LOOK_ARCHIVE_VERSION: u32 = 58;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -317,6 +319,7 @@ impl ZoneEditSession {
         request: &ZoneRequest,
         audit: AuditStamp,
     ) -> Result<ZoneReceipt, String> {
+        audit.validate()?;
         if let Some(receipt) = self.previous(request)? {
             return Ok(receipt);
         }
@@ -520,6 +523,18 @@ impl ZoneEditSession {
 }
 
 fn archive_version(receipts: &[ZoneReceipt]) -> u32 {
+    if receipts
+        .iter()
+        .any(|receipt| receipt.applied.scene_look.is_some() || receipt.inverse.scene_look.is_some())
+    {
+        return SCENE_LOOK_ARCHIVE_VERSION;
+    }
+    if receipts.iter().any(|receipt| {
+        receipt.applied.derived_texture_pins.is_some()
+            || receipt.inverse.derived_texture_pins.is_some()
+    }) {
+        return DERIVED_TEXTURE_ARCHIVE_VERSION;
+    }
     if receipts
         .iter()
         .any(|receipt| receipt.applied.wind.is_some() || receipt.inverse.wind.is_some())

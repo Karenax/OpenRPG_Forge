@@ -19,6 +19,7 @@ fn document(state: RwSignal<Option<AuthoringState>>) -> Option<GameplayDocument>
 
 fn definitions(source: &GameplayDocument) -> FactionsDefinition {
     source.factions.clone().unwrap_or(FactionsDefinition {
+        pursuit: std::collections::BTreeMap::new(),
         version: 1,
         factions: vec![],
         memberships: BTreeMap::new(),
@@ -40,6 +41,9 @@ struct GroupFields {
     name: RwSignal<String>,
     range: RwSignal<String>,
     penalty: RwSignal<String>,
+    pursue: RwSignal<bool>,
+    threshold: RwSignal<String>,
+    memory_ms: RwSignal<String>,
     protects: RwSignal<BTreeSet<EntityId>>,
 }
 
@@ -68,6 +72,37 @@ impl GroupFields {
                     })?,
                 };
             let group_id = group.id;
+            if self.pursue.get_untracked() {
+                if group.perception_range_m <= 0.0 {
+                    return Err("Indiquer une portée positive pour la poursuite.".into());
+                }
+                let threshold = self
+                    .threshold
+                    .get_untracked()
+                    .trim()
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|n| (forge_gameplay::MIN_RELATION..0).contains(n))
+                    .ok_or("Choisir un seuil entre −100 et −1 points.")?;
+                let memory_ms = self
+                    .memory_ms
+                    .get_untracked()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n <= forge_gameplay::MAX_PURSUIT_MEMORY_MS)
+                    .ok_or("Indiquer une durée de 0 à 60 000 ms.")?;
+                factions.pursuit.insert(
+                    group_id,
+                    forge_gameplay::PursuitPolicy {
+                        hostility_at_or_below: threshold,
+                        memory_ms,
+                    },
+                );
+            } else {
+                factions.pursuit.remove(&group_id);
+            }
+            factions.version = if factions.pursuit.is_empty() { 1 } else { 2 };
             if create {
                 factions.factions.push(group);
             } else {
@@ -108,6 +143,8 @@ impl GroupFields {
                 return Err("Retirer d’abord les appartenances, relations et protections qui utilisent cette faction.".into());
             }
             factions.factions.retain(|entry| entry.id != group);
+            factions.pursuit.remove(&group);
+            factions.version = if factions.pursuit.is_empty() { 1 } else { 2 };
             let candidate = if factions.factions.is_empty() {
                 None
             } else {
@@ -136,12 +173,13 @@ pub(super) fn FactionControls(
     view! {
         <Show when=move ||document(state).is_some_and(|document|document.surface_visible(CreatorSurface::Factions))>
             <details class="creator-factions"><summary>"Factions et conséquences locales"</summary><fieldset disabled=disabled>
-                <p>"Ces groupes appartiennent à la carte. Après une agression directe, seuls les personnages proches qui ont vu l’agresseur et la victime peuvent changer d’opinion. Un obstacle peut masquer l’événement ; aucune réputation ne se propage au groupe entier."</p>
+                <p>"Seuls les témoins qui voient à la fois l’agresseur et la victime changent d’opinion. Les autres membres de la faction gardent leur avis."</p>
                 <p>{format!("Au maximum {} factions, {} observateurs proches par agression et {} relations personnelles modifiées.",forge_gameplay::MAX_FACTIONS,forge_gameplay::MAX_FACTION_WITNESSES,forge_gameplay::MAX_PERSONAL_RELATIONS)}</p>
                 <GroupControls state=state send=send/>
                 <MembershipControls state=state send=send/>
                 <RelationControls state=state send=send/>
-                <p>"Changer les appartenances, relations initiales ou règles de perception peut rendre une sauvegarde incompatible. Renommer une faction conserve sa signification. Examiner les modifications proposées, puis appliquer et sauvegarder par les commandes habituelles."</p>
+                <FactionTrial state=state/>
+                <p>"Renommer une faction préserve les parties. Modifier ses membres, ses relations ou ses règles peut rendre une sauvegarde incompatible."</p>
             </fieldset></details>
         </Show>
     }
@@ -154,29 +192,54 @@ fn GroupControls(state: RwSignal<Option<AuthoringState>>, send: Callback<Edit>) 
         name: RwSignal::new("Nouvelle faction".into()),
         range: RwSignal::new("15".into()),
         penalty: RwSignal::new("-10".into()),
+        pursue: RwSignal::new(false),
+        threshold: RwSignal::new("-10".into()),
+        memory_ms: RwSignal::new("2000".into()),
         protects: RwSignal::new(BTreeSet::new()),
     };
     let draft_notice_fields_selected = super::draft::bind(
+        "faction.selected",
         move || {
             let selected = fields.selected.get();
-            let source = super::draft::records(state, &selected);
+            let mut source = super::draft::records(state, &selected);
+            if let Some(policy) = document(state)
+                .and_then(|d| d.factions)
+                .and_then(|f| f.pursuit.get(&id(&selected).ok()?).copied())
+                && let Some(entries) = source.as_array_mut()
+            {
+                entries.push(serde_json::json!({"pursuit": policy}));
+            }
             (selected, source)
         },
         vec![
             super::draft::Field::new(fields.name),
             super::draft::Field::new(fields.range),
             super::draft::Field::new(fields.penalty),
+            super::draft::Field::new(fields.pursue),
+            super::draft::Field::new(fields.threshold),
+            super::draft::Field::new(fields.memory_ms),
             super::draft::Field::new(fields.protects),
         ],
         move || {
             let current = document(state)
                 .and_then(|document| document.factions)
                 .and_then(|factions| {
-                    id(&fields.selected.get_untracked())
-                        .ok()
-                        .and_then(|id| factions.faction(id).cloned())
+                    id(&fields.selected.get_untracked()).ok().and_then(|id| {
+                        Some((
+                            factions.faction(id)?.clone(),
+                            factions.pursuit.get(&id).copied(),
+                        ))
+                    })
                 });
-            if let Some(current) = current {
+            let policy = current.as_ref().and_then(|(_, policy)| *policy);
+            fields.pursue.set(policy.is_some());
+            fields
+                .threshold
+                .set(policy.map_or(-10, |p| p.hostility_at_or_below).to_string());
+            fields
+                .memory_ms
+                .set(policy.map_or(2000, |p| p.memory_ms).to_string());
+            if let Some((current, _)) = current {
                 fields.name.set(current.name);
                 fields.range.set(current.perception_range_m.to_string());
                 fields.penalty.set(current.assault_delta.to_string());
@@ -202,6 +265,17 @@ fn GroupControls(state: RwSignal<Option<AuthoringState>>, send: Callback<Edit>) 
         <label>"Nom de la faction"<input maxlength="256" prop:value=move ||fields.name.get() on:input=move |event|fields.name.set(event_target_value(&event))/></label>
         <label>"Portée de perception (m)"<input type="number" min="0" max=forge_gameplay::MAX_PERCEPTION_RANGE_M.to_string() step="0.5" prop:value=move ||fields.range.get() on:input=move |event|fields.range.set(event_target_value(&event))/></label>
         <label>"Variation après une agression observée (points)"<input type="number" min=forge_gameplay::MIN_RELATION.to_string() max="0" step="1" prop:value=move ||fields.penalty.get() on:input=move |event|fields.penalty.set(event_target_value(&event))/></label>
+        <label><input type="checkbox" prop:checked=move || fields.pursue.get()
+            on:change=move |event| fields.pursue.set(event_target_checked(&event))/>
+            "Poursuivre un agresseur vu par ce témoin"</label>
+        <Show when=move || fields.pursue.get()>
+            <label>"Poursuivre si l’opinion atteint ou passe sous (points)"
+                <input type="number" min="-100" max="-1" step="1" prop:value=move || fields.threshold.get()
+                    on:input=move |event| fields.threshold.set(event_target_value(&event))/></label>
+            <label>"Temps de recherche après perte de vue (ms)"
+                <input type="number" min="0" max="60000" step="1" prop:value=move || fields.memory_ms.get()
+                    on:input=move |event| fields.memory_ms.set(event_target_value(&event))/></label>
+        </Show>
         <p>"Une variation négative réduit l’opinion du témoin envers l’agresseur, entre −100 et 100 points. Choisir les groupes dont les membres sont protégés."</p>
         {move ||document(state).and_then(|document|document.factions).map(|definitions|definitions.factions.into_iter().map(|group| {
             let id=group.id;
@@ -223,6 +297,7 @@ fn MembershipControls(
     let actor = RwSignal::new(String::new());
     let group = RwSignal::new(String::new());
     let draft_notice_actor = super::draft::bind(
+        "faction.actor",
         move || {
             let selected = actor.get();
             let source =
@@ -272,6 +347,55 @@ fn MembershipControls(
 }
 
 #[component]
+fn FactionTrial(state: RwSignal<Option<AuthoringState>>) -> impl IntoView {
+    let target = RwSignal::new(String::new());
+    let observer = RwSignal::new(String::new());
+    let visible = RwSignal::new(true);
+    let result = RwSignal::new(None::<String>);
+    Effect::new(move |_: Option<()>| {
+        state.with(|_| ());
+        let _ = (target.get(), observer.get(), visible.get());
+        result.set(None);
+    });
+    let actors = move || {
+        document(state).map(|source| {
+            let player = source.player;
+            source
+                .actors
+                .into_iter()
+                .filter(|actor| actor.id != player)
+                .map(|actor| view! { <option value=actor.id.to_string()>{actor.name}</option> })
+                .collect_view()
+        })
+    };
+    let run = move || -> Result<String, String> {
+        let source = document(state).ok_or("Ouvrir une carte.")?;
+        crate::faction_trial::trial(
+            source,
+            id(&target.get())?,
+            id(&observer.get())?,
+            visible.get(),
+        )
+    };
+    view! {
+        <details>
+            <summary>"Essayer une réaction de faction"</summary>
+            <p>"L’essai utilise les positions initiales et suppose un contact direct. Les réglages appliqués à la carte sont utilisés sans sauvegarde."</p>
+            <label>"Cible"<select prop:value=move || target.get() on:change=move |event| target.set(event_target_value(&event))>
+                <option value="">"Choisir la cible"</option>{actors}
+            </select></label>
+            <label>"Témoin"<select prop:value=move || observer.get() on:change=move |event| observer.set(event_target_value(&event))>
+                <option value="">"Choisir le témoin"</option>{actors}
+            </select></label>
+            <label><input type="checkbox" prop:checked=move || visible.get() on:change=move |event| visible.set(event_target_checked(&event))/>"Le témoin voit le joueur et la cible"</label>
+            <button type="button" disabled=move || target.get().is_empty() || observer.get().is_empty()
+                on:click=move |_| result.set(Some(run().unwrap_or_else(|message| message)))>"Simuler l’attaque"</button>
+            <p role="status">{move || result.get()}</p>
+        </details>
+    }
+}
+
+#[component]
 fn RelationControls(
     state: RwSignal<Option<AuthoringState>>,
     send: Callback<Edit>,
@@ -292,6 +416,7 @@ fn RelationControls(
             })
     };
     let relation_notice = super::draft::bind(
+        "faction.relation",
         move || {
             (
                 format!("{}|{}", from.get(), to.get()),

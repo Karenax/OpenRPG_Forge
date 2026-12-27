@@ -9,8 +9,6 @@ xwasm = "build -p forge_studio --target wasm32-unknown-unknown --profile wasm-re
 [build]
 # Keep the shared cache inside this checkout on every machine.
 target-dir = ".build/cargo-target"
-# Keep generated-file growth bounded.
-incremental = false
 
 [term]
 color = "always"

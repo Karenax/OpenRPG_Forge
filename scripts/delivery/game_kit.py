@@ -38,7 +38,7 @@ STANDALONE_TAURI_CONFIG = {
         'label': 'main', 'title': 'Jeu', 'width': 1600, 'height': 960,
         'minWidth': 1280, 'minHeight': 720, 'resizable': True, 'maximized': True,
         'fullscreen': False, 'decorations': True, 'transparent': False,
-        'shadow': True, 'backgroundColor': '#071b1b',
+        'shadow': True, 'backgroundColor': '#071b1b', 'zoomHotkeysEnabled': True,
     }]},
 }
 LAUNCHER = 'bin/forge-game-launcher.exe'

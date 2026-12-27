@@ -468,6 +468,39 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
+pub(crate) fn validate_game_audio(
+    head: &forge_project::zone_authoring::ZoneAuthoringHead,
+    catalog: &GovernedImportCatalog,
+) -> Result<()> {
+    let Some(doc) = head.corrections.gameplay.as_deref() else {
+        return Ok(());
+    };
+    let mut budget = forge_gameplay::MAX_ZONE_SOUND_BYTES;
+    let mut used = BTreeSet::new();
+    for pin in doc.sound_pins() {
+        let asset = catalog
+            .assets
+            .iter()
+            .find(|asset| {
+                asset.id == pin.asset_id
+                    && asset.kind == GovernedAssetKind::Audio
+                    && asset.provenance.rights.local_use
+                    && asset.payload.sha256 == pin.sha256
+            })
+            .ok_or("Audio binding does not match an admitted local audio revision")?;
+        if used.insert(pin.sha256) {
+            let bytes = usize::try_from(asset.payload.bytes).map_err(|_| "Sound size overflow")?;
+            if bytes > forge_gameplay::MAX_SOUND_CLIP_BYTES {
+                return Err("One clip exceeds the local sound budget".into());
+            }
+            budget = budget
+                .checked_sub(bytes)
+                .ok_or("Zone sound budget exceeded")?;
+        }
+    }
+    Ok(())
+}
+
 fn validate(source: &Source, publication: bool) -> Result<ModulePackageManifest> {
     let module_bytes = source.small(MODULE_MANIFEST_PATH, MAX_MODULE_MANIFEST_BYTES)?;
     let module = ModulePackageManifest::from_bytes(&module_bytes).map_err(|e| e.to_string())?;
@@ -490,6 +523,13 @@ fn validate(source: &Source, publication: bool) -> Result<ModulePackageManifest>
             | forge_project::module_package::MODULE_SOURCE_STALL_API_VERSION
             | forge_project::module_package::MODULE_CAPTURED_DIFFUSE_API_VERSION
             | forge_project::module_package::MODULE_PASSAGES_API_VERSION
+            | forge_project::module_package::MODULE_GAMEPLAY_EXTENSIONS_API_VERSION
+            | forge_project::module_package::MODULE_SCENE_LOOK_API_VERSION
+            | forge_project::module_package::MODULE_PASSAGE_ARRIVAL_API_VERSION
+            | forge_project::module_package::MODULE_DOOR_GESTURES_API_VERSION
+            | forge_project::module_package::MODULE_LACKS_ITEM_API_VERSION
+            | forge_project::module_package::MODULE_PASSAGE_QUEST_API_VERSION
+            | forge_project::module_package::MODULE_PLAYER_VISUAL_API_VERSION
     ) {
         return Err("Unsupported module API version".into());
     }
@@ -604,16 +644,13 @@ fn validate(source: &Source, publication: bool) -> Result<ModulePackageManifest>
             .find(|f| f.path == zone.archive_path)
             .ok_or("Missing zone file")?;
         let archive = source.document(file, forge_project::zone_authoring::MAX_ZONE_HEAD_BYTES)?;
-        module
-            .validate_zone_archive(zone.area_id, &archive)
+        let session = module
+            .open_zone_archive(zone.area_id, &archive)
             .map_err(|e| e.to_string())?;
+        validate_game_audio(session.head(), &catalog)?;
         if module.compatibility.module_api_version
             >= forge_project::module_package::MODULE_VEGETATION_API_VERSION
         {
-            let session =
-                forge_project::zone_authoring::session::ZoneEditSession::from_archive_bytes(
-                    &archive,
-                )?;
             crate::module_vegetation::validate_companions(
                 &module,
                 session.head(),

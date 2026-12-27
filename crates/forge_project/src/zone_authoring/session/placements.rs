@@ -92,6 +92,12 @@ impl ZoneEditSession {
 
     /// Collect immutable physical and particle packages without reading the Vault.
     pub fn required_source_companions(&self) -> Result<SourceCompanionRequirements, String> {
+        if self.head.corrections.has_derived_texture_pins() {
+            return Err(
+                "An attested Vault placement cannot be packaged: its derived texture anchors are not part of the module contract"
+                    .into(),
+            );
+        }
         let mut required = SourceCompanionRequirements::default();
         self.visit_referenced_placements(|placement| {
             if placement.physics.is_none() && placement.particles.is_none() {

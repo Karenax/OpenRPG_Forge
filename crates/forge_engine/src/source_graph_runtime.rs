@@ -989,6 +989,7 @@ mod tests {
                 std::sync::Arc::from(&b"fixture"[..]),
                 None,
                 None,
+                None,
                 31,
             );
         }

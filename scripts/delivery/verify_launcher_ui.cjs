@@ -25,7 +25,7 @@ const inventory = {
   fs.mkdirSync(output, {recursive:true});
   const browser = await chromium.launch({headless:true, channel:'msedge'});
   try {
-    const page = await browser.newPage({viewport:{width:1600,height:960}, reducedMotion:'reduce'});
+    const page = await browser.newPage({viewport:{width:1920,height:1080}, reducedMotion:'reduce'});
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.addInitScript(modules => {

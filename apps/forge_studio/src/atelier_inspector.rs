@@ -20,6 +20,7 @@ pub(super) struct DraftClient {
     sending: RwSignal<bool>,
     error: RwSignal<String>,
     closing: RwSignal<bool>,
+    recovery: crate::atelier_recovery::Recovery,
 }
 
 impl DraftClient {
@@ -30,6 +31,7 @@ impl DraftClient {
             sending: RwSignal::new(false),
             error: RwSignal::new(String::new()),
             closing: RwSignal::new(false),
+            recovery: crate::atelier_recovery::Recovery::for_atelier(),
         };
         periodic(move || client.flush());
         client
@@ -159,6 +161,23 @@ impl DraftClient {
     }
 }
 
+fn describe_draft(version: &forge_project::workspace::draft_recovery::DraftVersion) -> String {
+    let Some(draft) = &version.draft else {
+        return "Version illisible ou d’une autre identité".into();
+    };
+    let Ok(fields) =
+        serde_json::from_value::<crate::atelier_transform::TransformFields>(draft.fields.clone())
+    else {
+        return "Valeurs illisibles".into();
+    };
+    format!(
+        "Position : {} · Rotation : {} · Échelle : {}",
+        fields.position.join(", "),
+        fields.rotation_delta.join(", "),
+        fields.scale.join(", ")
+    )
+}
+
 #[component]
 pub(super) fn Inspector(
     #[prop(into)] reply: Signal<Reply>,
@@ -167,6 +186,41 @@ pub(super) fn Inspector(
 ) -> impl IntoView {
     let inspector = Memo::new(move |_| reply.get().snapshot.inspector);
     let value = Memo::new(move |_| inspector.get().map(|i| client.value(&i)));
+    Effect::new(move |_| {
+        let _ = client.recovery.epoch.get();
+        let Some(i) = inspector.get() else { return };
+        let Some(v) = value.get() else { return };
+        let (Ok(project), Ok(area), Ok(base)) = (
+            i.scope.project.parse(),
+            i.scope.area.parse(),
+            i.scope.base_hash.parse(),
+        ) else {
+            return;
+        };
+        let (Ok(source), Ok(baseline), Ok(fields)) = (
+            serde_json::to_value(&v.scope),
+            serde_json::to_value(&i.accepted),
+            serde_json::to_value(&v.fields),
+        ) else {
+            return;
+        };
+        client.recovery.observe(
+            forge_project::workspace::draft_recovery::FormDraft {
+                schema_version: 1,
+                identity: forge_project::workspace::draft_recovery::DraftIdentity {
+                    project,
+                    area,
+                    form: "atelier.transform".into(),
+                    object: i.scope.object,
+                },
+                base,
+                source,
+                baseline,
+                fields,
+            },
+            !reply.get().snapshot.dirty,
+        );
+    });
     let stale = move || match (inspector.get(), value.get()) {
         (Some(i), Some(v)) => i.scope != v.scope,
         _ => false,
@@ -198,9 +252,42 @@ pub(super) fn Inspector(
                 <button disabled=move ||client.sending.get() on:click=move |_|if let Some(i)=inspector.get_untracked(){
                     client.change(TransformDraft{scope:i.scope,fields:i.accepted});
                 }>"Reprendre les valeurs de la carte"</button>
-                <details><summary>"Repères et rotation"</summary><p>"Prévisualisez, puis validez avec Appliquer. Position en mètres. Rotation relative à l’orientation acceptée, axes monde X puis Y puis Z. Les deux fenêtres partagent ce brouillon ; aucune modification de la carte avant Appliquer. Un brouillon périmé reste conservé jusqu’à votre choix de reprendre les valeurs de la carte."</p></details>
+                <details><summary>"Repères et rotation"</summary><p>"Position en mètres ; rotation relative selon les axes du monde X, Y puis Z. Les deux fenêtres partagent le brouillon jusqu’à votre choix."</p></details>
             </Show>
             <output aria-live="polite">{move ||if client.sending.get()||!client.pending.with(BTreeMap::is_empty){"Conservation du brouillon en cours…"}else if inspector.get().is_some_and(|i|client.remote.with(|r|r.iter().any(|d|d.draft.scope.key()==i.scope.key()))){"Brouillon de session conservé · non appliqué"}else{""}}</output>
+            <Show when=move ||client.recovery.choice().is_some()>
+                <aside class="draft-conflict" role="status">
+                    <p>"Un brouillon enregistré existe pour cet objet. Choisissez la saisie à reprendre."</p>
+                    <p>{move ||client.recovery.choice().map(|version|describe_draft(&version))}</p>
+                    <button disabled=move || match (inspector.get(), value.get()) { (Some(i), Some(v)) => v.fields != i.accepted, _ => true }
+                        on:click=move |_| {
+                            let Some(draft) = client.recovery.choice().and_then(|v| v.draft) else { return };
+                            let (Ok(scope), Ok(fields)) = (serde_json::from_value::<crate::atelier_drafts::DraftScope>(draft.source), serde_json::from_value::<crate::atelier_transform::TransformFields>(draft.fields)) else { return };
+                            let Some(i) = inspector.get_untracked() else { return };
+                            if scope.project != i.scope.project || scope.area != i.scope.area || scope.object != i.scope.object || !scope.valid() || !fields.bounded() { return; }
+                            client.change(TransformDraft { scope, fields });
+                            client.recovery.accept();
+                        }>"Reprendre le brouillon enregistré"</button>
+                    <button on:click=move |_| client.recovery.accept()>"Garder la saisie actuelle"</button>
+                </aside>
+            </Show>
+            <Show when=move ||client.recovery.error().is_some()>
+                <aside class="draft-conflict" role="alert">
+                    <p>{move ||client.recovery.error().map(|error|format!("Reprise indisponible : {error}"))}</p>
+                    <button on:click=move |_|client.recovery.retry()>"Réessayer la lecture"</button>
+                    <button on:click=move |_|client.recovery.review_pending()>"Examiner une écriture interrompue"</button>
+                </aside>
+            </Show>
+            <Show when=move ||client.recovery.pending().is_some()>
+                <aside class="draft-conflict" role="status">
+                    <p>"Une écriture a été interrompue. Choisissez la version à conserver."</p>
+                    <p>{move ||client.recovery.pending().map(|review|format!("Tentative : {}", describe_draft(&review.pending)))}</p>
+                    <p>{move ||client.recovery.pending().map(|review|review.saved.as_ref().map_or_else(|| "Aucun brouillon enregistré.".into(), |saved|format!("Enregistré : {}", describe_draft(saved))))}</p>
+                    <button disabled=move ||client.recovery.pending().is_none_or(|review|review.pending.draft.is_none() || review.saved.is_some_and(|saved|saved.draft.is_none()))
+                        on:click=move |_|client.recovery.resolve_pending(true)>"Récupérer la tentative"</button>
+                    <button on:click=move |_|client.recovery.resolve_pending(false)>"Archiver la tentative et conserver l’existant"</button>
+                </aside>
+            </Show>
             <Show when=move ||!client.error.with(String::is_empty)>
                 <p role="alert">{move ||client.error.get()}</p>
                 <button on:click=move |_|{client.error.set(String::new());client.flush();}>"Réessayer la conservation"</button>

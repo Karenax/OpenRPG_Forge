@@ -4,6 +4,7 @@ use crate::source_graph_runtime;
 use crate::{source_graph_context, source_graph_mount, source_graph_route};
 use bevy::prelude::*;
 use forge_project::zone_authoring::physics::PhysicsSceneSettings;
+use forge_project::zone_authoring::placements::DerivedTexturePlacementPin;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Explicit scene contact policy shared by all source placements in this world.
@@ -55,10 +56,79 @@ impl OwnedPhysics {
     }
 }
 
+#[derive(Clone)]
+pub struct SourceDerivedAnchorsPayload {
+    /// Persisted placement pin this payload was resolved from.
+    pub saved: DerivedTexturePlacementPin,
+    pub anchors: Vec<crate::source_graph::SourceGraphDerivedRecordAnchor>,
+}
+
+/// Rebuild the engine anchors from a persisted pin. The caller cannot inject
+/// an anchor outside the declared identity set; every field is compared later
+/// against the carrier's own record.
+pub fn anchors_from_saved(
+    saved: &DerivedTexturePlacementPin,
+) -> Result<Vec<crate::source_graph::SourceGraphDerivedRecordAnchor>, String> {
+    use crate::source_graph::SourceGraphDerivedRecordAnchor;
+    use forge_project::zone_authoring::placements::{DerivedTextureAnchor, DerivedTextureFamily};
+    if saved.reference.entries.is_empty() {
+        return Err("Attested placement without derived texture anchors".into());
+    }
+    saved
+        .reference
+        .entries
+        .iter()
+        .map(|entry| match (entry.family, &entry.anchor) {
+            (DerivedTextureFamily::NormalPair, DerivedTextureAnchor::NormalPair(anchor)) => {
+                if anchor.identity != entry.identity {
+                    return Err("Attested normal pair identity differs".into());
+                }
+                Ok(SourceGraphDerivedRecordAnchor::NormalPair {
+                    record_index: entry.record_index as usize,
+                    anchor: forge_assets::source_graph_bundle::derived_texture::NormalPairTrustedIdentityAnchor {
+                        identity: anchor.identity,
+                        schema_version: anchor.schema_version,
+                        source_a_png_sha256: anchor.source_a_png_sha256,
+                        source_a_meta_sha256: anchor.source_a_meta_sha256,
+                        source_a_capture_sha256: anchor.source_a_capture_sha256,
+                        source_b_png_sha256: anchor.source_b_png_sha256,
+                        source_b_meta_sha256: anchor.source_b_meta_sha256,
+                        source_b_capture_sha256: anchor.source_b_capture_sha256,
+                        storage_sha256: anchor.storage_sha256,
+                        width: anchor.width,
+                        height: anchor.height,
+                        mip_count: anchor.mip_count,
+                    },
+                })
+            }
+            (DerivedTextureFamily::Mask, DerivedTextureAnchor::Mask(anchor)) => {
+                if anchor.identity != entry.identity {
+                    return Err("Attested mask identity differs".into());
+                }
+                Ok(SourceGraphDerivedRecordAnchor::Mask {
+                    record_index: entry.record_index as usize,
+                    anchor: forge_assets::source_graph_bundle::derived_mask_texture::MaskTrustedIdentityAnchor {
+                        identity: anchor.identity,
+                        exr_sha256: anchor.exr_sha256,
+                        source_meta_sha256: anchor.source_meta_sha256,
+                        decode_receipt_sha256: anchor.decode_receipt_sha256,
+                        storage_sha256: anchor.storage_sha256,
+                        width: anchor.width,
+                        height: anchor.height,
+                        mip_count: anchor.mip_count,
+                    },
+                })
+            }
+            _ => Err("Attested derived texture family differs from its anchor".into()),
+        })
+        .collect()
+}
+
 struct Record {
     carrier: Arc<[u8]>,
     physics: Option<source_graph_mount::SourcePhysicsPayload>,
     particles: Option<source_graph_mount::SourceParticlePayload>,
+    derived: Option<SourceDerivedAnchorsPayload>,
     owned_nodes: Vec<Entity>,
     pose: Option<Mat4>,
     contacts: Option<PhysicsSceneSettings>,
@@ -124,6 +194,7 @@ pub fn submit(
     carrier: Arc<[u8]>,
     physics: Option<source_graph_mount::SourcePhysicsPayload>,
     particles: Option<source_graph_mount::SourceParticlePayload>,
+    derived: Option<SourceDerivedAnchorsPayload>,
     shadow_layer: usize,
 ) {
     commands.queue(move |world: &mut World| {
@@ -142,6 +213,7 @@ pub fn submit(
                 carrier,
                 physics,
                 particles,
+                derived,
                 owned_nodes: Vec::new(),
                 pose: None,
                 contacts: None,
@@ -274,7 +346,8 @@ fn validate_saved_companions(
     record: &Record,
 ) -> Result<(), String> {
     let Some(placement) = placement else {
-        return if record.physics.is_none() && record.particles.is_none() {
+        return if record.physics.is_none() && record.particles.is_none() && record.derived.is_none()
+        {
             Ok(())
         } else {
             Err("Source companion placement identity is absent".into())
@@ -320,6 +393,17 @@ fn validate_saved_companions(
     if !companion_matches(particles, supplied_particles, placement.asset_hash) {
         return Err("Source particle companion pins differ from the saved placement".into());
     }
+    if let Some(derived) = &record.derived {
+        if derived.saved.placement != placement.id
+            || derived.saved.asset_id != placement.asset_id
+            || derived.saved.reference.model_sha256 != placement.asset_hash
+        {
+            return Err("Attested derived texture pins differ from the saved placement".into());
+        }
+        if anchors_from_saved(&derived.saved)? != derived.anchors {
+            return Err("Attested derived texture anchors differ from the saved pins".into());
+        }
+    }
     Ok(())
 }
 
@@ -340,6 +424,13 @@ fn mount(
         source_graph_route::read(&record.carrier)?.ok_or("Placement sans déclaration source")?;
     source_graph_context::ObjectBasis::from_document(glb.document())?
         .ok_or("Conversion source déclarée absente")?;
+    // The mask sampler is read from the authenticated material declaration.
+    // No default is substituted when a mask record is bound.
+    let mask_sampler = if record.derived.is_some() {
+        source_graph_mount::attested_mask_sampler(&glb)?
+    } else {
+        None
+    };
     // An object-local bake/normalization is not a scene-world coordinate policy.
     // Persisted roots require declared world mappings; no preview offset/default.
     let policy = source_graph_runtime::RuntimePolicy {
@@ -366,21 +457,27 @@ fn mount(
         None
     };
     let frame = policy.frame(clock)?;
-    let mut host = source_graph_mount::mount(
-        world,
-        source_graph_mount::SourceSceneMount {
-            root,
-            carrier: &record.carrier,
-            selected_scene: None,
-            target_world_from_root: pose,
-            frame: &frame,
-            ordinary: BTreeMap::new(),
-            physics: record.physics.as_ref(),
-            particles: record.particles.as_ref(),
-            contacts: settings.as_ref(),
-            shadow_layer: record.shadow_layer,
-        },
-    )?
+    let request = source_graph_mount::SourceSceneMount {
+        root,
+        carrier: &record.carrier,
+        selected_scene: None,
+        target_world_from_root: pose,
+        frame: &frame,
+        ordinary: BTreeMap::new(),
+        physics: record.physics.as_ref(),
+        particles: record.particles.as_ref(),
+        contacts: settings.as_ref(),
+        shadow_layer: record.shadow_layer,
+    };
+    let mut host = match &record.derived {
+        Some(derived) => source_graph_mount::mount_with_derived_anchors(
+            world,
+            request,
+            &derived.anchors,
+            mask_sampler,
+        ),
+        None => source_graph_mount::mount(world, request),
+    }?
     .ok_or("Déclaration source absente au montage")?;
     let owned = host
         .attached
@@ -907,6 +1004,7 @@ mod tests {
                 manifest_sha256,
                 package_sha256: particle_hash,
             }),
+            derived: None,
             owned_nodes: Vec::new(),
             pose: None,
             contacts: None,
@@ -1046,6 +1144,145 @@ mod tests {
         );
     }
 
+    fn derived_fixture() -> (ManualPlacement, Record) {
+        use forge_project::zone_authoring::placements::{
+            DerivedMaskAnchor, DerivedTextureAnchor, DerivedTextureAnchorReference,
+            DerivedTextureFamily, DerivedTexturePlacementPin, DerivedTextureReference,
+        };
+        let carrier: Arc<[u8]> = Arc::from(&b"derived carrier"[..]);
+        let carrier_sha256 = bytes_sha256(&carrier);
+        let identity = bytes_sha256(b"mask identity");
+        let placement = ManualPlacement {
+            id: EntityId::deterministic("attested-placement"),
+            name: "Montagne C".into(),
+            asset_id: AssetId::deterministic("demo.mountain-c"),
+            asset_hash: carrier_sha256,
+            physics: None,
+            particles: None,
+            local_lights: None,
+            transform: forge_core::Transform::IDENTITY,
+            locked: false,
+        };
+        let reference = DerivedTextureReference {
+            schema_version: 1,
+            card_id: "demo.mountain-c".into(),
+            pack_id: "demo".into(),
+            pack_revision: "rev-one".into(),
+            catalog_revision: bytes_sha256(b"catalog"),
+            registry_sha256: bytes_sha256(b"registry"),
+            contract_revision: "openrpg.derived-texture-contract.v1".into(),
+            model_sha256: carrier_sha256,
+            details_sha256: bytes_sha256(b"details"),
+            sidecar_sha256: bytes_sha256(b"sidecar"),
+            entries: vec![DerivedTextureAnchorReference {
+                slot: 1,
+                record_index: 0,
+                family: DerivedTextureFamily::Mask,
+                identity,
+                anchor: DerivedTextureAnchor::Mask(DerivedMaskAnchor {
+                    identity,
+                    exr_sha256: bytes_sha256(b"exr"),
+                    source_meta_sha256: bytes_sha256(b"meta"),
+                    decode_receipt_sha256: bytes_sha256(b"receipt"),
+                    storage_sha256: bytes_sha256(b"storage"),
+                    width: 2048,
+                    height: 2048,
+                    mip_count: 12,
+                }),
+            }],
+        };
+        let pin = DerivedTexturePlacementPin {
+            placement: placement.id,
+            asset_id: placement.asset_id,
+            reference: Box::new(reference),
+        };
+        let anchors = anchors_from_saved(&pin).unwrap();
+        let record = Record {
+            carrier,
+            physics: None,
+            particles: None,
+            derived: Some(SourceDerivedAnchorsPayload {
+                saved: pin,
+                anchors,
+            }),
+            owned_nodes: Vec::new(),
+            pose: None,
+            contacts: None,
+            projected_physics: OwnedPhysics::default(),
+            shadow_layer: 31,
+        };
+        (placement, record)
+    }
+
+    #[test]
+    fn saved_derived_anchors_require_exact_placement_and_anchor_pins() {
+        let (placement, record) = derived_fixture();
+        assert!(validate_saved_companions(Some(&placement), &record).is_ok());
+        assert!(validate_saved_companions(None, &record).is_err());
+
+        let mut changed = placement.clone();
+        changed.asset_hash = bytes_sha256(b"other carrier");
+        assert!(
+            validate_saved_companions(Some(&changed), &record)
+                .unwrap_err()
+                .contains("derived texture pins")
+        );
+
+        let mut changed = record;
+        let mut anchor = match &changed.derived.as_ref().unwrap().anchors[0] {
+            crate::source_graph::SourceGraphDerivedRecordAnchor::Mask {
+                record_index: 0,
+                anchor,
+            } => anchor.clone(),
+            _ => panic!("mask anchor expected"),
+        };
+        anchor.storage_sha256 = bytes_sha256(b"changed storage");
+        changed.derived.as_mut().unwrap().anchors[0] =
+            crate::source_graph::SourceGraphDerivedRecordAnchor::Mask {
+                record_index: 0,
+                anchor,
+            };
+        assert!(
+            validate_saved_companions(Some(&placement), &changed)
+                .unwrap_err()
+                .contains("derived texture anchors")
+        );
+    }
+
+    #[test]
+    fn refresh_refuses_divergent_derived_pins_before_reading_carrier() {
+        let (placement, record) = derived_fixture();
+        let mut changed = placement;
+        changed.asset_hash = bytes_sha256(b"another carrier");
+        // This is deliberately not a GLB: the saved-pin refusal must come first.
+        let mut world = World::new();
+        world.init_resource::<Records>();
+        let root = world
+            .spawn((
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                crate::ManualPlacementProjection(changed),
+                Name::new("attested identity"),
+            ))
+            .id();
+        let unrelated = world.spawn(Name::new("unrelated")).id();
+        world.resource_mut::<Records>().0.insert(root, record);
+        let count = world.entities().len();
+        refresh(&mut world);
+        assert!(matches!(
+            world.get::<Status>(root),
+            Some(Status::Refused(reason)) if reason.contains("derived texture pins")
+        ));
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+        assert!(world.get_entity(unrelated).is_ok());
+        assert_eq!(world.entities().len(), count);
+        assert!(
+            world
+                .get::<crate::source_graph_scene_attachment::SourceSceneAttached>(root)
+                .is_none()
+        );
+    }
+
     fn fixture(world: &mut World) -> (Entity, Entity, Entity, Entity) {
         world.init_resource::<Records>();
         let root = world
@@ -1078,6 +1315,7 @@ mod tests {
                 carrier: Arc::from([]),
                 physics: None,
                 particles: None,
+                derived: None,
                 owned_nodes: vec![node],
                 pose: Some(Mat4::IDENTITY),
                 contacts: None,
@@ -1229,12 +1467,14 @@ mod tests {
                 Arc::from(&b"first"[..]),
                 None,
                 None,
+                None,
                 3,
             );
             submit(
                 &mut commands,
                 second,
                 Arc::from(&b"second"[..]),
+                None,
                 None,
                 None,
                 17,
@@ -1249,6 +1489,7 @@ mod tests {
                 &mut commands,
                 first,
                 Arc::from(&b"duplicate"[..]),
+                None,
                 None,
                 None,
                 8,

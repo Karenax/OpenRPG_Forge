@@ -12,6 +12,21 @@ pub(crate) fn AssetReferences(selection: RwSignal<Option<AssetSelection>>) -> im
     let status = RwSignal::new(String::new());
     let diagnostic = RwSignal::new(String::new());
     let names = RwSignal::new(BTreeMap::<String, String>::new());
+    let original = RwSignal::new(String::new());
+    let candidate = RwSignal::new(String::new());
+    let width = RwSignal::new("1".to_owned());
+    let scale = RwSignal::new("1".to_owned());
+    let comparison = RwSignal::new(None::<forge_project::assistant::assets::SubstitutionReview>);
+    Effect::new(move |_| {
+        let _ = (
+            selection.get(),
+            original.get(),
+            candidate.get(),
+            width.get(),
+            scale.get(),
+        );
+        comparison.set(None);
+    });
     Effect::new(move |_| {
         if selection.get().is_none() {
             names.set(BTreeMap::new());
@@ -88,6 +103,62 @@ pub(crate) fn AssetReferences(selection: RwSignal<Option<AssetSelection>>) -> im
                 if let Some(mut selected)=selection.get_untracked(){selected.ids.retain(|value|value!=&id);selection.set((!selected.ids.is_empty()).then_some(selected));names.update(|names|{names.remove(&id);});}
             }>"Retirer cette référence"</button></li>}
         }).collect_view())}</ul>
+        <details><summary>"Comparer une substitution"</summary>
+            <p>"Sélectionnez deux modèles. Le contrôle vérifie leurs fichiers localement ; la largeur libre et les droits restent à qualifier."</p>
+            <label>"Modèle d’origine"<select prop:value=move || original.get() on:change=move |event| original.set(event_target_value(&event))>
+                <option value="">"Choisir…"</option>
+                {move || selection.get().map(|selected| selected.ids.into_iter().map(|id| {
+                    let label = names.get().get(&id).cloned().unwrap_or_else(|| "Référence mémorisée".into());
+                    view! { <option value=id>{label}</option> }
+                }).collect_view())}
+            </select></label>
+            <label>"Modèle proposé"<select prop:value=move || candidate.get() on:change=move |event| candidate.set(event_target_value(&event))>
+                <option value="">"Choisir…"</option>
+                {move || selection.get().map(|selected| selected.ids.into_iter().map(|id| {
+                    let label = names.get().get(&id).cloned().unwrap_or_else(|| "Référence mémorisée".into());
+                    view! { <option value=id>{label}</option> }
+                }).collect_view())}
+            </select></label>
+            <label>"Largeur minimale nécessaire (m)"<input type="text" inputmode="decimal" prop:value=move || width.get() on:input=move |event| width.set(event_target_value(&event))/></label>
+            <label>"Échelle du modèle proposé"<input type="text" inputmode="decimal" prop:value=move || scale.get() on:input=move |event| scale.set(event_target_value(&event))/></label>
+            <button type="button" disabled=move || busy.get() || original.get().is_empty() || candidate.get().is_empty() || original.get() == candidate.get() on:click=move |_| {
+                let parsed = width.get_untracked().replace(',', ".").parse::<f64>().ok().zip(scale.get_untracked().replace(',', ".").parse::<f64>().ok());
+                let Some((minimum_width_m, scale_value)) = parsed else { status.set("Vérifiez la largeur et l’échelle.".into()); return };
+                let Some(reviewed_selection) = selection.get_untracked() else { return };
+                let reviewed_original = original.get_untracked();
+                let reviewed_candidate = candidate.get_untracked();
+                let reviewed_width = width.get_untracked();
+                let reviewed_scale = scale.get_untracked();
+                let command = crate::StudioCommand::ReviewAssetSubstitution { selection: reviewed_selection.clone(), original: reviewed_original.clone(), candidate: reviewed_candidate.clone(), minimum_width_m, scale: scale_value };
+                comparison.set(None);
+                busy.set(true);
+                status.set("Vérification locale des modèles…".into());
+                wasm_bindgen_futures::spawn_local(async move {
+                    match crate::web::invoke_tauri(&command).await {
+                        Ok(crate::StudioResponse::AssetSubstitution { review }) => {
+                            if selection.get_untracked().as_ref() == Some(&reviewed_selection)
+                                && original.get_untracked() == reviewed_original
+                                && candidate.get_untracked() == reviewed_candidate
+                                && width.get_untracked() == reviewed_width
+                                && scale.get_untracked() == reviewed_scale {
+                                comparison.set(Some(*review)); status.set("Comparaison terminée.".into());
+                            } else { status.set("La sélection a changé ; relancez la comparaison.".into()); }
+                        }
+                        Ok(crate::StudioResponse::Rejected { reason }) | Err(reason) => status.set(reason),
+                        Ok(_) => status.set("La comparaison n’a pas pu être lue.".into()),
+                    }
+                    busy.set(false);
+                });
+            }>"Comparer les modèles"</button>
+            <Show when=move || comparison.get().is_some()>
+                <p>{move || comparison.get().map(|value| match value.passage_envelope {
+                    forge_project::assistant::assets::PassageEnvelope::TooNarrow => "Enveloppe trop étroite pour la largeur demandée : ne pas utiliser ce modèle pour ce passage.",
+                    forge_project::assistant::assets::PassageEnvelope::Unverified => "Largeur libre non vérifiée : la taille extérieure ne prouve pas le passage.",
+                })}</p>
+                <p>{move || comparison.get().map(|value| format!("Famille : {} · type : {} · licence : {} · collision : {}", comparison_label(&value.family), comparison_label(&value.kind), comparison_label(&value.licence_label), comparison_label(&value.collision_package)))}</p>
+                <p>"Le style, les droits d’usage et le franchissement physique ne sont pas attestés par cette comparaison."</p>
+            </Show>
+        </details>
         <button type="button" disabled=move||busy.get() || page.get().is_none_or(|page|page.offset==0) on:click=move |_|if let Some(page)=page.get_untracked(){search(page.offset.saturating_sub(12));}>"Résultats précédents"</button>
         <button type="button" disabled=move||busy.get() || page.get().is_none_or(|page|page.offset+page.assets.len()>=page.matched) on:click=move |_|if let Some(page)=page.get_untracked(){search(page.offset+12);}>"Résultats suivants"</button>
         <button type="button" disabled=move||selection.get().is_none() on:click=move |_|selection.set(None)>"Retirer les références du plan"</button>
@@ -107,4 +178,14 @@ async fn invoke(query: &AssetQuery) -> Result<AssetSearchPage, String> {
     let result =
         crate::web::invoke_tauri_raw("search_assistant_assets", arguments.as_ref()).await?;
     serde_wasm_bindgen::from_value(result).map_err(|error| error.to_string())
+}
+
+fn comparison_label(value: &forge_project::assistant::assets::Comparison) -> &'static str {
+    match value {
+        forge_project::assistant::assets::Comparison::SameMetadata => "métadonnées identiques",
+        forge_project::assistant::assets::Comparison::DifferentMetadata => {
+            "métadonnées différentes"
+        }
+        forge_project::assistant::assets::Comparison::Unavailable => "non renseigné",
+    }
 }

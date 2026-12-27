@@ -96,6 +96,12 @@ impl NetworkSampler {
                 complete_interval = false;
             }
         }
+        // A departed connection silently shrinks the aggregate, so the interval
+        // only counts when the roster it started with is still whole.
+        complete_interval &= self
+            .previous
+            .iter()
+            .all(|(previous_id, _)| current.iter().any(|(id, _)| id == previous_id));
         self.previous = current;
         (!self.previous.is_empty()).then_some(NetworkStatus {
             worst_rtt_us: worst_rtt,
@@ -364,5 +370,80 @@ mod tests {
                 .sample(now + Duration::from_secs(4), vec![])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn quic_rates_wait_for_a_stable_roster_after_a_departure_and_return() {
+        let now = Instant::now();
+        let mut sampler = NetworkSampler::default();
+        let mut first = ConnectionStats::default();
+        first.udp_rx.bytes = 100;
+        first.udp_tx.bytes = 200;
+        first.path.rtt = Duration::from_micros(3_000);
+        first.path.sent_packets = 10;
+        first.path.lost_packets = 1;
+        let mut second = ConnectionStats::default();
+        second.udp_rx.bytes = 50;
+        second.udp_tx.bytes = 60;
+        second.path.rtt = Duration::from_micros(5_000);
+        second.path.sent_packets = 5;
+
+        assert!(
+            sampler
+                .sample(now, vec![(1, first), (2, second)])
+                .unwrap()
+                .receive_bits_per_second
+                .is_none()
+        );
+
+        first.udp_rx.bytes += 1_000;
+        first.udp_tx.bytes += 4_000;
+        second.udp_rx.bytes += 1_000;
+        second.udp_tx.bytes += 4_000;
+        let stable = sampler
+            .sample(now + Duration::from_secs(2), vec![(1, first), (2, second)])
+            .unwrap();
+        assert_eq!(stable.receive_bits_per_second, Some(8_000.0));
+        assert_eq!(stable.send_bits_per_second, Some(32_000.0));
+
+        first.udp_rx.bytes += 1_000;
+        first.udp_tx.bytes += 4_000;
+        let departed = sampler
+            .sample(now + Duration::from_secs(4), vec![(1, first)])
+            .unwrap();
+        assert_eq!(departed.receive_bits_per_second, None);
+        assert_eq!(departed.send_bits_per_second, None);
+        assert_eq!(departed.worst_rtt_us, 3_000);
+        assert_eq!(departed.loss_percent, Some(10.0));
+
+        first.udp_rx.bytes += 1_000;
+        first.udp_tx.bytes += 4_000;
+        let alone = sampler
+            .sample(now + Duration::from_secs(6), vec![(1, first)])
+            .unwrap();
+        assert_eq!(alone.receive_bits_per_second, Some(4_000.0));
+        assert_eq!(alone.send_bits_per_second, Some(16_000.0));
+
+        first.udp_rx.bytes += 1_000;
+        first.udp_tx.bytes += 4_000;
+        second.udp_rx.bytes += 1_000;
+        second.udp_tx.bytes += 4_000;
+        let returned = sampler
+            .sample(now + Duration::from_secs(8), vec![(1, first), (2, second)])
+            .unwrap();
+        assert_eq!(returned.receive_bits_per_second, None);
+        assert_eq!(returned.send_bits_per_second, None);
+        assert_eq!(returned.worst_rtt_us, 5_000);
+        assert_eq!(returned.loss_percent, Some(100.0 / 15.0));
+
+        first.udp_rx.bytes += 1_000;
+        first.udp_tx.bytes += 4_000;
+        second.udp_rx.bytes += 1_000;
+        second.udp_tx.bytes += 4_000;
+        let restored = sampler
+            .sample(now + Duration::from_secs(10), vec![(1, first), (2, second)])
+            .unwrap();
+        assert_eq!(restored.receive_bits_per_second, Some(8_000.0));
+        assert_eq!(restored.send_bits_per_second, Some(32_000.0));
     }
 }

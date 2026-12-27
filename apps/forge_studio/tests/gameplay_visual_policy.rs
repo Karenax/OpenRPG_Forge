@@ -12,6 +12,7 @@ fn fixture() -> (GameplayVisualBinding, ImportedFile) {
     let sha256 = bytes_sha256(&bytes);
     (
         GameplayVisualBinding {
+            animation: None,
             area_id: AreaId::deterministic("policy-area"),
             entity_id: EntityId::deterministic("policy-actor"),
             asset: VisualAssetPin { asset_id, sha256 },

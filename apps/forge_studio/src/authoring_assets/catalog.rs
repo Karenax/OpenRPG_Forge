@@ -13,6 +13,26 @@ pub(super) struct Entry {
     pub provenance: String,
 }
 
+pub(super) fn display_label(entry: &Entry) -> String {
+    if entry.provenance.is_empty() {
+        entry
+            .label
+            .trim_start_matches("vv-")
+            .replace(['-', '_'], " ")
+    } else {
+        entry.label.clone()
+    }
+}
+
+pub(super) fn category(kind: &str) -> &str {
+    match kind {
+        "decoration" => "Décoration",
+        "props" => "Accessoires",
+        "fish" => "Poissons",
+        _ => forge_assets::asset_browser::category_label(kind),
+    }
+}
+
 type Provider = fn() -> Vec<Entry>;
 thread_local! {
     static PROVIDERS: RefCell<Vec<Provider>> = const { RefCell::new(Vec::new()) };

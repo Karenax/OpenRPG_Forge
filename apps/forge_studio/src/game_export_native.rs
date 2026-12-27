@@ -271,12 +271,174 @@ fn remove_owned_tree(root: &Path) -> Result<(), String> {
     fs::remove_dir(root).map_err(|error| error.to_string())
 }
 
+/// Coordinates explicit Studio exports only. The lock never covers assembly.
+static CURRENT_EXPORT: std::sync::Mutex<Option<(u32, bool)>> = std::sync::Mutex::new(None);
+use crate::game_export_protocol::EXPORT_CANCELLED as CANCELLED;
+
+pub struct ExportAttempt {
+    id: u32,
+    published: bool,
+}
+
+impl ExportAttempt {
+    pub fn begin(operation: Option<u32>) -> Result<Self, String> {
+        let mut current = CURRENT_EXPORT.lock().map_err(|_| "Export indisponible")?;
+        if current.is_some() {
+            return Err("Un export est déjà en cours.".into());
+        }
+        let id = operation.unwrap_or(0);
+        *current = Some((id, false));
+        Ok(Self {
+            id,
+            published: false,
+        })
+    }
+
+    pub fn cancel(operation: u32) -> Result<bool, String> {
+        let mut current = CURRENT_EXPORT.lock().map_err(|_| "Export indisponible")?;
+        if let Some((id, cancelled)) = current.as_mut()
+            && *id == operation
+        {
+            *cancelled = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let current = CURRENT_EXPORT.lock().map_err(|_| "Export indisponible")?;
+        if *current == Some((self.id, false)) {
+            Ok(())
+        } else {
+            Err(CANCELLED.into())
+        }
+    }
+
+    /// The caller prepares the result before the only visible directory rename.
+    pub fn publish<T>(
+        mut self,
+        root: &Path,
+        build: impl FnOnce(&Path, &Path) -> Result<(std::path::PathBuf, T), String>,
+    ) -> Result<T, String> {
+        self.check()?;
+        manifest::safe_chain(root)?;
+        fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        manifest::safe_chain(root)?;
+        let scratch = root.join(format!(
+            ".studio-export-{}.staging",
+            forge_delivery::attempt()?
+        ));
+        fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        let result = (|| {
+            // The game builder canonicalizes its private output root. Use the same
+            // representation here (including Windows verbatim prefixes), while
+            // keeping the public destination unchanged for receipts.
+            manifest::no_links(&scratch)?;
+            let scratch = fs::canonicalize(&scratch).map_err(|error| error.to_string())?;
+            let (directory, value) = build(&scratch, root)?;
+            if directory.parent() != Some(scratch.as_path()) {
+                return Err("Dossier d’export temporaire invalide.".into());
+            }
+            manifest::no_links(&directory)?;
+            let target = root.join(directory.file_name().ok_or("Nom d’export absent")?);
+            let mut current = CURRENT_EXPORT.lock().map_err(|_| "Export indisponible")?;
+            if *current != Some((self.id, false)) {
+                return Err(CANCELLED.into());
+            }
+            if target.try_exists().map_err(|error| error.to_string())? {
+                return Err("Le dossier d’export existe déjà.".into());
+            }
+            fs::rename(&directory, &target).map_err(|error| error.to_string())?;
+            self.published = true;
+            *current = None;
+            Ok(value)
+        })();
+        match result {
+            Ok(value) => {
+                // Publication is final. An empty directory cleanup failure cannot
+                // invalidate its receipt or turn success into a cancellation.
+                if let Err(error) = fs::remove_dir(&scratch) {
+                    eprintln!("Dossier temporaire {} : {error}", scratch.display());
+                }
+                Ok(value)
+            }
+            Err(error) => match remove_owned_tree(&scratch) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!(
+                    "{error} Fichiers temporaires dans {} : {cleanup}",
+                    scratch.display()
+                )),
+            },
+        }
+    }
+}
+
+impl Drop for ExportAttempt {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+        if let Ok(mut current) = CURRENT_EXPORT.lock()
+            && current.is_some_and(|(id, _)| id == self.id)
+        {
+            *current = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use forge_core::{CommandId, EntityId, ModuleId};
     use forge_project::{authoring::new_terrain, workspace::export::ModuleAreaArchive};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn cancellation_keeps_the_last_package_and_cannot_revoke_a_commit() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-export-{}",
+            forge_delivery::attempt().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let previous = root.join("module-previous");
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("module.orpmod"), b"valid").unwrap();
+        let attempt = ExportAttempt::begin(Some(41)).unwrap();
+        assert!(ExportAttempt::begin(Some(42)).is_err());
+        assert!(!ExportAttempt::cancel(42).unwrap());
+        let cancelled = attempt.publish(&root, |scratch, _| {
+            let directory = scratch.join("module-new");
+            fs::create_dir(&directory).unwrap();
+            fs::write(directory.join("module.orpmod"), b"partial").unwrap();
+            assert!(ExportAttempt::cancel(41).unwrap());
+            Ok((directory, ()))
+        });
+        assert_eq!(cancelled.unwrap_err(), CANCELLED);
+        assert_eq!(fs::read(previous.join("module.orpmod")).unwrap(), b"valid");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        let retry = ExportAttempt::begin(Some(42)).unwrap();
+        assert!(!ExportAttempt::cancel(41).unwrap());
+        retry
+            .publish(&root, |scratch, destination| {
+                assert_eq!(destination, root);
+                let directory = fs::canonicalize(scratch).unwrap().join("game-new");
+                fs::create_dir(&directory).unwrap();
+                Ok((directory, ()))
+            })
+            .unwrap();
+        assert!(!ExportAttempt::cancel(42).unwrap());
+        assert!(root.join("game-new").is_dir());
+        let outside = ExportAttempt::begin(Some(43))
+            .unwrap()
+            .publish(&root, |_, _| Ok((previous.clone(), ())));
+        assert_eq!(
+            outside.unwrap_err(),
+            "Dossier d’export temporaire invalide."
+        );
+        assert_eq!(fs::read(previous.join("module.orpmod")).unwrap(), b"valid");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        remove_owned_tree(&root).unwrap();
+    }
 
     #[test]
     fn primary_can_move_to_an_rpg_area_without_changing_the_game_entry() {

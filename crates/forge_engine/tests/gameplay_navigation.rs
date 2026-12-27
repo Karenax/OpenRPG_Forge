@@ -266,13 +266,21 @@ fn actor(
     }
 }
 fn app() -> (App, Entity, EntityId) {
-    let npc = id("patrol");
-    let document = GameplayDocument {
+    app_with_group(false)
+}
+
+fn app_with_group(group: bool) -> (App, Entity, EntityId) {
+    app_with_terrain(group, None)
+}
+
+fn navigation_document(group: bool) -> GameplayDocument {
+    let mut document = GameplayDocument {
         narrative: None,
         factions: None,
         simulation: None,
         scripting: None,
         cinematics: None,
+        audio: None,
         creator: None,
         schema: GAMEPLAY_SCHEMA.into(),
         version: GAMEPLAY_VERSION,
@@ -288,6 +296,7 @@ fn app() -> (App, Entity, EntityId) {
             max_stamina: 100,
             max_action_receipts: 512,
             max_events_per_tick: 128,
+            environment: None,
         },
         player: id("player"),
         actors: vec![
@@ -310,6 +319,25 @@ fn app() -> (App, Entity, EntityId) {
         dialogues: vec![],
         quests: vec![],
     };
+    if group {
+        for (name, x) in [("patrol-second", -13.0), ("patrol-third", -18.0)] {
+            document.actors.push(actor(
+                name,
+                ActorRole::Friendly,
+                CoreVec3::new(x, 0.95, -6.0),
+                vec![CoreVec3::new(42.0, 0.95, -6.0)],
+            ));
+        }
+    }
+    document
+}
+
+fn app_with_terrain(
+    group: bool,
+    terrain: Option<forge_project::TerrainDocument>,
+) -> (App, Entity, EntityId) {
+    let npc = id("patrol");
+    let document = navigation_document(group);
     let runtime =
         GameplayRuntime::new(document, ContentHash::from_bytes([0x97; 32]), None, false).unwrap();
     let mut app = App::new();
@@ -323,9 +351,15 @@ fn app() -> (App, Entity, EntityId) {
         .insert_resource(TimestepMode::Fixed {
             dt: 1.0 / 60.0,
             substeps: 1,
-        })
-        .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
-        .init_resource::<Assets<Mesh>>()
+        });
+    let has_terrain = terrain.is_some();
+    if let Some(terrain) = terrain {
+        app.init_resource::<forge_engine::TerrainRuntimeBindings>();
+        app.add_plugins(forge_engine::TerrainPhysicsPlugin::new(terrain));
+    } else {
+        app.add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule());
+    }
+    app.init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
         .add_plugins(
             PlayerControllerPlugin::new(
@@ -337,11 +371,13 @@ fn app() -> (App, Entity, EntityId) {
         .insert_resource(runtime)
         .insert_resource(PlayerSimulationReady(true))
         .add_plugins(GameplayPlugin);
-    app.world_mut().spawn((
-        RigidBody::Fixed,
-        Collider::cuboid(70.0, 0.1, 30.0),
-        Transform::from_xyz(10.0, -0.1, -6.0),
-    ));
+    if !has_terrain {
+        app.world_mut().spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(70.0, 0.1, 30.0),
+            Transform::from_xyz(10.0, -0.1, -6.0),
+        ));
+    }
     let door = app
         .world_mut()
         .spawn((
@@ -579,6 +615,170 @@ fn generation_profile_matches_the_current_projected_capsule_and_kcc() {
 }
 
 #[test]
+fn zone_profiles_configure_both_navigation_and_real_npc_capsule() {
+    use bevy_rapier3d::control::{CharacterLength, KinematicCharacterController};
+    use forge_gameplay::NpcNavigationProfile;
+    for (radius, height, step, slope) in [(0.25, 1.5, 0.3, 35.0_f32), (0.55, 2.2, 0.5, 40.0_f32)] {
+        let (mut app, _, npc) = app();
+        let mut document = app
+            .world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .document()
+            .clone();
+        let mut simulation = document.simulation.clone().unwrap_or_default();
+        simulation.navigation_profile = Some(NpcNavigationProfile {
+            version: 1,
+            radius_m: radius,
+            height_m: height,
+            speed_mps: 1.5,
+            step_m: step,
+            snap_m: 0.1,
+            max_slope_radians: slope.to_radians(),
+        });
+        document = document
+            .with_simulation_definition(Some(simulation))
+            .unwrap();
+        let json = serde_json::to_string(&document).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GameplayDocument>(&json).unwrap(),
+            document
+        );
+        let mut invalid = document.simulation.clone().unwrap();
+        invalid.navigation_profile.as_mut().unwrap().height_m = radius;
+        assert!(document.with_simulation_definition(Some(invalid)).is_err());
+        let mut runtime =
+            GameplayRuntime::new(document, ContentHash::from_bytes([0x42; 32]), None, false)
+                .unwrap();
+        runtime.set_enabled(true);
+        app.insert_resource(runtime);
+        app.update();
+        let actor = entity(&mut app, npc);
+        let profile = app.world().resource::<NavigationRuntime>().profile();
+        let mut inspection = NavigationRuntime::default();
+        inspection.set_inspection_profile(profile).unwrap();
+        assert_eq!(inspection.profile(), profile);
+        let mut invalid_profile = profile;
+        invalid_profile.radius_m = f32::NAN;
+        assert!(inspection.set_inspection_profile(invalid_profile).is_err());
+        assert_eq!(inspection.profile(), profile);
+        assert_eq!(
+            (profile.radius_m, profile.height_m, profile.step_m),
+            (radius, height, step)
+        );
+        let collider = app.world().get::<Collider>(actor).unwrap();
+        let capsule = collider.raw.as_capsule().unwrap();
+        assert!((capsule.radius - radius).abs() < 1e-5);
+        assert!(
+            (capsule.segment.a.distance(capsule.segment.b) + 2.0 * capsule.radius - height).abs()
+                < 1e-5
+        );
+        let controller = app
+            .world()
+            .get::<KinematicCharacterController>(actor)
+            .unwrap();
+        assert!(
+            matches!(controller.autostep.unwrap().max_height, CharacterLength::Absolute(value) if value.to_bits() == step.to_bits())
+        );
+        assert_eq!(
+            controller.max_slope_climb_angle.to_bits(),
+            slope.to_radians().to_bits()
+        );
+    }
+}
+
+#[test]
+fn zone_profiles_choose_the_same_low_passage_by_actual_clearance() {
+    use forge_gameplay::NpcNavigationProfile;
+    for (height, passes) in [(1.5_f32, true), (1.9_f32, false)] {
+        let (mut app, door, npc) = app();
+        let mut document = app
+            .world()
+            .resource::<GameplayRuntime>()
+            .session()
+            .document()
+            .clone();
+        let mut simulation = document.simulation.clone().unwrap_or_default();
+        simulation.navigation_profile = Some(NpcNavigationProfile {
+            version: 1,
+            radius_m: 0.35,
+            height_m: height,
+            speed_mps: 2.0,
+            step_m: 0.4,
+            snap_m: 0.1,
+            max_slope_radians: 45.0_f32.to_radians(),
+        });
+        let definition = document
+            .actors
+            .iter_mut()
+            .find(|actor| actor.id == npc)
+            .unwrap();
+        definition.position.y = height * 0.5;
+        for point in &mut definition.patrol {
+            point.y = height * 0.5;
+        }
+        document = document
+            .with_simulation_definition(Some(simulation))
+            .unwrap();
+        let mut runtime =
+            GameplayRuntime::new(document, ContentHash::from_bytes([0x43; 32]), None, false)
+                .unwrap();
+        runtime.set_enabled(true);
+        app.insert_resource(runtime);
+        app.world_mut().entity_mut(door).insert(ColliderDisabled);
+        app.world_mut().spawn((
+            RigidBody::Fixed,
+            Collider::compound(vec![
+                (
+                    Vec3::new(0.0, 0.0, -20.4),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.2, 2.0, 19.6),
+                ),
+                (
+                    Vec3::new(0.0, 0.0, 20.4),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.2, 2.0, 19.6),
+                ),
+            ]),
+            Transform::from_xyz(0.0, 2.0, -6.0),
+        ));
+        app.world_mut().spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(0.2, 1.125, 0.8),
+            Transform::from_xyz(0.0, 2.875, -6.0),
+        ));
+        step_until(&mut app, Duration::from_secs(30), |app| {
+            if passes {
+                let projected = entity(app, npc);
+                app.world()
+                    .get::<Transform>(projected)
+                    .unwrap()
+                    .translation
+                    .x
+                    > 1.0
+            } else {
+                app.world()
+                    .resource::<NavigationRuntime>()
+                    .actors()
+                    .iter()
+                    .any(|actor| actor.actor == npc && actor.status == NavigationStatus::NoPath)
+            }
+        });
+        let projected = entity(&mut app, npc);
+        let x = app
+            .world()
+            .get::<Transform>(projected)
+            .unwrap()
+            .translation
+            .x;
+        assert!(
+            if passes { x > 1.0 } else { x < -1.0 },
+            "height={height}, x={x}"
+        );
+    }
+}
+
+#[test]
 fn invalid_policy_cost_does_not_mutate_accepted_policy() {
     use forge_engine::navigation::NavigationPolicy;
     let mut policy = NavigationPolicy::default();
@@ -694,6 +894,85 @@ fn room_door_and_low_overhead_clearance_use_the_current_190cm_kcc_profile() {
 }
 
 #[test]
+fn three_patrols_wait_at_a_closed_door_and_resume_after_reopening() {
+    let (mut app, door, _) = app_with_group(true);
+    let ids = [id("patrol"), id("patrol-second"), id("patrol-third")];
+    app.world_mut()
+        .entity_mut(door)
+        .insert(Collider::cuboid(0.2, 2.0, 0.8));
+    app.world_mut().spawn((
+        RigidBody::Fixed,
+        Collider::compound(vec![
+            (
+                Vec3::new(0.0, 0.0, -20.4),
+                Quat::IDENTITY,
+                Collider::cuboid(0.2, 2.0, 19.6),
+            ),
+            (
+                Vec3::new(0.0, 0.0, 20.4),
+                Quat::IDENTITY,
+                Collider::cuboid(0.2, 2.0, 19.6),
+            ),
+        ]),
+        Transform::from_xyz(0.0, 2.0, -6.0),
+    ));
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        let observations = app.world().resource::<NavigationRuntime>().actors();
+        ids.iter().all(|id| {
+            observations
+                .iter()
+                .any(|actor| actor.actor == *id && actor.status == NavigationStatus::NoPath)
+        })
+    });
+    app.world_mut().entity_mut(door).insert(ColliderDisabled);
+    let positions = |app: &mut App| {
+        ids.map(|id| {
+            let actor = entity(app, id);
+            app.world().get::<Transform>(actor).unwrap().translation
+        })
+    };
+    let mut steps = 0;
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        steps += 1;
+        let poses = positions(app);
+        for pose in poses {
+            if pose.x.abs() < 0.7 {
+                assert!((pose.z + 6.0).abs() < 0.8, "actor crossed wall: {pose:?}");
+            }
+        }
+        poses.iter().any(|pose| pose.x > 1.0)
+    });
+    let first = positions(&mut app);
+    assert_eq!(first.iter().filter(|pose| pose.x > 1.0).count(), 1);
+    app.world_mut()
+        .entity_mut(door)
+        .remove::<ColliderDisabled>();
+    for _ in 0..60 {
+        app.update();
+        let poses = positions(&mut app);
+        for (index, pose) in poses.iter().enumerate() {
+            if first[index].x <= 1.0 {
+                assert!(pose.x < 0.0, "waiting actor crossed closed door: {pose:?}");
+            }
+        }
+        let nav = app.world().resource::<NavigationRuntime>();
+        assert!(nav.active_jobs() <= 2 && nav.pending_jobs() <= 8);
+    }
+    app.world_mut().entity_mut(door).insert(ColliderDisabled);
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        steps += 1;
+        let poses = positions(app);
+        for pose in poses {
+            if pose.x.abs() < 0.7 {
+                assert!((pose.z + 6.0).abs() < 0.8, "actor crossed wall: {pose:?}");
+            }
+        }
+        poses.iter().all(|pose| pose.x > 1.0)
+    });
+    eprintln!("three patrols crossed after reopening, movement steps={steps}");
+}
+
+#[test]
 fn changing_installed_door_state_invalidates_only_affected_tiles() {
     let (mut app, door, _npc) = app();
     step_until(&mut app, Duration::from_secs(30), |app| {
@@ -748,6 +1027,88 @@ fn changing_installed_door_state_invalidates_only_affected_tiles() {
                 && tile.token == old.token)),
         "unaffected tile receipts must remain unchanged"
     );
+}
+
+#[test]
+fn moving_a_fixed_obstacle_rebuilds_both_positions_and_restores_the_original_tiles() {
+    let (mut app, obstacle, _npc) = app();
+    app.world_mut()
+        .get_mut::<Transform>(obstacle)
+        .unwrap()
+        .translation
+        .x = 10.0;
+    let old_key = TileKey { x: 0, z: -1 };
+    let new_key = TileKey { x: 1, z: -1 };
+    let settled = |app: &mut App| {
+        let nav = app.world().resource::<NavigationRuntime>();
+        let tiles = nav.tiles();
+        nav.active_jobs() == 0
+            && nav.pending_jobs() == 0
+            && [old_key, new_key].into_iter().all(|key| {
+                tiles
+                    .iter()
+                    .any(|tile| tile.key == key && tile.status == NavigationStatus::Ready)
+            })
+    };
+    step_until(&mut app, Duration::from_secs(30), settled);
+    let before = app.world().resource::<NavigationRuntime>().tiles();
+    let original = *app.world().get::<Transform>(obstacle).unwrap();
+
+    app.world_mut()
+        .get_mut::<Transform>(obstacle)
+        .unwrap()
+        .translation
+        .x = 40.0;
+    app.update();
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        settled(app)
+            && [old_key, new_key].into_iter().all(|key| {
+                let tiles = app.world().resource::<NavigationRuntime>().tiles();
+                let previous = before.iter().find(|tile| tile.key == key).unwrap();
+                tiles
+                    .iter()
+                    .any(|tile| tile.key == key && tile.revision > previous.revision)
+            })
+    });
+    let moved = app.world().resource::<NavigationRuntime>().tiles();
+    for key in [old_key, new_key] {
+        let previous = before.iter().find(|tile| tile.key == key).unwrap();
+        let current = moved.iter().find(|tile| tile.key == key).unwrap();
+        assert_ne!(current.source_hash, previous.source_hash);
+        assert!(current.revision > previous.revision);
+    }
+
+    app.world_mut().entity_mut(obstacle).insert(original);
+    app.update();
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        settled(app)
+            && [old_key, new_key].into_iter().all(|key| {
+                let tiles = app.world().resource::<NavigationRuntime>().tiles();
+                let previous = moved.iter().find(|tile| tile.key == key).unwrap();
+                tiles
+                    .iter()
+                    .any(|tile| tile.key == key && tile.revision > previous.revision)
+            })
+    });
+    let restored = app.world().resource::<NavigationRuntime>().tiles();
+    for key in [old_key, new_key] {
+        let previous = before.iter().find(|tile| tile.key == key).unwrap();
+        let current = restored.iter().find(|tile| tile.key == key).unwrap();
+        assert_eq!(current.source_hash, previous.source_hash);
+        assert!(current.revision > moved.iter().find(|tile| tile.key == key).unwrap().revision);
+    }
+    assert!(before.iter().any(|previous| {
+        previous.key != old_key
+            && previous.key != new_key
+            && moved
+                .iter()
+                .any(|tile| tile.key == previous.key && tile.token == previous.token)
+            && restored.iter().any(|tile| {
+                tile.key == previous.key
+                    && tile.token == previous.token
+                    && tile.source_hash == previous.source_hash
+            })
+    }));
 }
 
 #[test]
@@ -1394,4 +1755,558 @@ fn selected_escape_goal_survives_source_warmup_without_actuating_a_stale_route()
             .escape_target,
         Some(target)
     );
+}
+
+#[test]
+fn patrol_crosses_reopened_ford_after_moving_a_river_control_point() {
+    let (session, river) = ford_fixture();
+    let (reopened, old, regenerated_plan) = edit_and_reopen_ford(session, river);
+    let (terrain, plan) = check_reopened_ford(&reopened, &old, &regenerated_plan);
+    assert_patrol_crosses_ford(terrain, &plan);
+}
+
+fn ford_fixture() -> (
+    forge_project::zone_authoring::session::ZoneEditSession,
+    forge_project::zone_authoring::rivers::AuthoredRiver,
+) {
+    use forge_core::CommandId;
+    use forge_project::{
+        RiverControlPoint, RiverElevationPolicy, RiverPathAlgorithm,
+        zone_authoring::{
+            paths::{AuthoredPath, PathEdit, PathPoint},
+            rivers::{AuthoredRiver, RiverEdit},
+            session::ZoneEditSession,
+        },
+    };
+    use forge_world::river_projection;
+    let terrain = forge_project::authoring::new_terrain("river", "carving", "River").unwrap();
+    let mut water = forge_world::embedded_visual_valley_water_document().unwrap();
+    water.project_id = terrain.project_id;
+    water.area_id = terrain.area_id;
+    water.river.algorithm = RiverPathAlgorithm::PiecewiseLinearV1;
+    water.river.elevation_policy = RiverElevationPolicy::AuthoredSurfaceV1;
+    water.river.control_points = [-30.0, -6.0, 10.0, 30.0]
+        .map(|z| RiverControlPoint {
+            center_m: CoreVec3::new(6.0, 0.1, z),
+            surface_width_m: 8.0,
+            bed_depth_m: 0.4,
+        })
+        .to_vec();
+    if let forge_project::WaterRefractionProfile::ScreenSpace { max_depth_m, .. } =
+        &mut water.optics.refraction
+    {
+        *max_depth_m = 0.4;
+    }
+    water.banks.shoulder_width_m = 4.0;
+    water.banks.blend_width_m = 4.0;
+    water.banks.wet_margin_m = 1.0;
+    let river = AuthoredRiver {
+        id: id("river"),
+        water,
+        maximum_cut_m: 8.0,
+        locked: false,
+    };
+    let mut session = ZoneEditSession::from_initial_terrain(terrain).unwrap();
+    let path = AuthoredPath {
+        id: id("ford"),
+        name: "Gue".into(),
+        width_m: 3.0,
+        shoulder_m: 1.0,
+        profile: None,
+        locked: false,
+        points: [-8.0, 42.0]
+            .map(|x_m| PathPoint { x_m, z_m: -6.0 })
+            .to_vec(),
+    };
+    let request = session
+        .head()
+        .prepare_path(
+            CommandId::deterministic("ford-path"),
+            PathEdit::Insert { path },
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+    let request = river_projection::prepare_edit(
+        session.head(),
+        CommandId::deterministic("ford-insert"),
+        RiverEdit::Insert {
+            river: river.clone(),
+        },
+    )
+    .unwrap();
+    session.execute(&request).unwrap();
+    (session, river)
+}
+
+fn edit_and_reopen_ford(
+    mut session: forge_project::zone_authoring::session::ZoneEditSession,
+    mut river: forge_project::zone_authoring::rivers::AuthoredRiver,
+) -> (
+    forge_project::zone_authoring::session::ZoneEditSession,
+    forge_project::TerrainDocument,
+    forge_world::TerrainGenerationPlan,
+) {
+    use forge_core::CommandId;
+    use forge_project::zone_authoring::{
+        rivers::RiverEdit,
+        session::{ZoneAction, ZoneEditSession, ZoneRequest},
+    };
+    use forge_world::{TerrainGenerationPlan, river_projection};
+    let before = session.head().corrections.clone();
+    let old = river_projection::project(session.head()).unwrap().terrain;
+    river.water.river.control_points[1].center_m.x = 8.0;
+    let request = river_projection::prepare_edit(
+        session.head(),
+        CommandId::deterministic("ford-move"),
+        RiverEdit::Replace {
+            river: river.clone(),
+        },
+    )
+    .unwrap();
+    session.execute(&request).unwrap();
+    let moved = session.head().corrections.clone();
+    let history = |s: &ZoneEditSession, action, name: &str| ZoneRequest {
+        command_id: CommandId::deterministic(name),
+        expected_revision: s.head().revision,
+        expected_hash: s.head().content_hash().unwrap(),
+        action,
+    };
+    session
+        .execute(&history(&session, ZoneAction::Undo, "ford-undo"))
+        .unwrap();
+    assert_eq!(session.head().corrections, before);
+    session
+        .execute(&history(&session, ZoneAction::Redo, "ford-redo"))
+        .unwrap();
+    assert_eq!(session.head().corrections, moved);
+    let initial_base = session.head().base.clone();
+    let mut regenerated = initial_base.clone();
+    regenerated.terrain.seed += 1;
+    regenerated.terrain.height_sampling.amplitude_m = 0.15;
+    regenerated.generator.inputs_hash = regenerated.terrain.content_hash().unwrap();
+    let regeneration = session
+        .head()
+        .prepare_regeneration(
+            regenerated.clone(),
+            CommandId::deterministic("ford-regenerate"),
+        )
+        .unwrap();
+    session.execute(&regeneration).unwrap();
+    assert_eq!(session.head().corrections, moved);
+    session
+        .execute(&history(&session, ZoneAction::Undo, "ford-regen-undo"))
+        .unwrap();
+    assert_eq!(session.head().base, initial_base);
+    session
+        .execute(&history(&session, ZoneAction::Redo, "ford-regen-redo"))
+        .unwrap();
+    assert_eq!(session.head().base, regenerated);
+    let regenerated_terrain = river_projection::project(session.head()).unwrap().terrain;
+    let regenerated_plan = TerrainGenerationPlan::from_document(&regenerated_terrain).unwrap();
+    session
+        .execute(&history(&session, ZoneAction::Undo, "ford-regen-restore"))
+        .unwrap();
+    let reopened = ZoneEditSession::from_archive_bytes(&session.archive_bytes().unwrap()).unwrap();
+    assert_eq!(reopened.head().corrections, moved);
+    assert_eq!(reopened.head().base, initial_base);
+    let mut invalid = river.clone();
+    invalid.water.river.control_points[1] = invalid.water.river.control_points[0];
+    assert!(
+        river_projection::prepare_edit(
+            reopened.head(),
+            CommandId::deterministic("ford-invalid"),
+            RiverEdit::Replace { river: invalid }
+        )
+        .is_err()
+    );
+    (reopened, old, regenerated_plan)
+}
+
+fn check_reopened_ford(
+    reopened: &forge_project::zone_authoring::session::ZoneEditSession,
+    old: &forge_project::TerrainDocument,
+    regenerated_plan: &forge_world::TerrainGenerationPlan,
+) -> (
+    forge_project::TerrainDocument,
+    forge_world::TerrainGenerationPlan,
+) {
+    use forge_world::{TerrainGenerationPlan, river_projection};
+    let terrain = river_projection::effective_terrain(reopened.head())
+        .unwrap()
+        .0;
+    assert_eq!(
+        terrain,
+        river_projection::project(reopened.head()).unwrap().terrain
+    );
+    let old_plan = TerrainGenerationPlan::from_document(old).unwrap();
+    let plan = TerrainGenerationPlan::from_document(&terrain).unwrap();
+    assert!(
+        [(-8.0, -6.0), (0.0, 0.0), (8.0, -6.0), (35.0, 15.0)]
+            .into_iter()
+            .any(|(x, z)| (regenerated_plan.height_at(x, z).unwrap()
+                - plan.height_at(x, z).unwrap())
+            .abs()
+                > 0.00001)
+    );
+    assert_ne!(
+        old_plan.height_at(8.0, -6.0).unwrap().to_bits(),
+        plan.height_at(8.0, -6.0).unwrap().to_bits()
+    );
+    assert_eq!(
+        old_plan.height_at(-8.0, -6.0).unwrap().to_bits(),
+        plan.height_at(-8.0, -6.0).unwrap().to_bits()
+    );
+    assert!(plan.height_at(8.0, -6.0).unwrap() < 0.0);
+    let paths = forge_world::path_surface::project(reopened.head()).unwrap();
+    assert_eq!(paths.terrain_hash, terrain.content_hash().unwrap());
+    (terrain, plan)
+}
+
+fn assert_patrol_crosses_ford(
+    terrain: forge_project::TerrainDocument,
+    plan: &forge_world::TerrainGenerationPlan,
+) {
+    let (mut app, obstacle, npc) = app_with_terrain(false, Some(terrain));
+    app.world_mut().despawn(obstacle);
+    let mut document = app
+        .world()
+        .resource::<GameplayRuntime>()
+        .session()
+        .document()
+        .clone();
+    document
+        .actors
+        .iter_mut()
+        .find(|actor| actor.id == npc)
+        .unwrap()
+        .patrol = vec![
+        CoreVec3::new(42.0, 0.95, -6.0),
+        CoreVec3::new(-8.0, 0.95, -6.0),
+    ];
+    let mut runtime =
+        GameplayRuntime::new(document, ContentHash::from_bytes([0x97; 32]), None, false).unwrap();
+    runtime.set_enabled(true);
+    app.insert_resource(runtime);
+    let mut grounded_in_bed = false;
+    let mut started = false;
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        let actor = entity(app, npc);
+        let pos = app.world().get::<Transform>(actor).unwrap().translation;
+        started |= pos.x < -5.0;
+        if (pos.x - 8.0).abs() < 1.0 && (pos.z + 6.0).abs() < 1.5 {
+            let contact = app
+                .world()
+                .get::<bevy_rapier3d::prelude::KinematicCharacterControllerOutput>(actor);
+            let surface = plan.surface_height_at(pos.x, pos.z).unwrap();
+            grounded_in_bed |= contact.is_some_and(|c| {
+                c.grounded
+                    && c.collisions.iter().any(|hit| {
+                        app.world()
+                            .get::<forge_engine::TerrainHeightfieldCollider>(hit.entity)
+                            .is_some()
+                    })
+            }) && surface < -0.1
+                && (pos.y - 0.95 - surface).abs() < 0.15;
+        }
+        pos.x > 15.0 && (pos.z + 6.0).abs() < 1.5
+    });
+    assert!(started && grounded_in_bed);
+    let mut reached_far_side = false;
+    let mut grounded_on_return = false;
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        let actor = entity(app, npc);
+        let pos = app.world().get::<Transform>(actor).unwrap().translation;
+        reached_far_side |= pos.x > 40.0;
+        if reached_far_side && (pos.x - 8.0).abs() < 1.0 && (pos.z + 6.0).abs() < 1.5 {
+            let surface = plan.surface_height_at(pos.x, pos.z).unwrap();
+            grounded_on_return |= app
+                .world()
+                .get::<bevy_rapier3d::prelude::KinematicCharacterControllerOutput>(actor)
+                .is_some_and(|c| {
+                    c.grounded
+                        && c.collisions.iter().any(|hit| {
+                            app.world()
+                                .get::<forge_engine::TerrainHeightfieldCollider>(hit.entity)
+                                .is_some()
+                        })
+                })
+                && surface < -0.1
+                && (pos.y - 0.95 - surface).abs() < 0.15;
+        }
+        reached_far_side && pos.x < -5.0
+    });
+    assert!(
+        grounded_on_return,
+        "the return must cross the actual riverbed with physical support"
+    );
+}
+
+#[test]
+fn moving_an_authored_wall_undo_reopens_the_patrol_and_redo_rebuilds_both_tiles() {
+    use forge_core::CommandId;
+    use forge_engine::physics::{
+        ManualPlacementCollision, ManualPlacementCollisionExpected, ManualPlacementProjection,
+        manual_placements_ready, placement_transform,
+    };
+    use forge_project::zone_authoring::{placements::PlacementEdit, session::ZoneEditSession};
+
+    let terrain = forge_project::authoring::new_terrain("wall", "sim", "Wall").unwrap();
+    let mut session = ZoneEditSession::from_initial_terrain(terrain).unwrap();
+    let placement = wall_placement();
+    let request = session
+        .head()
+        .prepare_placement(
+            CommandId::deterministic("wall-insert"),
+            PlacementEdit::Insert {
+                placement: placement.clone(),
+            },
+        )
+        .unwrap();
+    session.execute(&request).unwrap();
+
+    let (mut app, obstacle, npc) = app();
+    app.world_mut().despawn(obstacle);
+    let root = app
+        .world_mut()
+        .spawn((
+            ManualPlacementProjection(placement.clone()),
+            placement_transform(&placement),
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            ChildOf(root),
+            Transform::IDENTITY,
+            Collider::cuboid(0.2, 2.0, 4.0),
+            ManualPlacementCollision(placement.id),
+        ))
+        .id();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(ManualPlacementCollisionExpected {
+            placement: placement.id,
+            primitives: vec![child],
+        });
+    let old = TileKey { x: 1, z: -1 };
+    let new = TileKey { x: 0, z: -1 };
+    step_until(&mut app, Duration::from_secs(30), |app| {
+        wall_settled(app, npc, old, new)
+    });
+    assert!(manual_placements_ready(
+        app.world_mut(),
+        std::slice::from_ref(&placement)
+    ));
+    let initial = app.world().resource::<NavigationRuntime>().tiles();
+    let previous = initial.clone();
+    let moved = forge_core::Transform::from_translation(CoreVec3::new(10.0, 2.0, -6.0));
+    let change = session
+        .head()
+        .prepare_placement(
+            CommandId::deterministic("wall-move"),
+            PlacementEdit::Transform {
+                id: placement.id,
+                transform: moved,
+            },
+        )
+        .unwrap();
+    let moved_tiles = Vec::new();
+    let actor = entity(&mut app, npc);
+    let mut replay = WallReplay {
+        app,
+        session,
+        placement,
+        root,
+        npc,
+        old,
+        new,
+        initial,
+        previous,
+        moved_tiles,
+        actor,
+        moved,
+        change,
+    };
+    for phase in 0..3 {
+        wall_phase(&mut replay, phase);
+    }
+}
+
+fn wall_placement() -> forge_project::zone_authoring::placements::ManualPlacement {
+    use forge_core::AssetId;
+    use forge_project::zone_authoring::placements::ManualPlacement;
+    ManualPlacement {
+        id: id("movable-wall"),
+        name: "Wall".into(),
+        asset_id: AssetId::deterministic("navigation-product/wall"),
+        asset_hash: ContentHash::from_bytes([3; 32]),
+        physics: None,
+        particles: None,
+        local_lights: None,
+        transform: forge_core::Transform::from_translation(CoreVec3::new(50.0, 2.0, -6.0)),
+        locked: false,
+    }
+}
+
+fn wall_settled(app: &mut App, npc: EntityId, old: TileKey, new: TileKey) -> bool {
+    let nav = app.world().resource::<NavigationRuntime>();
+    let tiles = nav.tiles();
+    nav.active_jobs() == 0
+        && nav.pending_jobs() == 0
+        && [old, new].iter().all(|key| {
+            tiles
+                .iter()
+                .any(|tile| tile.key == *key && tile.status == NavigationStatus::Ready)
+        })
+        && nav
+            .actors()
+            .iter()
+            .any(|a| a.actor == npc && a.status == NavigationStatus::Moving)
+}
+
+struct WallReplay {
+    app: App,
+    session: forge_project::zone_authoring::session::ZoneEditSession,
+    placement: forge_project::zone_authoring::placements::ManualPlacement,
+    root: Entity,
+    npc: EntityId,
+    old: TileKey,
+    new: TileKey,
+    initial: Vec<NavigationTileObservation>,
+    previous: Vec<NavigationTileObservation>,
+    moved_tiles: Vec<NavigationTileObservation>,
+    actor: Entity,
+    moved: forge_core::Transform,
+    change: forge_project::zone_authoring::session::ZoneRequest,
+}
+
+fn wall_phase(state: &mut WallReplay, phase: u32) {
+    use forge_core::CommandId;
+    use forge_engine::physics::{
+        ManualPlacementProjection, manual_placements_ready, placement_transform,
+    };
+    use forge_project::zone_authoring::session::{ZoneAction, ZoneEditSession, ZoneRequest};
+    let app = &mut state.app;
+    let session = &mut state.session;
+    let placement = &state.placement;
+    let initial = &state.initial;
+    let previous = &mut state.previous;
+    let moved_tiles = &mut state.moved_tiles;
+    let (root, npc, old, new, actor, moved) = (
+        state.root,
+        state.npc,
+        state.old,
+        state.new,
+        state.actor,
+        state.moved,
+    );
+    let change = &state.change;
+    let history = |s: &ZoneEditSession, action, name: &str| ZoneRequest {
+        command_id: CommandId::deterministic(name),
+        expected_revision: s.head().revision,
+        expected_hash: s.head().content_hash().unwrap(),
+        action,
+    };
+    let request = match phase {
+        0 => change.clone(),
+        1 => history(session, ZoneAction::Undo, "wall-undo"),
+        _ => history(session, ZoneAction::Redo, "wall-redo"),
+    };
+    session.execute(&request).unwrap();
+    let accepted = session.head().corrections.placements.as_ref().unwrap();
+    let next = accepted[0].clone();
+    assert_eq!(
+        next.transform,
+        if phase == 1 {
+            placement.transform
+        } else {
+            moved
+        }
+    );
+    assert!(!manual_placements_ready(app.world_mut(), accepted));
+    app.world_mut().entity_mut(root).insert((
+        ManualPlacementProjection(next.clone()),
+        placement_transform(&next),
+    ));
+    assert!(
+        !manual_placements_ready(app.world_mut(), accepted),
+        "backend still at old pose"
+    );
+    let started = Instant::now();
+    app.update();
+    let withdrawn = app.world().resource::<NavigationRuntime>().tiles();
+    assert!([old, new].iter().all(|key| {
+        withdrawn
+            .iter()
+            .any(|tile| tile.key == *key && tile.status != NavigationStatus::Ready)
+    }));
+    step_until(app, Duration::from_secs(30), |app| {
+        wall_settled(app, npc, old, new)
+            && [old, new].iter().all(|key| {
+                let prior = previous.iter().find(|t| t.key == *key).unwrap();
+                app.world()
+                    .resource::<NavigationRuntime>()
+                    .tiles()
+                    .iter()
+                    .any(|t| t.key == *key && t.revision > prior.revision && t.token > prior.token)
+            })
+    });
+    assert!(manual_placements_ready(app.world_mut(), accepted));
+    let current = app.world().resource::<NavigationRuntime>().tiles();
+    eprintln!(
+        "wall phase {phase}, revision {:?}, rebuild {:?}",
+        session.head().revision,
+        started.elapsed()
+    );
+    verify_wall_tiles(&current, previous, initial, moved_tiles, old, new, phase);
+    if phase == 0 {
+        *moved_tiles = current.clone();
+    }
+    if phase == 1 {
+        assert_wall_crossing(app, actor);
+    }
+    *previous = current;
+}
+
+fn verify_wall_tiles(
+    current: &[NavigationTileObservation],
+    previous: &[NavigationTileObservation],
+    initial: &[NavigationTileObservation],
+    moved_tiles: &[NavigationTileObservation],
+    old: TileKey,
+    new: TileKey,
+    phase: u32,
+) {
+    for key in [old, new] {
+        let prior = previous.iter().find(|t| t.key == key).unwrap();
+        let tile = current.iter().find(|t| t.key == key).unwrap();
+        assert_ne!(tile.source_hash, prior.source_hash);
+        if phase > 0 {
+            let target = if phase == 1 { initial } else { moved_tiles };
+            let expected = target.iter().find(|t| t.key == key).unwrap();
+            assert_eq!(tile.source_hash, expected.source_hash);
+        }
+    }
+    let neighbor = TileKey { x: 0, z: 0 };
+    let before = initial.iter().find(|t| t.key == neighbor).unwrap();
+    let after = current.iter().find(|t| t.key == neighbor).unwrap();
+    assert_eq!(
+        (after.revision, after.token, &after.source_hash),
+        (before.revision, before.token, &before.source_hash)
+    );
+}
+
+fn assert_wall_crossing(app: &mut App, actor: Entity) {
+    assert!(app.world().get::<Transform>(actor).unwrap().translation.x < 9.0);
+    let mut crossed = false;
+    step_until(app, Duration::from_secs(30), |app| {
+        let pose = app.world().get::<Transform>(actor).unwrap().translation;
+        let feedback = app.world().get::<DangerMotionState>(actor).unwrap();
+        if (pose.x - 10.0).abs() < 0.3 {
+            assert!((pose.z + 6.0).abs() < 1.0, "unexpected detour: {pose:?}");
+            crossed |= feedback.grounded && feedback.effective_translation.x > 0.0;
+        }
+        pose.x > 11.0
+    });
+    assert!(crossed, "grounded KCC did not cross the reopened passage");
 }

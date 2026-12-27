@@ -26,6 +26,7 @@ pub struct AssistantDraft {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AssistantRequest {
     Configuration,
+    TestConnection,
     InspectRecoveries {
         offset: usize,
         current_job: Option<CommandId>,
@@ -66,6 +67,7 @@ pub enum AssistantRequest {
 #[serde(deny_unknown_fields)]
 pub struct ProviderDisclosure {
     pub destination: String,
+    pub models_destination: String,
     pub model: String,
     pub reasoning: bool,
     pub maximum_request_seconds: u64,

@@ -10,7 +10,7 @@ use bevy_rapier3d::prelude::{
     KinematicCharacterControllerOutput, QueryFilter, RapierContext, ReadRapierContext, Sleeping,
     Velocity,
 };
-use forge_core::CommandId;
+use forge_core::{CommandId, EntityId};
 use forge_gameplay::{
     ActionObservation, ActorObservation, ContactObservation, DangerObservation, GameAction,
     GameRequest, HeatExposure, ObjectObservation, PhysicsFrame,
@@ -159,21 +159,26 @@ pub(super) fn observe(
         backend.is_some(),
     );
     perceive(&runtime, &context, binding.player_entity, &mut frame);
-    let receipt = match timing_scope
-        .measure(crate::playtest_timing::TimingPhase::GameplayAdvance, || {
-            runtime.session.advance_frame(&frame)
+    let mut events =
+        match timing_scope.measure(crate::playtest_timing::TimingPhase::GameplayAdvance, || {
+            advance_observed_frame(
+                &mut runtime,
+                &frame,
+                &context,
+                binding.player_entity,
+                backend,
+            )
         }) {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            runtime.error = Some(error.to_string());
-            runtime.enabled = false;
-            return;
-        }
-    };
-    let mut events = receipt.events;
+            Ok(events) => events,
+            Err(error) => {
+                runtime.error = Some(error);
+                runtime.enabled = false;
+                return;
+            }
+        };
     let wet = player_is_wet(water.as_deref(), transform.translation);
     if let Some(backend) = backend {
-        events.extend(execute_pending_actions(
+        events.extend(resolve_observed_actions(
             &mut runtime,
             &context,
             binding.player_entity,
@@ -189,6 +194,195 @@ pub(super) fn observe(
         runtime.last_events.clone_from(&events);
     }
     runtime.effects.extend(events);
+}
+
+fn advance_observed_frame(
+    runtime: &mut GameplayRuntime,
+    frame: &PhysicsFrame,
+    context: &RapierContext,
+    player_entity: Entity,
+    backend: Option<&bevy_rapier3d::rapier::prelude::Collider>,
+) -> Result<Vec<forge_gameplay::GameplayEvent>, String> {
+    let mut events = Vec::new();
+    if let Some(playback) = runtime.session.state().cinematic.clone()
+        && runtime
+            .session
+            .document()
+            .cinematics
+            .as_ref()
+            .is_some_and(|cinematics| {
+                cinematics.sequences.iter().any(|sequence| {
+                    sequence.id == playback.sequence && sequence.finish_script.is_some()
+                })
+            })
+    {
+        // Only a simulation with the same physics frame can tell whether a finale
+        // changes a door. Commit the checked state once and keep its receipts.
+        let mut candidate = runtime.session.clone();
+        let receipt = candidate
+            .advance_frame(frame)
+            .map_err(|error| error.to_string())?;
+        if super::door_closures_are_clear(&runtime.session, &candidate, |door| {
+            backend.is_some_and(|backend| {
+                door_closing_clear(runtime, context, player_entity, backend, door)
+            })
+        }) {
+            runtime.session = candidate;
+            let finale = runtime.session.finale_events(&receipt.events);
+            events.extend(receipt.events);
+            events.extend_from_slice(finale);
+            return Ok(events);
+        }
+        let request = GameRequest {
+            command_id: CommandId::deterministic(format!(
+                "door-safety/cinematic/{}",
+                playback.cause
+            )),
+            expected_sequence: runtime.session.state().sequence,
+            actor: runtime.session.document().player,
+            action: GameAction::InterruptCinematic,
+        };
+        let interrupted = runtime
+            .session
+            .execute(
+                &request,
+                ActionObservation {
+                    line_of_sight: true,
+                    ..default()
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        events.extend(interrupted.events);
+        runtime.feedback = "Séquence interrompue : un personnage occupe le passage.".into();
+    }
+    let receipt = runtime
+        .session
+        .advance_frame(frame)
+        .map_err(|error| error.to_string())?;
+    let finale = runtime.session.finale_events(&receipt.events);
+    events.extend(receipt.events);
+    events.extend_from_slice(finale);
+    Ok(events)
+}
+
+fn resolve_observed_actions(
+    runtime: &mut GameplayRuntime,
+    context: &RapierContext,
+    player_entity: Entity,
+    backend: &bevy_rapier3d::rapier::prelude::Collider,
+    controller: &KinematicCharacterController,
+    current_output: Option<&KinematicCharacterControllerOutput>,
+    wet: bool,
+) -> Vec<forge_gameplay::GameplayEvent> {
+    let mut events = Vec::new();
+    events.extend(execute_pending_actions(
+        runtime,
+        context,
+        player_entity,
+        backend,
+        controller,
+        current_output,
+        wet,
+    ));
+    // A frame that reaches an authored cast end only advances the clock.
+    // Player requests queued for this tick keep their captured sequence;
+    // the due completions then run after that frame and those requests.
+    events.extend(resolve_defeated_players(runtime));
+    events.extend(complete_due_casts(
+        runtime,
+        context,
+        player_entity,
+        backend,
+        controller,
+        current_output,
+        wet,
+    ));
+    events.extend(complete_door_gesture(
+        runtime,
+        context,
+        player_entity,
+        backend,
+        controller,
+        current_output,
+        wet,
+    ));
+    events
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_door_gesture(
+    runtime: &mut GameplayRuntime,
+    context: &RapierContext,
+    player_entity: Entity,
+    backend: &bevy_rapier3d::rapier::prelude::Collider,
+    controller: &KinematicCharacterController,
+    output: Option<&KinematicCharacterControllerOutput>,
+    wet: bool,
+) -> Vec<forge_gameplay::GameplayEvent> {
+    let Some(simulation) = runtime.session.state().simulation.as_ref() else {
+        return vec![];
+    };
+    let Some(gesture) = simulation.door_gesture.clone() else {
+        return vec![];
+    };
+    if gesture.actor != runtime.session.document().player {
+        return vec![];
+    }
+    let Some(definition) = runtime
+        .session
+        .document()
+        .simulation
+        .as_ref()
+        .and_then(|d| d.door_gestures.get(&gesture.door))
+    else {
+        return vec![];
+    };
+    let elapsed = simulation.elapsed_ns.saturating_sub(gesture.started_at_ns);
+    if elapsed < u64::from(definition.contact_ms) * 1_000_000 {
+        return vec![];
+    }
+    let expired = elapsed > u64::from(definition.duration_ms) * 1_000_000;
+    let action = if expired {
+        GameAction::InterruptDoorGesture
+    } else {
+        GameAction::SetDoor {
+            object: gesture.door,
+            open: gesture.open,
+        }
+    };
+    let request = GameRequest {
+        command_id: forge_core::CommandId::deterministic(format!(
+            "door-gesture/{}/{expired}",
+            gesture.cause
+        )),
+        expected_sequence: runtime.session.state().sequence,
+        actor: gesture.actor,
+        action,
+    };
+    let observation = action_observation(
+        runtime,
+        &request,
+        context,
+        player_entity,
+        backend,
+        controller,
+        output,
+        wet,
+    );
+    if matches!(request.action, GameAction::SetDoor { object, open: false } if !door_closing_clear(runtime, context, player_entity, backend, object))
+    {
+        return vec![];
+    }
+    if !(expired || observation.line_of_sight && observation.confirmed_contact) {
+        return vec![];
+    }
+    match runtime.session.execute(&request, observation) {
+        Ok(receipt) => receipt.events,
+        Err(error) => {
+            runtime.feedback = error.to_string();
+            vec![]
+        }
+    }
 }
 
 fn collect_contacts(
@@ -250,6 +444,70 @@ fn collect_contacts(
     contacts
 }
 
+/// Physics defeats enter the same receipt ledger as attack defeats.
+fn resolve_defeated_players(runtime: &mut GameplayRuntime) -> Vec<forge_gameplay::GameplayEvent> {
+    let mut events = Vec::new();
+    for actor in runtime.session.defeated_players_requiring_recovery() {
+        let request = runtime.session.defeat_recovery_request(actor);
+        match runtime.session.execute(
+            &request,
+            ActionObservation {
+                line_of_sight: true,
+                ..default()
+            },
+        ) {
+            Ok(receipt) => events.extend(receipt.events),
+            Err(error) => runtime.feedback = error.to_string(),
+        }
+    }
+    events
+}
+
+/// Due casts re-enter the ordinary transaction after a frame, using the
+/// current physics observation of the target and the authored costs.
+fn complete_due_casts(
+    runtime: &mut GameplayRuntime,
+    context: &RapierContext,
+    player_entity: Entity,
+    backend: &bevy_rapier3d::rapier::prelude::Collider,
+    controller: &KinematicCharacterController,
+    output: Option<&KinematicCharacterControllerOutput>,
+    wet: bool,
+) -> Vec<forge_gameplay::GameplayEvent> {
+    let due = runtime.session.due_pending_casts();
+    let mut events = Vec::new();
+    for cast in due {
+        // A solo document validates exactly one playable actor, so a pending
+        // cast always belongs to the observed player.
+        let request = runtime.session.pending_cast_completion_request(&cast);
+        let observation = action_observation(
+            runtime,
+            &request,
+            context,
+            player_entity,
+            backend,
+            controller,
+            output,
+            wet,
+        );
+        let previous_sequence = runtime.session.state().sequence;
+        match runtime.session.execute(&request, observation) {
+            Ok(receipt) if receipt.sequence > previous_sequence => {
+                tracing::info!(target:"forge::gameplay", source_hash=%runtime.session.source_hash(), tick=runtime.session.state().tick,
+                    sequence=receipt.sequence, cast=%cast.id, "authored cast completion after frame");
+                events.extend(receipt.events);
+            }
+            // A retained receipt is already in the ledger: never replay its
+            // consequences into the world a second time.
+            Ok(_) => (),
+            // A transaction refusal leaves the pending cast intact. An invalid
+            // current target is recorded as a confirmed interruption by the domain.
+            Err(error) => runtime.feedback = error.to_string(),
+        }
+    }
+    events
+}
+
 fn execute_pending_actions(
     runtime: &mut GameplayRuntime,
     context: &RapierContext,
@@ -261,6 +519,11 @@ fn execute_pending_actions(
 ) -> Vec<forge_gameplay::GameplayEvent> {
     let mut events = Vec::new();
     while let Some(request) = runtime.pending.pop_front() {
+        if matches!(request.action, GameAction::SetDoor { object, open: false } if !door_closing_clear(runtime, context, player_entity, backend, object))
+        {
+            runtime.feedback = "Impossible de fermer : un personnage occupe le passage.".into();
+            continue;
+        }
         let observation = action_observation(
             runtime,
             &request,
@@ -272,6 +535,19 @@ fn execute_pending_actions(
             wet,
         );
         let witnesses = faction_witnesses::collect(runtime, context, player_entity, &request);
+        // Preview the complete transaction, including dialogue/script effects,
+        // before any reward, inventory or door change is committed.
+        let mut candidate = runtime.session.clone();
+        if candidate
+            .execute_with_witnesses(&request, observation, &witnesses)
+            .is_ok()
+            && !super::door_closures_are_clear(&runtime.session, &candidate, |door| {
+                door_closing_clear(runtime, context, player_entity, backend, door)
+            })
+        {
+            runtime.feedback = "Action refusée : un personnage occupe le passage.".into();
+            continue;
+        }
         let previous_sequence = runtime.session.state().sequence;
         match runtime
             .session
@@ -280,7 +556,9 @@ fn execute_pending_actions(
             Ok(receipt) => {
                 if receipt.sequence > previous_sequence {
                     runtime.feedback = format!("Action acceptée · étape {}", receipt.sequence);
+                    let finale = runtime.session.finale_events(&receipt.events);
                     events.extend(receipt.events);
+                    events.extend_from_slice(finale);
                 } else {
                     runtime.feedback =
                         format!("Action déjà appliquée · étape {}", receipt.sequence);
@@ -290,6 +568,72 @@ fn execute_pending_actions(
         }
     }
     events
+}
+
+fn door_closing_clear(
+    runtime: &GameplayRuntime,
+    context: &RapierContext,
+    player_entity: Entity,
+    player: &bevy_rapier3d::rapier::prelude::Collider,
+    door: EntityId,
+) -> bool {
+    let Some(state) = runtime.session.state().objects.get(&door) else {
+        return false;
+    };
+    if !state.open {
+        return true;
+    }
+    let Some(definition) = runtime.session.document().object(door) else {
+        return false;
+    };
+    if !matches!(definition.kind, forge_gameplay::ObjectKind::Door { .. }) {
+        return false;
+    }
+    let half = definition.physics.body_half_extents_m;
+    let mut shape =
+        bevy_rapier3d::rapier::prelude::ColliderBuilder::cuboid(half.x, half.y, half.z).build();
+    shape.set_translation(engine(state.position));
+    shape.set_rotation(Quat::from_array(state.rotation_xyzw));
+    runtime
+        .session
+        .state()
+        .actors
+        .iter()
+        .filter(|(_, actor)| actor.active && actor.vitality > 0)
+        .all(|(id, _)| {
+            let Some(entity) = runtime.entities.get(id).copied() else {
+                return false;
+            };
+            let collider = if entity == player_entity {
+                Some(player)
+            } else {
+                context
+                    .colliders
+                    .entity2collider()
+                    .get(&entity)
+                    .and_then(|handle| context.colliders.colliders.get(*handle))
+            };
+            collider.is_some_and(|collider| door_shape_is_clear(collider, &shape))
+        })
+}
+
+/// A closing door may be projected only if the actor collider leaves a small clearance.
+#[must_use]
+pub fn door_shape_is_clear(
+    actor: &bevy_rapier3d::rapier::prelude::Collider,
+    door: &bevy_rapier3d::rapier::prelude::Collider,
+) -> bool {
+    if !actor.is_enabled() || !actor.position().is_finite() || !door.position().is_finite() {
+        return false;
+    }
+    bevy_rapier3d::parry::query::contact(
+        actor.position(),
+        actor.shape(),
+        door.position(),
+        door.shape(),
+        0.001,
+    )
+    .is_ok_and(|contact| contact.is_none())
 }
 
 fn current_player_collider<'a>(
@@ -566,6 +910,17 @@ fn current_contact_offset(
     (up_extent.is_finite() && offset.is_finite() && offset >= 0.0).then_some(offset)
 }
 
+/// Compare an actor to an authored door shape without installing a collider.
+#[must_use]
+pub fn actor_near_door_shape(
+    actor: &bevy_rapier3d::rapier::prelude::Collider,
+    door: &bevy_rapier3d::rapier::prelude::Collider,
+    controller: &KinematicCharacterController,
+) -> bool {
+    current_contact_offset(actor, controller)
+        .is_some_and(|offset| backend_contact_band(actor, door, 0.05 + offset))
+}
+
 fn backend_contact_band(
     first: &bevy_rapier3d::rapier::prelude::Collider,
     second: &bevy_rapier3d::rapier::prelude::Collider,
@@ -697,11 +1052,15 @@ fn action_observation(
 ) -> ActionObservation {
     if matches!(
         request.action,
-        GameAction::CancelEffect { .. }
+        GameAction::SetEquipment { .. }
+            | GameAction::CancelEffect { .. }
+            | GameAction::CancelTrade { .. }
+            | GameAction::RecoverDefeated
             | GameAction::RunScript { .. }
             | GameAction::StartCinematic { .. }
             | GameAction::SkipCinematic
             | GameAction::InterruptCinematic
+            | GameAction::InterruptDoorGesture
     ) || matches!(request.action, GameAction::UseAbility { target, .. } if target == request.actor)
     {
         return ActionObservation {
@@ -712,11 +1071,22 @@ fn action_observation(
     }
     let target = match request.action {
         GameAction::UseAbility { target, .. } | GameAction::Attack { target } => target,
-        GameAction::CancelEffect { .. }
+        GameAction::ProposeTrade { recipient, .. } => recipient,
+        GameAction::AcceptTrade { offer } => runtime
+            .session()
+            .trade_offer(offer)
+            .ok()
+            .flatten()
+            .map_or(request.actor, |view| view.offer.sender),
+        GameAction::SetEquipment { .. }
+        | GameAction::CancelEffect { .. }
+        | GameAction::CancelTrade { .. }
+        | GameAction::RecoverDefeated
         | GameAction::RunScript { .. }
         | GameAction::StartCinematic { .. }
         | GameAction::SkipCinematic
-        | GameAction::InterruptCinematic => request.actor,
+        | GameAction::InterruptCinematic
+        | GameAction::InterruptDoorGesture => request.actor,
         GameAction::ChooseDialogue { speaker, .. } => speaker,
         GameAction::Pickup { object }
         | GameAction::TransferItem { object, .. }
@@ -747,7 +1117,7 @@ fn action_observation(
     let Some(position) = position else {
         return ActionObservation::default();
     };
-    ActionObservation {
+    let mut observation = ActionObservation {
         water_contact: wet,
         ..observe_target_from_body(
             context,
@@ -756,12 +1126,36 @@ fn action_observation(
             controller,
             output,
         )
+    };
+    // An open door has no active collider. Compare the player's actual collider
+    // to the same authored door shape without installing a new physics body.
+    if matches!(request.action, GameAction::SetDoor { open: false, .. })
+        && runtime
+            .session
+            .state()
+            .objects
+            .get(&target)
+            .is_some_and(|object| object.open && !object.destroyed)
+        && let (Some(definition), Some(current)) = (
+            runtime.session.document().object(target),
+            runtime.session.state().objects.get(&target),
+        )
+        && matches!(definition.kind, forge_gameplay::ObjectKind::Door { .. })
+    {
+        let half = definition.physics.body_half_extents_m;
+        let mut shape =
+            bevy_rapier3d::rapier::prelude::ColliderBuilder::cuboid(half.x, half.y, half.z).build();
+        shape.set_translation(engine(current.position));
+        shape.set_rotation(Quat::from_array(current.rotation_xyzw));
+        observation.confirmed_contact = current_contact_offset(player_collider, controller)
+            .is_some_and(|offset| backend_contact_band(player_collider, &shape, 0.05 + offset));
     }
+    observation
 }
 
 #[cfg(test)]
 mod contact_band_tests {
-    use super::backend_contact_band;
+    use super::{backend_contact_band, door_shape_is_clear};
     use bevy::prelude::Vec3;
     use bevy_rapier3d::rapier::prelude::{Collider, ColliderBuilder, SharedShape};
 
@@ -785,6 +1179,29 @@ mod contact_band_tests {
         // The physical shape-pair contact is inside the unchanged KCC band.
         let (player, target) = recorded_capsules();
         assert!(backend_contact_band(&player, &target, 0.05 + 0.01));
+    }
+
+    #[test]
+    fn open_door_virtual_shape_keeps_the_same_proximity_boundary() {
+        use bevy_rapier3d::rapier::prelude::ColliderBuilder;
+        let player = ColliderBuilder::capsule_y(0.55, 0.35).build();
+        let mut door = ColliderBuilder::cuboid(0.1, 1.0, 0.5)
+            .translation(Vec3::new(0.5, 0.0, 0.0))
+            .build();
+        assert!(backend_contact_band(&player, &door, 0.06));
+        door.set_translation(Vec3::new(1.0, 0.0, 0.0));
+        assert!(!backend_contact_band(&player, &door, 0.06));
+    }
+
+    #[test]
+    fn door_closing_refuses_a_character_inside_the_authored_opening() {
+        let door = ColliderBuilder::cuboid(0.1, 1.0, 0.5).build();
+        let mut actor = ColliderBuilder::capsule_y(0.55, 0.35).build();
+        assert!(!door_shape_is_clear(&actor, &door));
+        actor.set_translation(Vec3::new(0.5, 0.0, 0.0));
+        assert!(door_shape_is_clear(&actor, &door));
+        actor.set_enabled(false);
+        assert!(!door_shape_is_clear(&actor, &door));
     }
 
     #[test]

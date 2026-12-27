@@ -18,7 +18,7 @@ class SourceGraphScopeTest(unittest.TestCase):
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory(prefix='source-graph-regression-') as folder:
             root=Path(folder); temp=root/'.build/tmp';temp.mkdir(parents=True)
-            verifier=root/'.build/cargo-target/debug/examples/verify_source_graph_carrier.exe'
+            verifier=root/module.SOURCE_GRAPH_VERIFIER_RELATIVE_PATH
             verifier.parent.mkdir(parents=True);verifier.write_bytes(b'pinned verifier')
             binary=struct.pack('<9f',0,0,0,1,0,0,0,1,0)
             doc={'asset':{'version':'2.0'},'buffers':[{'byteLength':len(binary)}],

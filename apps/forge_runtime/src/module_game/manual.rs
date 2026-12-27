@@ -538,6 +538,7 @@ fn spawn(mut commands: Commands, prepared: Res<PreparedManual>, server: Res<Asse
             Arc::clone(&graph.carrier),
             graph.companions.physics.clone(),
             graph.companions.particles.clone(),
+            None,
             31,
         );
     }

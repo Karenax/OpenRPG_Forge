@@ -1,7 +1,79 @@
 //! Authored candidates are promoted only by the caller's normal command bus.
-use crate::{DialogueDefinition, GameplayDocument, GameplayError, NarrativeDefinition, QuestFlow};
+use crate::{
+    Condition, DialogueDefinition, GameplayDocument, GameplayError, NarrativeDefinition,
+    ObjectKind, QuestFlow,
+};
 
 impl GameplayDocument {
+    /// Retarget quest conditions in this area only. Other references and both doors remain intact.
+    pub fn with_quest_door_retargeted(
+        &self,
+        from: forge_core::EntityId,
+        to: forge_core::EntityId,
+    ) -> Result<Self, GameplayError> {
+        fn retarget(
+            condition: &mut Condition,
+            from: forge_core::EntityId,
+            to: forge_core::EntityId,
+        ) -> usize {
+            match condition {
+                Condition::ObjectDestroyed { object } if *object == from => {
+                    *object = to;
+                    1
+                }
+                Condition::All { conditions } | Condition::Any { conditions } => conditions
+                    .iter_mut()
+                    .map(|condition| retarget(condition, from, to))
+                    .sum(),
+                _ => 0,
+            }
+        }
+        self.validate()?;
+        if from == to {
+            return Err(GameplayError::InvalidDocument(
+                "Choose a different door".into(),
+            ));
+        }
+        let is_door = |id| {
+            self.objects
+                .iter()
+                .any(|object| object.id == id && matches!(object.kind, ObjectKind::Door { .. }))
+        };
+        if !is_door(from) || !is_door(to) {
+            return Err(GameplayError::MissingReference(
+                "Both objects must be doors".into(),
+            ));
+        }
+        if !self
+            .objects
+            .iter()
+            .any(|object| object.id == to && object.physics.break_energy_j.is_some())
+        {
+            return Err(GameplayError::InvalidDocument(
+                "The destination door must be destructible".into(),
+            ));
+        }
+        let mut candidate = self.clone();
+        let mut count = 0;
+        if let Some(narrative) = candidate.narrative.as_mut() {
+            for quest in &mut narrative.quests {
+                for solution in &mut quest.solutions {
+                    count += retarget(&mut solution.condition, from, to);
+                }
+                if let Some(condition) = &mut quest.failure_condition {
+                    count += retarget(condition, from, to);
+                }
+            }
+        }
+        if count == 0 {
+            return Err(GameplayError::MissingReference(
+                "No quest condition refers to this door".into(),
+            ));
+        }
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
     pub fn with_narrative_definition(
         &self,
         narrative: Option<NarrativeDefinition>,

@@ -16,8 +16,14 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+#[path = "module_builder/audio_packages.rs"]
+mod audio_packages;
+#[path = "module_builder/economy_profiles.rs"]
+mod economy_profiles;
 #[path = "module_builder/fish_packages.rs"]
 mod fish_packages;
+#[path = "module_builder/game_rules.rs"]
+mod game_rules;
 #[path = "module_builder/light_packages.rs"]
 mod light_packages;
 #[path = "module_builder/object_packages.rs"]
@@ -30,6 +36,8 @@ mod ocean_packages;
 mod origin_companions;
 #[path = "module_builder/rectangular_runtime.rs"]
 mod rectangular_runtime;
+#[path = "module_builder/scene_look.rs"]
+mod scene_look;
 #[path = "module_builder/terrain_packages.rs"]
 mod terrain_packages;
 #[path = "module_builder/vault_packages.rs"]
@@ -38,6 +46,8 @@ mod vault_packages;
 mod water_fixture;
 #[path = "module_builder/wind.rs"]
 mod wind;
+#[path = "module_builder/zone_admission.rs"]
+mod zone_admission;
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
@@ -65,7 +75,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(raster: bool) -> Self {
-        let mut terrain = new_terrain("builder-review", "camp", "Le camp").unwrap();
+        Self::new_project("builder-review", raster)
+    }
+    fn new_project(project: &str, raster: bool) -> Self {
+        let mut terrain = new_terrain(project, "camp", "Le camp").unwrap();
         if raster {
             terrain.schema_version = 4;
             terrain.height_sampling.algorithm =
@@ -141,6 +154,7 @@ impl Fixture {
             .head()
             .prepare_gameplay_visuals(
                 Some(vec![GameplayVisualBinding {
+                    animation: None,
                     area_id: zone.head().base.terrain.area_id,
                     entity_id: npc,
                     asset: VisualAssetPin {
@@ -899,6 +913,494 @@ fn aggregate_snapshot(
     }
 }
 
+/// Reuse the authored ford geometry from gameplay_navigation. This validates
+/// archive/export continuity, not an installed graphical traversal.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "The complete ford, quest, regeneration and export share one pinned fixture"
+)]
+fn ford_regeneration_undo_reopen_and_export_preserve_passage_and_quest() {
+    use forge_gameplay::{
+        ItemDefinition, ObjectDefinition, ObjectKind, ObjectPhysics, QuestDefinition,
+    };
+    use forge_project::{
+        RiverControlPoint, RiverElevationPolicy, RiverPathAlgorithm,
+        module_package::{MODULE_PASSAGE_QUEST_API_VERSION, ModulePassage},
+        zone_authoring::{
+            paths::{AuthoredPath, PathEdit, PathPoint},
+            rivers::{AuthoredRiver, RiverEdit},
+            session::{ZoneAction, ZoneRequest},
+        },
+    };
+    use forge_world::{TerrainGenerationPlan, river_projection};
+    let temp = Temp::new();
+    let mut fixture = Fixture::new(false);
+    let mut snapshot = aggregate_snapshot(&mut fixture);
+    let mut zone = ZoneEditSession::from_archive_bytes(&snapshot.zones[0].bytes).unwrap();
+    let mut document = zone.head().corrections.gameplay.as_deref().unwrap().clone();
+    let door = EntityId::deterministic("ford-delivery/mill-door");
+    let quest = EntityId::deterministic("ford-delivery/quest");
+    let item = EntityId::deterministic("ford-delivery/item");
+    document.items.push(ItemDefinition {
+        id: item,
+        name: "Jeton".into(),
+        max_stack: 1,
+        rules: None,
+    });
+    document.quests.push(QuestDefinition {
+        id: quest,
+        name: "Retrouver le jeton".into(),
+        giver: document.actors[1].id,
+        required_item: item,
+        required_quantity: 1,
+        reward_item: None,
+        reward_quantity: 0,
+    });
+    let dialogue = EntityId::deterministic("ford-delivery/dialogue");
+    let start = EntityId::deterministic("ford-delivery/start");
+    let active = EntityId::deterministic("ford-delivery/active");
+    document.actors[1].dialogue = Some(dialogue);
+    document.dialogues.push(forge_gameplay::DialogueDefinition {
+        id: dialogue,
+        start,
+        nodes: vec![
+            forge_gameplay::DialogueNode {
+                id: start,
+                text: "Retrouvez le jeton.".into(),
+                choices: vec![forge_gameplay::DialogueChoice {
+                    id: EntityId::deterministic("ford-delivery/accept"),
+                    text: "Je vais le chercher.".into(),
+                    condition: forge_gameplay::Condition::Quest {
+                        quest,
+                        status: forge_gameplay::QuestStatus::Available,
+                    },
+                    effects: vec![forge_gameplay::DialogueEffect::AcceptQuest { quest }],
+                    next: Some(active),
+                }],
+            },
+            forge_gameplay::DialogueNode {
+                id: active,
+                text: "Avez-vous trouvé le jeton ?".into(),
+                choices: vec![forge_gameplay::DialogueChoice {
+                    id: EntityId::deterministic("ford-delivery/complete"),
+                    text: "Le voici.".into(),
+                    condition: forge_gameplay::Condition::HasItem { item, quantity: 1 },
+                    effects: vec![forge_gameplay::DialogueEffect::CompleteQuest { quest }],
+                    next: None,
+                }],
+            },
+        ],
+    });
+    document.objects.push(ObjectDefinition {
+        id: EntityId::deterministic("ford-delivery/pickup"),
+        name: "Jeton".into(),
+        position: Vec3::new(1.0, 1.0, 0.0),
+        kind: ObjectKind::Pickup { item, quantity: 1 },
+        physics: ObjectPhysics::default(),
+    });
+    document.objects.push(ObjectDefinition {
+        id: door,
+        name: "Porte du moulin".into(),
+        position: Vec3::new(21.0, 1.0, -6.0),
+        kind: ObjectKind::Door {
+            initially_open: false,
+        },
+        physics: ObjectPhysics::default(),
+    });
+    let creator = snapshot.creator.as_mut().unwrap();
+    creator
+        .required_capabilities
+        .extend(document.used_capabilities());
+    creator.required_capabilities.sort_unstable();
+    creator.required_capabilities.dedup();
+    document
+        .creator
+        .as_mut()
+        .unwrap()
+        .required_capabilities
+        .clone_from(&creator.required_capabilities);
+    let mut neighbor = ZoneEditSession::from_archive_bytes(&snapshot.zones[1].bytes).unwrap();
+    let mut neighbor_doc = creator
+        .apply_to(neighbor.head().corrections.gameplay.as_deref().unwrap())
+        .unwrap();
+    let return_door = EntityId::deterministic("ford-delivery/return-door");
+    neighbor_doc.objects.push(ObjectDefinition {
+        id: return_door,
+        name: "Porte de retour".into(),
+        position: Vec3::new(2.0, 1.0, 0.0),
+        kind: ObjectKind::Door {
+            initially_open: false,
+        },
+        physics: ObjectPhysics::default(),
+    });
+    let edit = neighbor
+        .head()
+        .prepare_gameplay(
+            Some(neighbor_doc),
+            CommandId::deterministic("ford-delivery/neighbor-profile"),
+        )
+        .unwrap();
+    neighbor.execute(&edit).unwrap();
+    snapshot.zones[1].head_hash = neighbor.head().content_hash().unwrap();
+    snapshot.zones[1].bytes = neighbor.archive_bytes().unwrap();
+    let unchanged = snapshot.zones[1].bytes.clone();
+    let edit = zone
+        .head()
+        .prepare_gameplay(
+            Some(document),
+            CommandId::deterministic("ford-delivery/gameplay"),
+        )
+        .unwrap();
+    zone.execute(&edit).unwrap();
+    let building = forge_project::zone_authoring::buildings::AuthoredBuilding {
+        id: EntityId::deterministic("ford-delivery/mill"),
+        name: "Moulin".into(),
+        generator_version: 1,
+        origin_m: Vec3::new(21.0, 0.0, -3.0),
+        yaw_degrees: 0.0,
+        locked: false,
+        door_offset_override_m: None,
+        dimensions: forge_project::building::RoomDimensions {
+            width_m: 8.0,
+            depth_m: 6.0,
+            clear_height_m: 3.0,
+            wall_m: 0.25,
+            slab_m: 0.2,
+            door_width_m: 1.4,
+            door_height_m: 2.2,
+            door_offset_x_m: 0.0,
+        },
+    };
+    let edit = zone
+        .head()
+        .prepare_building(
+            CommandId::deterministic("ford-delivery/mill-edit"),
+            forge_project::zone_authoring::buildings::BuildingEdit::Insert { building },
+        )
+        .unwrap();
+    zone.execute(&edit).unwrap();
+    let terrain = &zone.head().base.terrain;
+    let mut water = forge_world::embedded_visual_valley_water_document().unwrap();
+    water.project_id = terrain.project_id;
+    water.area_id = terrain.area_id;
+    water.river.algorithm = RiverPathAlgorithm::PiecewiseLinearV1;
+    water.river.elevation_policy = RiverElevationPolicy::AuthoredSurfaceV1;
+    water.river.control_points = [-30.0, -6.0, 10.0, 30.0]
+        .map(|z| RiverControlPoint {
+            center_m: Vec3::new(6.0, 0.1, z),
+            surface_width_m: 8.0,
+            bed_depth_m: 0.4,
+        })
+        .to_vec();
+    if let forge_project::WaterRefractionProfile::ScreenSpace { max_depth_m, .. } =
+        &mut water.optics.refraction
+    {
+        *max_depth_m = 0.4;
+    }
+    water.banks.shoulder_width_m = 4.0;
+    water.banks.blend_width_m = 4.0;
+    water.banks.wet_margin_m = 1.0;
+    let mut river = AuthoredRiver {
+        id: EntityId::deterministic("ford-delivery/river"),
+        water,
+        maximum_cut_m: 8.0,
+        locked: false,
+    };
+    let path = AuthoredPath {
+        id: EntityId::deterministic("ford-delivery/path"),
+        name: "Gué".into(),
+        width_m: 3.0,
+        shoulder_m: 1.0,
+        profile: None,
+        locked: false,
+        points: [-8.0, 42.0]
+            .map(|x_m| PathPoint { x_m, z_m: -6.0 })
+            .to_vec(),
+    };
+    let edit = zone
+        .head()
+        .prepare_path(
+            CommandId::deterministic("ford-delivery/path-edit"),
+            PathEdit::Insert { path },
+        )
+        .unwrap();
+    zone.execute(&edit).unwrap();
+    let edit = river_projection::prepare_edit(
+        zone.head(),
+        CommandId::deterministic("ford-delivery/river-insert"),
+        RiverEdit::Insert {
+            river: river.clone(),
+        },
+    )
+    .unwrap();
+    zone.execute(&edit).unwrap();
+    river.water.river.control_points[1].center_m.x = 8.0;
+    let edit = river_projection::prepare_edit(
+        zone.head(),
+        CommandId::deterministic("ford-delivery/river-move"),
+        RiverEdit::Replace { river },
+    )
+    .unwrap();
+    zone.execute(&edit).unwrap();
+    let retained = zone.head().corrections.clone();
+    let before = zone.head().base.clone();
+    let mut regenerated = before.clone();
+    regenerated.terrain.seed += 1;
+    regenerated.terrain.height_sampling.amplitude_m = 0.15;
+    regenerated.generator.inputs_hash = regenerated.terrain.content_hash().unwrap();
+    let edit = zone
+        .head()
+        .prepare_regeneration(
+            regenerated.clone(),
+            CommandId::deterministic("ford-delivery/regenerate"),
+        )
+        .unwrap();
+    zone.execute(&edit).unwrap();
+    assert_eq!(zone.head().corrections, retained);
+    let history = |zone: &ZoneEditSession, action, key| ZoneRequest {
+        command_id: CommandId::deterministic(key),
+        expected_revision: zone.head().revision,
+        expected_hash: zone.head().content_hash().unwrap(),
+        action,
+    };
+    zone.execute(&history(&zone, ZoneAction::Undo, "ford-delivery/undo"))
+        .unwrap();
+    assert_eq!(zone.head().base, before);
+    zone.execute(&history(&zone, ZoneAction::Redo, "ford-delivery/redo"))
+        .unwrap();
+    assert_eq!(zone.head().base, regenerated);
+    assert_eq!(zone.head().corrections, retained);
+    let regenerated_terrain = river_projection::project(zone.head()).unwrap().terrain;
+    let regenerated_plan = TerrainGenerationPlan::from_document(&regenerated_terrain).unwrap();
+    zone.execute(&history(&zone, ZoneAction::Undo, "ford-delivery/restore"))
+        .unwrap();
+    let bytes = zone.archive_bytes().unwrap();
+    let reopened = ZoneEditSession::from_archive_bytes(&bytes).unwrap();
+    assert_eq!(reopened.head().corrections, retained);
+    assert_eq!(reopened.head().base, before);
+    let terrain = river_projection::project(reopened.head()).unwrap().terrain;
+    let expected_hash = terrain.content_hash().unwrap();
+    let plan = TerrainGenerationPlan::from_document(&terrain).unwrap();
+    assert!(
+        [(-8.0, -6.0), (0.0, 0.0), (8.0, -6.0), (35.0, 15.0)]
+            .into_iter()
+            .any(|(x, z)| (regenerated_plan.height_at(x, z).unwrap()
+                - plan.height_at(x, z).unwrap())
+            .abs()
+                > 0.00001)
+    );
+    let ford_height = plan.height_at(8.0, -6.0).unwrap();
+    assert!(ford_height < 0.0);
+    assert_eq!(
+        forge_world::path_surface::project(reopened.head())
+            .unwrap()
+            .terrain_hash,
+        expected_hash
+    );
+    snapshot.zones[0].head_hash = reopened.head().content_hash().unwrap();
+    snapshot.zones[0].bytes = bytes;
+    snapshot.primary_head = snapshot.zones[0].head_hash;
+    snapshot.passages.push(ModulePassage {
+        source: snapshot.zones[0].area_id,
+        door,
+        destination: snapshot.zones[1].area_id,
+        required_quest: Some(quest),
+        arrival: Some(forge_project::module_package::PassageArrival {
+            version: 1,
+            position_mm: [0, 1000, 0],
+            facing_millidegrees: 90_000,
+        }),
+    });
+    snapshot.passages.push(ModulePassage {
+        source: snapshot.zones[1].area_id,
+        door: return_door,
+        destination: snapshot.zones[0].area_id,
+        required_quest: None,
+        arrival: Some(forge_project::module_package::PassageArrival {
+            version: 1,
+            position_mm: [20_000, 1000, -8000],
+            facing_millidegrees: 0,
+        }),
+    });
+    let exported = build_module_with_origin(
+        &temp.0.join("exports-ford"),
+        &snapshot,
+        Fixture::metadata(),
+        fixture.catalog.clone(),
+        fixture.payloads.clone(),
+        None,
+    )
+    .unwrap();
+    let manifest = orpmod::inspect(&exported.package_path, false).unwrap();
+    assert!(manifest.compatibility.module_api_version >= MODULE_PASSAGE_QUEST_API_VERSION);
+    assert_eq!(manifest.passages, snapshot.passages);
+    for cache in ["warm", "cold"] {
+        let loaded = module_runtime::load(
+            &exported.package_path,
+            snapshot.primary_area,
+            Some(&temp.0.join(cache)),
+        )
+        .unwrap();
+        assert_eq!(loaded.archive, snapshot.zones[0].bytes);
+        assert_exported_ford_route(&loaded, &exported, &temp.0);
+        assert_eq!(loaded.zone.head().corrections, retained);
+        let loaded_terrain = river_projection::project(loaded.zone.head())
+            .unwrap()
+            .terrain;
+        assert_eq!(loaded_terrain.content_hash().unwrap(), expected_hash);
+        assert_eq!(
+            TerrainGenerationPlan::from_document(&loaded_terrain)
+                .unwrap()
+                .height_at(8.0, -6.0)
+                .unwrap(),
+            ford_height
+        );
+        let other = module_runtime::load(
+            &exported.package_path,
+            snapshot.zones[1].area_id,
+            Some(&temp.0.join(cache)),
+        )
+        .unwrap();
+        assert_eq!(other.archive, unchanged);
+    }
+    let mut blocked = ZoneEditSession::from_archive_bytes(&snapshot.zones[1].bytes).unwrap();
+    let mut blocked_doc = blocked
+        .head()
+        .corrections
+        .gameplay
+        .as_deref()
+        .unwrap()
+        .clone();
+    let obstacle = EntityId::deterministic("ford-delivery/arrival-blocker");
+    blocked_doc.objects.push(ObjectDefinition {
+        id: obstacle,
+        name: "Obstacle".into(),
+        position: Vec3::new(0.0, 1.0, 0.0),
+        kind: ObjectKind::Prop,
+        physics: ObjectPhysics::default(),
+    });
+    let edit = blocked
+        .head()
+        .prepare_gameplay(
+            Some(blocked_doc),
+            CommandId::deterministic("ford-delivery/block-arrival"),
+        )
+        .unwrap();
+    blocked.execute(&edit).unwrap();
+    snapshot.zones[1].head_hash = blocked.head().content_hash().unwrap();
+    snapshot.zones[1].bytes = blocked.archive_bytes().unwrap();
+    snapshot.workspace_hash = Some(bytes_sha256(b"blocked ford fixture"));
+    let negative = build_module_with_origin(
+        &temp.0.join("exports-ford-blocked"),
+        &snapshot,
+        Fixture::metadata(),
+        fixture.catalog,
+        fixture.payloads,
+        None,
+    )
+    .unwrap();
+    let loaded = module_runtime::load(
+        &negative.package_path,
+        snapshot.zones[1].area_id,
+        Some(&temp.0.join("blocked-cache")),
+    )
+    .unwrap();
+    assert!(
+        loaded
+            .zone
+            .head()
+            .corrections
+            .gameplay
+            .as_deref()
+            .unwrap()
+            .object(obstacle)
+            .is_some()
+    );
+    assert_eq!(loaded.manifest.passages, snapshot.passages);
+    if let Some(name) = std::env::var_os("FORGE_FORD_REPLAY") {
+        persist_ford_replay(&name, &exported, &negative);
+    }
+}
+
+fn assert_exported_ford_route(
+    loaded: &module_runtime::LoadedModuleZone,
+    exported: &ExportedModule,
+    profile_root: &std::path::Path,
+) {
+    use forge_delivery::installed_modules::{
+        AdmittedSoloRoute, admit_linked_solo_route, linked_solo_route,
+    };
+    let save = profile_root
+        .join("games")
+        .join(loaded.manifest.project_id.to_string())
+        .join("saves");
+    let revision = exported.transport_manifest_sha256.parse().unwrap();
+    let route = linked_solo_route(&loaded.package_root, &save, exported.area_id, revision).unwrap();
+    let Some(AdmittedSoloRoute::RoundTrip(rules)) = route else {
+        panic!("expected reciprocal V2 route")
+    };
+    assert_eq!(rules.arrivals[0].unwrap().position_mm, [0, 1000, 0]);
+    assert_eq!(rules.arrivals[0].unwrap().facing_millidegrees, 90_000);
+    assert_eq!(
+        rules.arrivals[1].unwrap().position_mm,
+        [20_000, 1000, -8000]
+    );
+    assert_eq!(rules.arrivals[1].unwrap().facing_millidegrees, 0);
+    assert!(rules.forward.required_quest.is_some());
+    assert_eq!(rules.return_required_quest, None);
+    assert!(admit_linked_solo_route(loaded, &save, exported.area_id, revision).is_err());
+    assert!(
+        linked_solo_route(
+            &loaded.package_root,
+            profile_root,
+            exported.area_id,
+            revision
+        )
+        .is_err()
+    );
+}
+
+/// Opt-in output for the later installed-game replay. Only a new child of TMP
+/// is accepted; ordinary tests retain no packages after completion.
+fn persist_ford_replay(name: &std::ffi::OsStr, clear: &ExportedModule, blocked: &ExportedModule) {
+    use std::{io::Write, path::Component};
+    let path = PathBuf::from(name);
+    let mut components = path.components();
+    assert!(matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none());
+    let root = std::env::temp_dir().join(path);
+    fs::create_dir(&root).expect("choose a new replay directory in TMP");
+    for (label, exported) in [("clear", clear), ("blocked", blocked)] {
+        let filename = format!("{label}.orpmod");
+        let mut source = fs::File::open(&exported.package_path).unwrap();
+        let mut target = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(&filename))
+            .unwrap();
+        std::io::copy(&mut source, &mut target).unwrap();
+        drop(target);
+        assert_eq!(
+            forge_delivery::file_hash(&root.join(&filename)).unwrap(),
+            exported.package_sha256.to_string()
+        );
+        let descriptor = serde_json::json!({
+            "package": filename, "sha256": exported.package_sha256,
+            "transport_manifest_sha256": exported.transport_manifest_sha256,
+            "module_id": exported.module_id, "entry_area": exported.area_id,
+            "entry_head": exported.head_hash,
+        });
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(format!("{label}.json")))
+            .unwrap();
+        file.write_all(&serde_json::to_vec_pretty(&descriptor).unwrap())
+            .unwrap();
+    }
+    println!("Ford replay candidates: {}", root.display());
+}
+
 #[test]
 fn complete_module_export_transports_common_profile_all_areas_and_exact_archives() {
     let temp = Temp::new();
@@ -990,9 +1492,11 @@ fn authored_zone_passage_survives_workspace_save_and_pinned_module_export() {
     let mut destination = new_terrain("builder-review", "passage-target", "La cour").unwrap();
     configure_raster(&mut destination, raster_hash);
     let passage = ModulePassage {
+        required_quest: None,
         source: source.area_id,
         door: EntityId::deterministic("passage/door"),
         destination: destination.area_id,
+        arrival: None,
     };
     for terrain in [source, destination] {
         let area = terrain.area_id;
@@ -1356,6 +1860,7 @@ fn procedural_module_allows_only_a_valid_empty_catalog_without_asset_references(
         sha256: bytes_sha256(b"absent"),
     };
     let binding = GameplayVisualBinding {
+        animation: None,
         area_id: area,
         entity_id: npc,
         asset: pin,

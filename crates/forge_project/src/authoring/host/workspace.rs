@@ -2,8 +2,7 @@ use super::AuthoringHost;
 use crate::{
     audit::AuditStamp,
     authoring::workspace::{
-        WorkspaceHostRequest, WorkspaceHostState, WorkspaceMapSummary, WorkspaceModuleSummary,
-        WorkspaceRecoveryReview,
+        WorkspaceHostRequest, WorkspaceHostState, WorkspaceModuleSummary, WorkspaceRecoveryReview,
     },
     workspace::file_session::{FileWorkspaceSession, recovery as service},
 };
@@ -180,7 +179,7 @@ impl AuthoringHost {
         let Some(workspace) = self.workspace.as_mut() else {
             return Ok(Vec::new());
         };
-        let names = workspace.zone_names()?;
+        workspace.refresh_zone_labels()?;
         workspace
             .session()
             .head()
@@ -192,14 +191,9 @@ impl AuthoringHost {
                         .zones
                         .iter()
                         .map(|zone| {
-                            Ok(WorkspaceMapSummary {
-                                area_id: zone.area_id,
-                                name: names
-                                    .get(&zone.area_id)
-                                    .ok_or("Managed map label is unavailable")?
-                                    .clone(),
-                                dirty: workspace.zone_is_dirty(zone.area_id),
-                            })
+                            workspace
+                                .zone_label(zone)
+                                .ok_or_else(|| "Managed map label is unavailable".to_owned())
                         })
                         .collect::<Result<Vec<_>, String>>()?;
                     Ok(WorkspaceModuleSummary {

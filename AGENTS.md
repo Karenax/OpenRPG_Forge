@@ -72,7 +72,25 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
 - Une autorisation explicite encore active vaut pour l'action et le périmètre qu'elle couvre, même
   si elle a été donnée dans un tour antérieur. Un commit local n'autorise pas un push. Les approbations
   explicites de publication, de changement structurel, de délégation et de passage de gate restent
-  requises selon leurs règles ; cette section n'autorise pas de lancer des agents ou de nouvelles gates.
+  requises selon leurs règles. Pour OpenCode, appliquer l'autorisation permanente ci-dessous.
+- Pour la campagne des [154 actions](docs/planning/ACTIONS_FORGE.md), le propriétaire
+  autorise le 27 décembre 2026 toutes les modifications nécessaires aux travaux retenus,
+  y compris les changements structurels. Cet accord couvre notamment les profils IA locaux,
+  les préférences joueur, l’équipement, les prix par module, les habitants, les liaisons audio,
+  les commandes de fin de scène, les projets récents et la récupération des brouillons.
+  Il couvre aussi les passages solo aller-retour, avec cap, étage et refus des arrivées bloquées.
+  Poursuivre sans redemander cet accord pour chaque fiche. Versionner les extensions, préserver
+  les données, projets et parties existants, et contrôler le parcours du Studio au jeu exporté.
+  Pour cette campagne, garder OpenCode en pause et répartir les travaux indépendants en parallèle
+  entre plusieurs sous-agents Terra en réflexion élevée. Coordonner les fichiers partagés et les
+  compilations. Les quatre reports et la préparation technique de la Gate 9 restent inchangés.
+  L’accord ne vaut ni publication ni passage de gate. Les retraits irréversibles conservent
+  les conditions de preuve et de décision prévues dans le registre.
+- Hors de cette campagne, déléguer par défaut à OpenCode autant de travail que possible sur l'ensemble d'OpenRPG Forge.
+  Le propriétaire autorise cette délégation de façon permanente dans le périmètre du travail
+  demandé. Confier à OpenCode les tâches qu'il peut prendre en charge et vérifier ses résultats
+  avant de les intégrer ou de les remettre. Traiter directement les tâches qu'OpenCode ne peut
+  pas prendre en charge et signaler les blocages de délégation qui affectent le travail.
 - Respecter tout ordre d'arrêt. Un échec de validation bloque le verdict, pas le diagnostic : corriger
   dans le périmètre autorisé et rejouer les contrôles affectés sans demander une permission de réparer.
 - Si une condition externe ou une approbation requise bloque réellement la suite, finir les parties
@@ -115,7 +133,11 @@ G: conserve les archives de transport. Le Vault de référence est `H:/OpenRPG/O
 Le cache Cargo partagé est `.build/cargo-target`, le registre sous
 `.build/cargo-home`, `TEMP` et `TMP` sous `.build/tmp`, dans le checkout.
 Les conversions utilisent `.build/asset-conversion` et le Vault de H:
-pour leur bibliothèque finale. Ne pas conserver de preuves ou d'historique détaillé des
+pour leur bibliothèque finale. Depuis le 16 décembre 2026, leur travail est en pause,
+conservé sous `G:/OpenRPG_Forge/Conversion-en-pause-20261216`.
+Consulter le [guide de reprise des conversions](docs/ASSET_STORAGE_POLICY.md#pause-des-conversions-depuis-le-16-décembre-2026)
+avant de restaurer un lot dans ses chemins de travail sur H:.
+Ne pas conserver de preuves ou d'historique détaillé des
 conversions closes ; garder les fiches fonctionnelles, provenance, licences,
 hashes, dépendances, profils et retouches nécessaires à l'usage des assets.
 Le contrat [stockage et clôture des assets](docs/ASSET_STORAGE_POLICY.md),
@@ -493,6 +515,8 @@ Ne pas documenter comme disponible une commande qui n’a pas été exécutée a
 
 Pour une modification visuelle :
 
+- appliquer à tout le projet la [matrice de résolutions](docs/tooling/UX_UI_SYSTEM.md#résolutions-de-test-du-projet)
+  sur chaque surface concernée (Studio, launcher, jeu et outils graphiques) à 1920 × 1080, 2560 × 1440 et 3840 × 2160 ;
 - lancer la scène ;
 - capturer ;
 - inspecter ;

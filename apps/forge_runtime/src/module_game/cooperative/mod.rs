@@ -2,11 +2,14 @@
 mod campaign;
 pub(super) mod client;
 mod motion;
+mod party_wire;
 mod quic;
 pub(super) mod scene_switch;
 pub(super) mod server;
 mod status;
 mod zone;
+#[cfg(test)]
+pub(super) use zone::tests::{solo_test_package, solo_test_package_with_return};
 
 use forge_core::{AreaId, ContentHash, EntityId};
 use forge_delivery::module_runtime::LoadedModuleZone;
@@ -18,16 +21,46 @@ use std::{
     io::{self, Read, Write},
     net::TcpStream,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const LIMIT: usize = 16 * 1024;
 const MAX_CONFIG_BYTES: usize = 8 * 1024;
 const CAMPAIGN_IDENTITY_VERSION: u16 = 1;
-const TWO_PLAYER_WIRE_VERSION: u16 = 7;
-const PARTY_WIRE_VERSION: u16 = 8;
+// Wire 7/8 predate cooperative door intents and durable door-state messages.
+// Campaign saves keep CAMPAIGN_IDENTITY_VERSION; only the live protocol moves.
+// The previous 7/8 bases occupy versions through 37/38 with movement offsets.
+const TWO_PLAYER_WIRE_VERSION: u16 = 39;
+const PARTY_WIRE_VERSION: u16 = 40;
 const HOST_DISCONNECTED_REASON: &str = "L’hôte vous a déconnecté. Demandez-lui un nouveau code.";
+const PARTY_CLOSED_SAVED_REASON: &str = "Partie fermée. Campagne enregistrée.";
+const PARTY_CLOSED_UNCONFIRMED_REASON: &str = "Arrêt avant confirmation. La campagne n’est peut-être pas enregistrée. Rouvrez la partie pour vérifier.";
+/// Bounded wait for the final notice to leave the local transport at party close.
+const CLOSE_NOTICE_DEADLINE: Duration = Duration::from_millis(1_200);
 const COOPERATIVE_ACCELERATION_MPS2: f32 = 96.0;
+
+/// Final host notices. The wire keeps the existing refusal field, so the exact
+/// constant text is the only discriminant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartyClose {
+    Saved,
+    Unconfirmed,
+}
+
+impl PartyClose {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Saved => PARTY_CLOSED_SAVED_REASON,
+            Self::Unconfirmed => PARTY_CLOSED_UNCONFIRMED_REASON,
+        }
+    }
+
+    fn from_reason(reason: &str) -> Option<Self> {
+        [Self::Saved, Self::Unconfirmed]
+            .into_iter()
+            .find(|notice| notice.reason() == reason)
+    }
+}
 
 pub(super) fn configure_motion_start(
     profile: &mut forge_project::PlayerControllerProfileDocument,
@@ -82,18 +115,35 @@ fn wire_version(player_count: usize) -> u16 {
             + u16::from(movement.jump_height - 1))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+fn feature_wire_version(player_count: usize, extended: bool) -> u16 {
+    wire_version(player_count) + if extended { 128 } else { 0 }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 struct Identity {
     version: u16,
     manifest: ContentHash,
     area: forge_core::AreaId,
     head: ContentHash,
+    #[serde(skip)]
+    extended: bool,
 }
+
+impl PartialEq for Identity {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.manifest == other.manifest
+            && self.area == other.area
+            && self.head == other.head
+    }
+}
+impl Eq for Identity {}
 
 impl Identity {
     fn on_wire(self, player_count: usize) -> Self {
         Self {
-            version: wire_version(player_count),
+            version: feature_wire_version(player_count, self.extended),
+            extended: false,
             ..self
         }
     }
@@ -108,6 +158,17 @@ fn identity(module: &LoadedModuleZone) -> Result<Identity, String> {
         manifest,
         area: head.base.terrain.area_id,
         head: head.content_hash()?,
+        extended: head
+            .corrections
+            .gameplay
+            .as_deref()
+            .is_some_and(|document| {
+                document.items.iter().any(|item| item.equipment().is_some())
+                    || document
+                        .simulation
+                        .as_ref()
+                        .is_some_and(|simulation| !simulation.door_gestures.is_empty())
+            }),
     })
 }
 
@@ -130,9 +191,15 @@ enum Request {
         sequence: u64,
         door: EntityId,
     },
+    CancelDoor {
+        sequence: u64,
+        door: EntityId,
+        open: bool,
+    },
     Journal {
         index: u32,
     },
+    Party(party_wire::PartyRequest),
 }
 
 #[expect(
@@ -158,6 +225,8 @@ struct Input {
     talk: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dialogue_choice: Option<DialogueChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    door: Option<DoorIntent>,
     motion_started_us: u64,
 }
 
@@ -167,16 +236,29 @@ enum Intent {
     Attack(EntityId),
     Talk(EntityId),
     ChooseDialogue(DialogueChoice),
+    SetDoor { door: EntityId, open: bool },
+    CancelDoor { door: EntityId, open: bool },
     Cross(EntityId),
+    Party(party_wire::PartyIntent),
 }
 
 impl Input {
     fn intent(self) -> Option<Intent> {
-        match (self.pickup, self.attack, self.talk, self.dialogue_choice) {
-            (Some(object), None, None, None) => Some(Intent::Pickup(object)),
-            (None, Some(target), None, None) => Some(Intent::Attack(target)),
-            (None, None, Some(speaker), None) => Some(Intent::Talk(speaker)),
-            (None, None, None, Some(choice)) => Some(Intent::ChooseDialogue(choice)),
+        match (
+            self.pickup,
+            self.attack,
+            self.talk,
+            self.dialogue_choice,
+            self.door,
+        ) {
+            (Some(object), None, None, None, None) => Some(Intent::Pickup(object)),
+            (None, Some(target), None, None, None) => Some(Intent::Attack(target)),
+            (None, None, Some(speaker), None, None) => Some(Intent::Talk(speaker)),
+            (None, None, None, Some(choice), None) => Some(Intent::ChooseDialogue(choice)),
+            (None, None, None, None, Some(door)) => Some(Intent::SetDoor {
+                door: door.object,
+                open: door.open,
+            }),
             _ => None,
         }
     }
@@ -195,9 +277,44 @@ enum Response {
         destination: Option<Identity>,
     },
     Journal(JournalPage),
+    Party(party_wire::PartyReply),
+    /// Open state in the admitted module's authored door order. Kept outside
+    /// `Snapshot` so the bounded frame test cannot be inflated by door count.
+    Doors {
+        revision: u64,
+        states: DoorStates,
+    },
     Refused {
         reason: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DoorIntent {
+    object: EntityId,
+    open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+struct DoorStates(Vec<u8>);
+
+impl DoorStates {
+    fn from_states(states: impl Iterator<Item = bool>) -> Self {
+        Self(states.map(u8::from).collect())
+    }
+
+    fn into_states(self) -> Option<Vec<bool>> {
+        self.0
+            .into_iter()
+            .map(|value| match value {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -241,6 +358,131 @@ struct JournalPage {
     entry: Option<CampaignQuest>,
 }
 
+/// Wire form of an entity identifier: 32 lowercase hex digits, no hyphens.
+/// Documents and campaign saves keep the hyphenated UUID. Reading accepts both
+/// forms, so a compact list still belongs to the same `EntityId` type.
+mod compact_ids {
+    use super::EntityId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+    pub(super) fn serialize<S: Serializer>(
+        ids: &[EntityId],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        if ids.len() <= 64 {
+            serializer.collect_seq(ids)
+        } else {
+            serializer.collect_seq(ids.iter().map(Compact))
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<EntityId>, D::Error> {
+        Vec::<CompactId>::deserialize(deserializer)
+            .map(|ids| ids.into_iter().map(|id| id.0).collect())
+    }
+
+    struct Compact<'a>(&'a EntityId);
+
+    impl Serialize for Compact<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(&self.0.as_uuid().simple())
+        }
+    }
+
+    struct CompactId(EntityId);
+
+    impl<'de> Deserialize<'de> for CompactId {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_str(IdVisitor).map(Self)
+        }
+    }
+
+    struct IdVisitor;
+
+    impl de::Visitor<'_> for IdVisitor {
+        type Value = EntityId;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an entity identifier, hyphenated or compact")
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<EntityId, E> {
+            value.parse().map_err(E::custom)
+        }
+    }
+}
+
+/// Large enemy rosters use five hexadecimal digits per vitality, enough for
+/// the authored maximum of one million. Small messages keep the JSON array.
+mod compact_vitality {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+    use std::fmt::Write as _;
+
+    const DIGITS: usize = 5;
+    const MAX: u32 = 1_000_000;
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[u32],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        if values.len() <= 128 {
+            return serializer.collect_seq(values);
+        }
+        let mut packed = String::with_capacity(values.len() * DIGITS);
+        for value in values {
+            if *value > MAX {
+                return Err(ser::Error::custom(
+                    "enemy vitality exceeds its authored limit",
+                ));
+            }
+            write!(packed, "{value:05x}").map_err(ser::Error::custom)?;
+        }
+        serializer.serialize_str(&packed)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u32>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Array(Vec<u32>),
+            Packed(String),
+        }
+        let values = match Wire::deserialize(deserializer)? {
+            Wire::Array(values) => values,
+            Wire::Packed(packed) => {
+                if !packed.len().is_multiple_of(DIGITS)
+                    || packed.len() / DIGITS > forge_gameplay::MAX_GAMEPLAY_ENTRIES
+                    || !packed.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(de::Error::custom("invalid packed enemy vitality"));
+                }
+                packed
+                    .as_bytes()
+                    .as_chunks::<DIGITS>()
+                    .0
+                    .iter()
+                    .map(|chunk| {
+                        let text = std::str::from_utf8(chunk).map_err(de::Error::custom)?;
+                        u32::from_str_radix(text, 16).map_err(de::Error::custom)
+                    })
+                    .collect::<Result<Vec<_>, D::Error>>()?
+            }
+        };
+        if values.len() > forge_gameplay::MAX_GAMEPLAY_ENTRIES
+            || values.iter().any(|value| *value > MAX)
+        {
+            return Err(de::Error::custom(
+                "enemy vitality exceeds its authored limit",
+            ));
+        }
+        Ok(values)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -248,14 +490,27 @@ struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     presence_revision: Option<u64>,
     players: Vec<Player>,
+    /// The only list that grows with the authored object count, hence the
+    /// compact per-id wire form.
+    #[serde(with = "compact_ids")]
     taken: Vec<EntityId>,
     /// Present on admission and when durable combat state changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     combat: Option<CombatView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quests: Option<QuestStates>,
+    /// The receiving seat's confirmed progression. Never another seat's totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progression: Option<ProgressionView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     journal: Option<JournalStamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProgressionView {
+    experience: u32,
+    rank: u32,
 }
 
 impl Snapshot {
@@ -312,6 +567,10 @@ impl QuestStates {
         Self::decode(*self.0.get(index)?)
     }
 
+    fn code_at(&self, index: usize) -> Option<u8> {
+        self.0.get(index).copied()
+    }
+
     fn decode(value: u8) -> Option<QuestStatus> {
         match value {
             0 => Some(QuestStatus::Available),
@@ -327,8 +586,15 @@ impl QuestStates {
 #[serde(deny_unknown_fields)]
 struct CombatView {
     stamina: Vec<u32>,
+    /// Confirmed vitality in the admitted party's seat order.
+    #[serde(default)]
+    vitality: Vec<u32>,
     /// Enemies in the admitted module's authored actor order. Zero is inactive.
+    #[serde(with = "compact_vitality")]
     enemy_vitality: Vec<u32>,
+    /// First confirmed enemy threatening each seat when the threat rules are active.
+    #[serde(default)]
+    targets: Vec<Option<EntityId>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -341,6 +607,10 @@ struct Player {
     motion_started_us: u64,
     inventory: u64,
     action: Option<ActionResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    door: Option<DoorResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_door: Option<DoorIntent>,
 }
 
 impl Player {
@@ -363,6 +633,17 @@ struct ActionResult {
     attack_target: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dialogue_speaker: Option<EntityId>,
+}
+
+/// Wire-only discriminant for the action behind `ActionResult`. It is not part
+/// of the campaign save, so existing saves keep their schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DoorResult {
+    object: EntityId,
+    open: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    cancelled: bool,
 }
 
 enum Link {
@@ -396,6 +677,16 @@ impl Link {
         match self {
             Self::Tcp(link) => link.queue(&frame),
             Self::Quic(link) => link.queue(frame),
+        }
+    }
+
+    /// Stops the link after the frames already queued. Reports whether the last
+    /// frame left the local transport before `deadline`; a lost network remains
+    /// outside that guarantee.
+    fn finish_notice(&mut self, deadline: Instant) -> bool {
+        match self {
+            Self::Tcp(link) => link.finish_notice(deadline),
+            Self::Quic(link) => link.finish_notice(deadline),
         }
     }
 
@@ -476,6 +767,22 @@ impl TcpLink {
         }
     }
 
+    fn finish_notice(&mut self, deadline: Instant) -> bool {
+        while self.sent < self.outgoing.len() {
+            if self.flush().is_err() {
+                return false;
+            }
+            if self.sent < self.outgoing.len() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            }
+        }
+        self.socket.shutdown(std::net::Shutdown::Write).is_ok()
+    }
+
     fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
         self.flush()?;
         let mut chunk = [0; 4096];
@@ -545,6 +852,104 @@ mod tests {
     use forge_gameplay::MAX_GAMEPLAY_ENTRIES;
 
     #[test]
+    fn optional_coop_features_preserve_campaign_identity_and_separate_wire_versions() {
+        let legacy = Identity {
+            version: CAMPAIGN_IDENTITY_VERSION,
+            manifest: ContentHash::from_bytes([1; 32]),
+            area: AreaId::deterministic("wire/area"),
+            head: ContentHash::from_bytes([2; 32]),
+            extended: false,
+        };
+        let extended = Identity {
+            extended: true,
+            ..legacy
+        };
+        assert_eq!(
+            serde_json::to_vec(&legacy).unwrap(),
+            serde_json::to_vec(&extended).unwrap()
+        );
+        assert_ne!(legacy.on_wire(2).version, extended.on_wire(2).version);
+        assert_ne!(legacy.on_wire(8).version, extended.on_wire(8).version);
+        assert_eq!(
+            serde_json::from_slice::<Identity>(&serde_json::to_vec(&extended).unwrap()).unwrap(),
+            extended
+        );
+    }
+
+    #[test]
+    fn legacy_door_and_player_packets_omit_new_optional_fields() {
+        let player = Player {
+            door: Some(DoorResult {
+                object: EntityId::deterministic("legacy-door"),
+                open: true,
+                cancelled: false,
+            }),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(player).unwrap();
+        assert!(value.get("pending_door").is_none());
+        assert!(value["door"].get("cancelled").is_none());
+        let decoded: Player = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+    }
+
+    #[test]
+    fn party_close_notices_stay_distinct_and_recognizable() {
+        assert_eq!(PartyClose::Saved.reason(), PARTY_CLOSED_SAVED_REASON);
+        assert_eq!(
+            PartyClose::Unconfirmed.reason(),
+            PARTY_CLOSED_UNCONFIRMED_REASON
+        );
+        assert_ne!(PARTY_CLOSED_SAVED_REASON, PARTY_CLOSED_UNCONFIRMED_REASON);
+        assert_ne!(PARTY_CLOSED_SAVED_REASON, HOST_DISCONNECTED_REASON);
+        assert_eq!(
+            PartyClose::from_reason(PARTY_CLOSED_SAVED_REASON),
+            Some(PartyClose::Saved)
+        );
+        assert_eq!(
+            PartyClose::from_reason(PARTY_CLOSED_UNCONFIRMED_REASON),
+            Some(PartyClose::Unconfirmed)
+        );
+        assert_eq!(PartyClose::from_reason(HOST_DISCONNECTED_REASON), None);
+        assert_eq!(PartyClose::from_reason(""), None);
+        assert!(CLOSE_NOTICE_DEADLINE <= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn tcp_final_notice_is_flushed_before_the_write_side_closes() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut link = TcpLink::new(socket).unwrap();
+        link.queue(b"closed").unwrap();
+        assert!(link.finish_notice(Instant::now() + Duration::from_secs(1)));
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut notice = String::new();
+        peer.read_to_string(&mut notice).unwrap();
+        assert_eq!(notice, "closed\n");
+    }
+
+    #[test]
+    fn door_states_round_trip_in_authored_order() {
+        let states = DoorStates::from_states([true, false, true, false, true].into_iter());
+        assert_eq!(
+            states.clone().into_states(),
+            Some(vec![true, false, true, false, true])
+        );
+        assert_eq!(DoorStates(vec![0, 1, 2]).into_states(), None);
+        assert_eq!(DoorStates(vec![2]).into_states(), None);
+    }
+
+    #[test]
+    fn complete_door_state_message_fits_one_wire_frame() {
+        let message = Response::Doors {
+            revision: u64::MAX,
+            states: DoorStates::from_states(std::iter::repeat_n(true, MAX_GAMEPLAY_ENTRIES)),
+        };
+        assert!(serde_json::to_vec(&message).unwrap().len() < LIMIT);
+    }
+
+    #[test]
     fn complete_cooperative_snapshot_fits_one_wire_frame() {
         let id = EntityId::deterministic("cooperative-frame");
         let player = Player {
@@ -560,26 +965,74 @@ mod tests {
                 attack_target: Some(id),
                 dialogue_speaker: Some(id),
             }),
+            door: Some(DoorResult {
+                object: id,
+                open: false,
+                cancelled: false,
+            }),
+            pending_door: None,
         };
-        let snapshot = Response::Snapshot(Snapshot {
-            tick: u64::MAX,
-            presence_revision: Some(u64::MAX),
-            players: vec![player; 2],
-            taken: vec![id; 128],
-            combat: Some(CombatView {
-                stamina: vec![u32::MAX; 2],
-                enemy_vitality: vec![1_000_000; MAX_GAMEPLAY_ENTRIES - 2],
-            }),
-            quests: Some(QuestStates::from_statuses(std::iter::repeat_n(
-                QuestStatus::Completed,
-                MAX_GAMEPLAY_ENTRIES,
-            ))),
-            journal: Some(JournalStamp {
-                revision: u64::MAX,
-                total: u32::MAX,
-            }),
+        for count in [2, 4, forge_gameplay::MAX_COOPERATIVE_PLAYERS] {
+            let snapshot = Response::Snapshot(Snapshot {
+                tick: u64::MAX,
+                presence_revision: Some(u64::MAX),
+                players: vec![player; count],
+                taken: vec![id; 128],
+                combat: Some(CombatView {
+                    stamina: vec![u32::MAX; count],
+                    vitality: vec![u32::MAX; count],
+                    enemy_vitality: vec![1_000_000; MAX_GAMEPLAY_ENTRIES - count],
+                    targets: vec![Some(id); count],
+                }),
+                quests: Some(QuestStates::from_statuses(std::iter::repeat_n(
+                    QuestStatus::Completed,
+                    MAX_GAMEPLAY_ENTRIES,
+                ))),
+                progression: Some(ProgressionView {
+                    experience: u32::MAX,
+                    rank: u32::MAX,
+                }),
+                journal: Some(JournalStamp {
+                    revision: u64::MAX,
+                    total: u32::MAX,
+                }),
+            });
+            let frame = serde_json::to_vec(&snapshot).unwrap();
+            assert!(frame.len() < LIMIT, "{count} seats: {} bytes", frame.len());
+            let Response::Snapshot(decoded) = serde_json::from_slice(&frame).unwrap() else {
+                panic!("expected a snapshot");
+            };
+            assert_eq!(decoded.players.len(), count);
+            assert_eq!(decoded.taken, vec![id; 128]);
+            assert_eq!(
+                decoded.combat.unwrap().enemy_vitality,
+                vec![1_000_000; MAX_GAMEPLAY_ENTRIES - count]
+            );
+        }
+    }
+
+    #[test]
+    fn taken_ids_use_the_compact_wire_form_and_round_trip() {
+        let id = EntityId::deterministic("compact-wire");
+        let message = Response::Snapshot(Snapshot {
+            tick: 1,
+            presence_revision: None,
+            players: vec![Player::default(); 2],
+            taken: vec![id; 65],
+            combat: None,
+            quests: None,
+            progression: None,
+            journal: None,
         });
-        assert!(serde_json::to_vec(&snapshot).unwrap().len() < LIMIT);
+        let frame = serde_json::to_vec(&message).unwrap();
+        let text = std::str::from_utf8(&frame).unwrap();
+        let compact = id.as_uuid().simple().to_string();
+        assert!(text.contains(&format!("\"{compact}\"")));
+        assert!(!text.contains(&id.to_string()));
+        let Response::Snapshot(decoded) = serde_json::from_slice(&frame).unwrap() else {
+            panic!("expected a snapshot");
+        };
+        assert_eq!(decoded.taken, vec![id; 65]);
     }
 
     #[test]
@@ -601,6 +1054,8 @@ mod tests {
                 attack_target: None,
                 dialogue_speaker: None,
             }),
+            door: None,
+            pending_door: None,
         };
         let mut snapshot = Snapshot {
             tick: 10,
@@ -609,6 +1064,7 @@ mod tests {
             taken: vec![EntityId::deterministic("durable-pickup")],
             combat: None,
             quests: None,
+            progression: None,
             journal: None,
         };
         let mut moved = player.motion();

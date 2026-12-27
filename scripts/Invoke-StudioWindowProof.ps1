@@ -505,8 +505,8 @@ function Invoke-SelfTest {
         }
         viewport = [ordered]@{
             starts = 1
-            canvas_width_px = 1280
-            canvas_height_px = 720
+            canvas_width_px = 1920
+            canvas_height_px = 1080
         }
         permissions = [ordered]@{
             allowed = [ordered]@{
@@ -732,15 +732,15 @@ function Invoke-SelfTest {
             foreground_observed_after_capture = $false
             left_px = 100
             top_px = 100
-            width_px = 1600
-            height_px = 900
+            width_px = 1920
+            height_px = 1080
         }
         capture = [ordered]@{
             path = 'E:\proof\artifacts\capture.png'
             bytes = 4096
             sha256 = ('f' * 64)
-            width_px = 1600
-            height_px = 900
+            width_px = 1920
+            height_px = 1080
             sampled_unique_colors = 4
             non_blank = $true
             method = 'print_window_pw_renderfullcontent'

@@ -125,6 +125,48 @@ impl GameSession {
         Ok(())
     }
 
+    fn replay_door_action(
+        &self,
+        gesture: &mut Option<crate::DoorGesturePlayback>,
+        receipt: &GameReceipt,
+        object: EntityId,
+        open: bool,
+    ) -> Result<bool, GameplayError> {
+        let Some(definition) = self
+            .document
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.door_gestures.get(&object))
+        else {
+            return Ok(true);
+        };
+        let time = receipt
+            .simulation_time_ns
+            .ok_or_else(|| invalid("door gesture has no simulation time"))?;
+        let Some(pending) = gesture.take() else {
+            *gesture = Some(crate::DoorGesturePlayback {
+                actor: receipt.request.actor,
+                door: object,
+                open,
+                cause: receipt.request.command_id,
+                started_at_ns: time,
+            });
+            return Ok(false);
+        };
+        let elapsed = time
+            .checked_sub(pending.started_at_ns)
+            .ok_or_else(|| invalid("door gesture time moved backwards"))?;
+        if pending.actor != receipt.request.actor
+            || pending.door != object
+            || pending.open != open
+            || elapsed < u64::from(definition.contact_ms) * 1_000_000
+            || elapsed > u64::from(definition.duration_ms) * 1_000_000
+        {
+            return Err(invalid("door gesture confirmation is inconsistent"));
+        }
+        Ok(true)
+    }
+
     /// Variable replay already verifies each script's exact door events. This
     /// projection also covers ordinary interactions and authored dialogue effects.
     pub(crate) fn validate_door_projection(&self) -> Result<(), GameplayError> {
@@ -150,20 +192,27 @@ impl GameSession {
         {
             return Err(invalid("door state event outside an action receipt"));
         }
+        let mut gesture: Option<crate::DoorGesturePlayback> = None;
         for receipt in &self.state.receipts {
-            let actual: Vec<_> = receipt
-                .events
-                .iter()
-                .filter_map(|event| {
-                    if let GameplayEvent::DoorChanged { object, open } = event {
-                        Some((*object, *open))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let actual = door_changes(receipt);
             let expected = match receipt.request.action {
-                GameAction::SetDoor { object, open } => vec![(object, open)],
+                GameAction::SetDoor { object, open } => {
+                    if self.replay_door_action(&mut gesture, receipt, object, open)? {
+                        vec![(object, open)]
+                    } else {
+                        vec![]
+                    }
+                }
+                GameAction::InterruptDoorGesture => {
+                    if gesture
+                        .as_ref()
+                        .is_none_or(|pending| pending.actor != receipt.request.actor)
+                    {
+                        return Err(invalid("door gesture interruption has no matching start"));
+                    }
+                    gesture = None;
+                    vec![]
+                }
                 GameAction::ChooseDialogue {
                     speaker,
                     node,
@@ -201,6 +250,15 @@ impl GameSession {
                     .ok_or_else(|| invalid("door projection reference is absent"))? = open;
             }
         }
+        if self
+            .state
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.door_gesture.as_ref())
+            != gesture.as_ref()
+        {
+            return Err(invalid("door gesture differs from action journal"));
+        }
         for (door, open) in doors {
             if self
                 .state
@@ -213,4 +271,18 @@ impl GameSession {
         }
         Ok(())
     }
+}
+
+fn door_changes(receipt: &GameReceipt) -> Vec<(EntityId, bool)> {
+    receipt
+        .events
+        .iter()
+        .filter_map(|event| {
+            if let GameplayEvent::DoorChanged { object, open } = event {
+                Some((*object, *open))
+            } else {
+                None
+            }
+        })
+        .collect()
 }

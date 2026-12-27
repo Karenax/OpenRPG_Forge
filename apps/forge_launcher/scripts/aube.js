@@ -126,7 +126,8 @@
         container.append(details);
       }
     } catch (error) {
-      if (status.isConnected) status.textContent = `Impossible de lire les modules : ${String(error)}`;
+      console.warn('Inventaire des modules indisponible :', error);
+      if (status.isConnected) status.textContent = 'Impossible de charger les modules. Vérifiez l’installation, puis sélectionnez Actualiser les modules.';
     } finally {
       if (status.isConnected) refresh.disabled = false;
     }

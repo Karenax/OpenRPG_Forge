@@ -7,6 +7,8 @@ use forge_project::authoring::{
 use leptos::prelude::*;
 mod create;
 mod history;
+mod recent;
+mod recovery;
 
 #[component]
 #[allow(
@@ -24,6 +26,7 @@ pub fn ModuleBrowser(
     let drafts = expect_context::<crate::authoring_controls::DraftRegistry>();
     let state = RwSignal::new(None::<WorkspaceHostState>);
     let busy = RwSignal::new(false);
+    let recovery_state = RwSignal::new(None::<WorkspaceHostState>);
     let selected = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let map_select = NodeRef::<leptos::html::Select>::new();
@@ -40,11 +43,48 @@ pub fn ModuleBrowser(
             })
             .await;
             match response {
-                Ok(StudioResponse::Workspace { state: result }) => state.set(Some(*result)),
-                Ok(StudioResponse::Rejected { reason }) | Err(reason) => error.set(reason),
+                Ok(StudioResponse::Workspace { state: result }) => {
+                    recovery_state.set(Some((*result).clone()));
+                    state.set(Some(*result));
+                }
+                Ok(StudioResponse::Rejected { reason }) | Err(reason) => {
+                    error.set(super::authoring_feedback::rejection(reason));
+                }
                 Ok(_) => error.set("La liste des modules n’a pas pu être chargée.".into()),
             }
             busy.set(false);
+        });
+    });
+    let recover = Callback::new(move |request: WorkspaceHostRequest| {
+        if busy.get_untracked() || host_busy.get_untracked() {
+            return;
+        }
+        let resolving = matches!(request, WorkspaceHostRequest::Recover { .. });
+        busy.set(true);
+        error.set(String::new());
+        wasm_bindgen_futures::spawn_local(async move {
+            let response = super::web::invoke_tauri(&StudioCommand::Workspace {
+                request: Box::new(request),
+            })
+            .await;
+            let succeeded = match response {
+                Ok(StudioResponse::Workspace { state: result }) => {
+                    recovery_state.set(Some(*result));
+                    true
+                }
+                Ok(StudioResponse::Rejected { reason }) | Err(reason) => {
+                    error.set(super::authoring_feedback::rejection(reason));
+                    false
+                }
+                Ok(_) => {
+                    error.set("La récupération n’a pas pu être examinée.".into());
+                    false
+                }
+            };
+            busy.set(false);
+            if succeeded && resolving {
+                load.run(());
+            }
         });
     });
     Effect::new(move |_| {
@@ -105,6 +145,8 @@ pub fn ModuleBrowser(
     view! {
         <div class="module-map-browser" aria-busy=move || busy.get().to_string()>
             <create::CreateControls state=state busy=busy error=error authoring=authoring host_busy=host_busy preview_pending=preview_pending selected=selected/>
+            <recent::RecentControls state=state/>
+            <recovery::RecoveryControls state=recovery_state send=recover/>
             <label>"Module"
                 <select aria-label="Module" disabled=disabled prop:value=move || selected.get()
                     on:change=move |event| selected.set(event_target_value(&event))>

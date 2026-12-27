@@ -20,16 +20,7 @@ struct Boundaries {
 
 pub(super) fn install(world: &mut World, policy: &CellStreamingPolicy) {
     assert!(!world.contains_resource::<Boundaries>());
-    let (minimum, maximum) = planes(policy);
-    let surfaces = [
-        (Vec3::X, Vec3::new(minimum[0], 0.0, 0.0)),
-        (Vec3::NEG_X, Vec3::new(maximum[0], 0.0, 0.0)),
-        (Vec3::Z, Vec3::new(0.0, 0.0, minimum[1])),
-        (Vec3::NEG_Z, Vec3::new(0.0, 0.0, maximum[1])),
-    ]
-    .map(|(normal, position)| {
-        let collider = Collider::halfspace(normal).expect("Unit cardinal plane normal");
-        let transform = Transform::from_translation(position);
+    let surfaces = colliders(policy).map(|(collider, transform)| {
         let entity = world
             .spawn((
                 Name::new("Finite streamed map boundary"),
@@ -48,6 +39,25 @@ pub(super) fn install(world: &mut World, policy: &CellStreamingPolicy) {
         policy: policy.clone(),
         surfaces,
     });
+}
+
+/// The exact outward half-spaces of the finite grid, shared by every
+/// authoritative physics host. Each collider fills the outside region.
+#[must_use]
+pub(super) fn colliders(policy: &CellStreamingPolicy) -> [(Collider, Transform); 4] {
+    let (minimum, maximum) = planes(policy);
+    [
+        (Vec3::X, Vec3::new(minimum[0], 0.0, 0.0)),
+        (Vec3::NEG_X, Vec3::new(maximum[0], 0.0, 0.0)),
+        (Vec3::Z, Vec3::new(0.0, 0.0, minimum[1])),
+        (Vec3::NEG_Z, Vec3::new(0.0, 0.0, maximum[1])),
+    ]
+    .map(|(normal, position)| {
+        (
+            Collider::halfspace(normal).expect("Unit cardinal plane normal"),
+            Transform::from_translation(position),
+        )
+    })
 }
 
 /// Grid coordinates are already finite and bounded by policy validation.

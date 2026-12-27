@@ -100,11 +100,11 @@ pub use weather::{
     embedded_visual_valley_weather_profile,
 };
 pub use world_sketch::{
-    CompiledWorldSketch, VISUAL_VALLEY_WORLD_SKETCH_JSON, WORLD_SKETCH_SCHEMA,
-    WORLD_SKETCH_SCHEMA_VERSION, WorldSketchBlenderInput, WorldSketchBridgeCollisionShape,
-    WorldSketchBridgePlacement, WorldSketchBridgePlacementDocument,
-    WorldSketchBridgePlacementError, WorldSketchBridgeSupport, WorldSketchCalibration,
-    WorldSketchCamera, WorldSketchCameraRole, WorldSketchCarvedSpline,
+    CalibratedReliefSample, CompiledWorldSketch, VISUAL_VALLEY_WORLD_SKETCH_JSON,
+    WORLD_SKETCH_SCHEMA, WORLD_SKETCH_SCHEMA_VERSION, WorldSketchBlenderInput,
+    WorldSketchBridgeCollisionShape, WorldSketchBridgePlacement,
+    WorldSketchBridgePlacementDocument, WorldSketchBridgePlacementError, WorldSketchBridgeSupport,
+    WorldSketchCalibration, WorldSketchCamera, WorldSketchCameraRole, WorldSketchCarvedSpline,
     WorldSketchCarvingCenterlineSample, WorldSketchCompilationError, WorldSketchCompilationReport,
     WorldSketchCrossingRuntimeStatus, WorldSketchCrossingTraversalAudit, WorldSketchDocument,
     WorldSketchError, WorldSketchExtent, WorldSketchForestScatter, WorldSketchHeightGrid,

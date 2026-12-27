@@ -1,4 +1,5 @@
 //! Building drafts use the canonical zone commands; no independent persistence.
+use super::authoring_building_view::{decimal, position};
 use forge_core::{CommandId, EntityId, Vec3};
 use forge_project::{
     authoring::{AuthoringRequest, AuthoringState},
@@ -43,16 +44,16 @@ fn describe_changes(before: &[AuthoredBuilding], after: &[AuthoredBuilding]) -> 
         }
         let d = building.dimensions;
         lines.push(format!(
-            "{} : {} × {} × {} m ; murs {} m ; plancher/toit {} m ; passage {} × {} m ; porte X={} m ({}) ; {} ; position ({}, {}, {}) m, orientation {}°",
+            "{} · {} × {} × {} m · murs {} m · plancher/toit {} m · passage {} × {} m · porte X {} m ({}) · {} · {} · orientation {}°",
             building.name,
-            d.width_m,
-            d.depth_m,
-            d.clear_height_m,
-            d.wall_m,
-            d.slab_m,
-            d.door_width_m,
-            d.door_height_m,
-            building.door_offset_override_m.unwrap_or(d.door_offset_x_m),
+            decimal(d.width_m),
+            decimal(d.depth_m),
+            decimal(d.clear_height_m),
+            decimal(d.wall_m),
+            decimal(d.slab_m),
+            decimal(d.door_width_m),
+            decimal(d.door_height_m),
+            decimal(building.door_offset_override_m.unwrap_or(d.door_offset_x_m)),
             if building.door_offset_override_m.is_some() {
                 "retouche"
             } else {
@@ -63,7 +64,7 @@ fn describe_changes(before: &[AuthoredBuilding], after: &[AuthoredBuilding]) -> 
             } else {
                 "modifiable"
             },
-            building.origin_m.x, building.origin_m.y, building.origin_m.z, building.yaw_degrees,
+            position(building.origin_m), decimal(building.yaw_degrees),
         ));
     }
     for removed in before
@@ -255,10 +256,10 @@ fn RoomInspector(
             <section hidden=move || subject.get() != Subject::Manage>
             <details><summary>"Identité et valeurs acceptées"</summary>
             <p>{id.to_string()}</p>
-            <p>{format!("Accepté : {} × {} × {} m · porte {} · position ({}, {}, {}) m",
-                dimensions.width_m, dimensions.depth_m, dimensions.clear_height_m,
-                building.door_offset_override_m.map_or_else(|| "héritée".into(), |v| format!("retouchée à {v} m")),
-                building.origin_m.x, building.origin_m.y, building.origin_m.z)}</p></details>
+            <p>{format!("Dimensions acceptées · {} × {} × {} m · porte {} · {}",
+                decimal(dimensions.width_m), decimal(dimensions.depth_m), decimal(dimensions.clear_height_m),
+                building.door_offset_override_m.map_or_else(|| "héritée".into(), |v| format!("retouchée à {} m", decimal(v))),
+                position(building.origin_m))}</p></details>
             </section>
             <button hidden=move || subject.get() != Subject::Pose on:click=move |_| frame_view(room_view)>"Cadrer ce bâtiment"</button>
             <fieldset disabled=locked>
@@ -279,6 +280,7 @@ fn RoomInspector(
                     id, origin_m: Vec3::new(number(&x.get_untracked())?, number(&y.get_untracked())?, number(&z.get_untracked())?),
                     yaw_degrees: number(&yaw.get_untracked())?,
                 }))())>"Prévisualiser position et orientation"</button>
+                <RoomJoinControls id state on_command/>
                 </section>
                 <section hidden=move || subject.get() != Subject::Volume>
                 <div class="atelier-building-origin">
@@ -321,6 +323,82 @@ fn RoomInspector(
             </button>
             </section>
         </div>
+    }
+}
+
+fn room_face(value: &str) -> Option<forge_world::building_layout::RoomFace> {
+    use forge_world::building_layout::RoomFace;
+    match value {
+        "west" => Some(RoomFace::West),
+        "east" => Some(RoomFace::East),
+        "front" => Some(RoomFace::Front),
+        "back" => Some(RoomFace::Back),
+        _ => None,
+    }
+}
+
+#[component]
+fn RoomJoinControls(
+    id: EntityId,
+    state: RwSignal<Option<AuthoringState>>,
+    on_command: SendCommand,
+) -> impl IntoView {
+    use forge_world::building_layout::{RoomJoin, joined_room_pose};
+    let target = RwSignal::new(String::new());
+    let source_face = RwSignal::new("west".to_owned());
+    let target_face = RwSignal::new("east".to_owned());
+    super::authoring_draft_scope::invalidate_on_change(move || {
+        (target.get(), source_face.get(), target_face.get())
+    });
+    let faces = [
+        ("west", "Ouest"),
+        ("east", "Est"),
+        ("front", "Avant"),
+        ("back", "Arrière"),
+    ];
+    view! {
+        <details><summary>"Aligner sur un bâtiment"</summary>
+            <p>"Les faces extérieures sont centrées. Les ouvertures restent inchangées."</p>
+            <label>"Bâtiment de référence"
+                <select prop:value=move || target.get() on:change=move |e| target.set(event_target_value(&e))>
+                    <option value="">"Choisir un bâtiment"</option>
+                    {move || state.get().and_then(|s| s.zone_head).and_then(|h| h.corrections.buildings)
+                        .unwrap_or_default().into_iter().filter(|b| b.id != id).map(|b| view! {
+                            <option value=b.id.to_string()>{format!("{} · {}", b.name, position(b.origin_m))}</option>
+                        }).collect_view()}
+                </select>
+            </label>
+            <label>"Face de référence"
+                <select prop:value=move || target_face.get() on:change=move |e| target_face.set(event_target_value(&e))>
+                    {faces.into_iter().map(|(value, label)| view! {<option value=value>{label}</option>}).collect_view()}
+                    <option value="above">"Toit du bâtiment"</option>
+                </select>
+            </label>
+            <label>"Face du bâtiment à déplacer"
+                <select disabled=move || target_face.get() == "above" prop:value=move || source_face.get()
+                    on:change=move |e| source_face.set(event_target_value(&e))>
+                    {faces.into_iter().map(|(value, label)| view! {<option value=value>{label}</option>}).collect_view()}
+                </select>
+            </label>
+            <button type="button" disabled=move || target.get().is_empty() on:click=move |_| {
+                on_command.run((|| {
+                    let current = head(state.get_untracked())?;
+                    let buildings = current.corrections.buildings.as_deref().unwrap_or_default();
+                    let source = buildings.iter().find(|b| b.id == id).ok_or("Bâtiment à déplacer absent")?;
+                    let reference = target.get_untracked().parse::<EntityId>().map_err(|_| "Référence invalide")?;
+                    let anchor = buildings.iter().find(|b| b.id == reference).ok_or("Bâtiment de référence absent")?;
+                    let target_face = target_face.get_untracked();
+                    let join = if target_face == "above" { RoomJoin::Above } else {
+                        RoomJoin::Wall {
+                            source: room_face(&source_face.get_untracked()).ok_or("Face à déplacer invalide")?,
+                            target: room_face(&target_face).ok_or("Face de référence invalide")?,
+                        }
+                    };
+                    let pose = joined_room_pose(source, anchor, join)?;
+                    prepare(state.get_untracked(), BuildingEdit::SetPose { id, origin_m: pose.origin_m, yaw_degrees: pose.yaw_degrees })
+                })());
+            }>"Prévisualiser l’alignement"</button>
+        </details>
     }
 }
 

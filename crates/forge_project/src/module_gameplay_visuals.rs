@@ -13,6 +13,49 @@ pub struct VisualAssetPin {
     pub sha256: ContentHash,
 }
 
+/// Clip names refer only to the exact GLB pinned by the containing binding.
+/// Runtime loading must still verify the skin and clips; this is not a visual qualification.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameplayAnimationProfile {
+    pub version: u32,
+    pub skin_index: u32,
+    pub idle: Option<String>,
+    pub walk: Option<String>,
+    pub run: Option<String>,
+    pub turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interact: Option<String>,
+}
+
+impl GameplayAnimationProfile {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 || self.skin_index > 255 {
+            return Err("Version ou squelette d’animation invalide.".into());
+        }
+        let clips = [
+            &self.idle,
+            &self.walk,
+            &self.run,
+            &self.turn,
+            &self.interact,
+        ];
+        if clips.iter().all(|clip| clip.is_none()) {
+            return Err("Choisir au moins une animation.".into());
+        }
+        for clip in clips.into_iter().flatten() {
+            if clip.is_empty()
+                || clip.len() > 128
+                || clip.trim() != clip
+                || clip.chars().any(char::is_control)
+            {
+                return Err("Nom d’animation invalide.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameplayVisualBinding {
@@ -21,6 +64,8 @@ pub struct GameplayVisualBinding {
     pub asset: VisualAssetPin,
     /// Local to the existing gameplay body, never a change to its physical pose.
     pub local_transform: Transform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<GameplayAnimationProfile>,
 }
 
 pub fn validate_catalog(
@@ -59,6 +104,9 @@ pub fn validate_catalog(
             .local_transform
             .validate()
             .map_err(|e| format!("Gameplay visual transform {}: {e}", binding.entity_id))?;
+        if let Some(animation) = &binding.animation {
+            animation.validate()?;
+        }
     }
     Ok(())
 }
@@ -70,13 +118,29 @@ pub fn validate_for_document(
 ) -> Result<(), String> {
     document.validate().map_err(|e| e.to_string())?;
     validate_catalog(bindings, &[document.area_id], assets)?;
+    if document
+        .simulation
+        .as_ref()
+        .is_some_and(|simulation| !simulation.door_gestures.is_empty())
+        && !bindings.iter().any(|binding| {
+            binding.entity_id == document.player
+                && binding
+                    .animation
+                    .as_ref()
+                    .is_some_and(|profile| profile.interact.is_some())
+        })
+    {
+        return Err("Associer d’abord au joueur un modèle avec un geste de porte avant de régler le contact.".into());
+    }
     for binding in bindings {
-        if binding.entity_id == document.player
-            || (document.actor(binding.entity_id).is_none()
-                && document.object(binding.entity_id).is_none())
+        if binding.animation.is_some() && document.actor(binding.entity_id).is_none() {
+            return Err("Les animations de locomotion exigent un personnage.".into());
+        }
+        if document.actor(binding.entity_id).is_none()
+            && document.object(binding.entity_id).is_none()
         {
             return Err(format!(
-                "Gameplay visual target is absent or is the first-person player: {}",
+                "Gameplay visual target is absent: {}",
                 binding.entity_id
             ));
         }
@@ -117,6 +181,9 @@ pub fn replace_asset(
     let mut changed = bindings.to_vec();
     for binding in &mut changed {
         if binding.area_id == area && selected.contains(&binding.entity_id) {
+            if binding.animation.is_some() && replacement != expected {
+                return Err("Revoir la liaison d’animation avant de remplacer son modèle.".into());
+            }
             binding.asset = replacement;
         }
     }

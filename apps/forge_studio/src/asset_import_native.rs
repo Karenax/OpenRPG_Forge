@@ -18,6 +18,103 @@ mod package;
 mod storage;
 pub use export::{AvailableExportSnapshot, ImportedExportSnapshot, MAX_EXPORT_BYTES};
 
+#[cfg(all(test, windows))]
+mod interrupted_publication_tests {
+    use super::*;
+    use crate::asset_import_protocol::{ImportCandidate, ImportUpload};
+    use forge_assets::governed_import::{AssetProvenance, AssetRights, RedistributionRights};
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn candidate(name: &str, expected_revision: u64) -> ImportCandidate {
+        let mut json = br#"{"asset":{"version":"2.0"}}"#.to_vec();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut bytes = b"glTF".to_vec();
+        bytes.extend(2_u32.to_le_bytes());
+        bytes.extend(u32::try_from(json.len() + 20).unwrap().to_le_bytes());
+        bytes.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
+        bytes.extend(b"JSON");
+        bytes.extend(json);
+        ImportCandidate {
+            command_id: CommandId::deterministic(format!("bib31/{name}")),
+            expected_revision,
+            asset_id: AssetId::deterministic(format!("bib31/{name}")),
+            expected_asset_sha256: None,
+            derived_from: None,
+            name: name.into(),
+            kind: GovernedAssetKind::Mesh,
+            provenance: AssetProvenance {
+                source: "Fixture locale".into(),
+                author: "Test".into(),
+                license: "CC0-1.0".into(),
+                evidence: "Fixture originale".into(),
+                acquired_on: "2026-10-15".into(),
+                rights: AssetRights {
+                    local_use: true,
+                    redistribution: RedistributionRights::Unknown,
+                    redistribution_evidence: None,
+                },
+            },
+            payload: ImportUpload {
+                name: format!("{name}.glb"),
+                byte_length: u64::try_from(bytes.len()).unwrap(),
+                bytes,
+            },
+            license_text: "Fixture originale sous CC0-1.0".into(),
+            authored_changes: false,
+            source: None,
+            thumbnail: None,
+        }
+    }
+
+    #[test]
+    fn blocked_head_replacement_preserves_old_catalog_and_retry_is_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "forge-bib31-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root);
+        let store = AssetImportStore::new(&fixture.0).unwrap();
+        let first = store.prepare(&candidate("arche", 0)).unwrap();
+        store.apply(first.command_id, first.plan_sha256).unwrap();
+        let before = fs::read(fixture.0.join("head.json")).unwrap();
+        let next = store.prepare(&candidate("facade", 1)).unwrap();
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(fixture.0.join("head.json"))
+            .unwrap();
+        assert!(store.apply(next.command_id, next.plan_sha256).is_err());
+        assert_eq!(fs::read(fixture.0.join("head.json")).unwrap(), before);
+        assert_eq!(store.state().unwrap().catalog.unwrap().assets.len(), 1);
+        let receipt_path = fixture
+            .0
+            .join("receipts")
+            .join(format!("2-{}.json", next.command_id));
+        assert!(receipt_path.is_file());
+        drop(guard);
+        let applied = store.apply(next.command_id, next.plan_sha256).unwrap();
+        assert_eq!(
+            store.apply(next.command_id, next.plan_sha256).unwrap(),
+            applied
+        );
+        assert_eq!(store.state().unwrap().catalog.unwrap().assets.len(), 2);
+        assert_eq!(fs::read_dir(fixture.0.join("receipts")).unwrap().count(), 2);
+    }
+}
+
 const MAX_HISTORY: usize = 256;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -563,6 +660,22 @@ impl AssetImportStore {
         }
         if previous_parent.is_some_and(|parent| parent != parent_id) {
             return Err("variant parent cannot be changed during reimport".into());
+        }
+        // A variant must be distinguishable from its parent and other assets
+        // of the same kind in the collection's name-based selection UI.
+        let name_key = |name: &str| {
+            name.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let name = name_key(&candidate.name);
+        if catalog.assets.iter().any(|asset| {
+            asset.id != candidate.asset_id
+                && asset.kind == candidate.kind
+                && name_key(&asset.name) == name
+        }) {
+            return Err("variant name is ambiguous; choose a distinct name".into());
         }
         let parent = catalog
             .assets

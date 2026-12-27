@@ -47,13 +47,22 @@ impl GameSession {
             return Err(invalid("presentation event in a collision receipt"));
         }
         let mut expected = None;
+        let mut pending = None;
+        let mut interrupted = 0;
         for receipt in &self.state.receipts {
             let time = receipt.simulation_time_ns.unwrap_or(0);
-            self.expire_cinematic_projection(&mut expected, time)?;
+            self.expire_and_queue_finale(
+                &mut expected,
+                time,
+                receipt.tick,
+                &mut pending,
+                &mut interrupted,
+            )?;
             let events = match receipt.request.action {
                 GameAction::StartCinematic { sequence } => {
                     if receipt.request.actor != self.document.player
                         || expected.is_some()
+                        || pending.is_some()
                         || receipt.simulation_time_ns.is_none()
                         || self.document.cinematic_definition(sequence).is_none()
                     {
@@ -64,6 +73,14 @@ impl GameSession {
                         cause: receipt.request.command_id,
                         started_at_ns: time,
                     };
+                    if self
+                        .state
+                        .interrupted_finales
+                        .get(&playback.cause)
+                        .is_some_and(|&tick| tick <= receipt.tick)
+                    {
+                        return Err(invalid("defeat predates cinematic start"));
+                    }
                     expected = Some(playback.clone());
                     vec![GameplayEvent::CinematicStarted { playback }]
                 }
@@ -75,6 +92,7 @@ impl GameSession {
                         .take()
                         .ok_or_else(|| invalid("stop without a current sequence"))?;
                     let reason = if matches!(receipt.request.action, GameAction::SkipCinematic) {
+                        pending = self.document.finale_for(&playback);
                         CinematicEndReason::Skipped
                     } else {
                         CinematicEndReason::Interrupted
@@ -85,6 +103,14 @@ impl GameSession {
                         reason,
                         elapsed_ns: time,
                     }]
+                }
+                GameAction::RunScript { script } if self.document.is_cinematic_script(script) => {
+                    if receipt.request.actor != self.document.player
+                        || pending.take().is_none_or(|finale| finale.script != script)
+                    {
+                        return Err(invalid("script without its pending sequence ending"));
+                    }
+                    vec![]
                 }
                 _ => {
                     if expected.is_some() && receipt.request.actor == self.document.player {
@@ -107,21 +133,51 @@ impl GameSession {
                 ));
             }
         }
+        self.validate_cinematic_projection(expected, pending, interrupted)
+    }
+
+    fn validate_cinematic_projection(
+        &self,
+        mut expected: Option<CinematicPlayback>,
+        mut pending: Option<crate::CinematicFinale>,
+        mut interrupted: usize,
+    ) -> Result<(), GameplayError> {
         let now = self
             .state
             .simulation
             .as_ref()
             .map_or(0, |state| state.elapsed_ns);
-        self.expire_cinematic_projection(&mut expected, now)?;
-        // The first profile has no player resurrection. Physics interruption on
-        // defeat therefore remains observable even after its frame is historical.
+        self.expire_and_queue_finale(
+            &mut expected,
+            now,
+            self.state.tick,
+            &mut pending,
+            &mut interrupted,
+        )?;
+        if interrupted != self.state.interrupted_finales.len() {
+            return Err(invalid(
+                "interrupted ending lacks a matching scene and defeat",
+            ));
+        }
         if self
             .state
             .actors
             .get(&self.document.player)
             .is_some_and(|actor| actor.vitality == 0)
         {
+            if expected
+                .as_ref()
+                .and_then(|playback| self.document.finale_for(playback))
+                .is_some()
+            {
+                return Err(invalid("missing physical interruption of a scripted scene"));
+            }
             expected = None;
+        }
+        if pending != self.state.pending_finale {
+            return Err(invalid(
+                "pending script differs from retained sequence and actions",
+            ));
         }
         if expected != self.state.cinematic {
             return Err(invalid(
@@ -129,6 +185,47 @@ impl GameSession {
             ));
         }
         self.validate_last_cinematic_frame()
+    }
+
+    fn expire_and_queue_finale(
+        &self,
+        expected: &mut Option<CinematicPlayback>,
+        now: u64,
+        tick: u64,
+        pending: &mut Option<crate::CinematicFinale>,
+        interrupted: &mut usize,
+    ) -> Result<(), GameplayError> {
+        let Some(playback) = expected.as_ref() else {
+            return Ok(());
+        };
+        if let Some(&impact) = self.state.interrupted_finales.get(&playback.cause)
+            && impact <= tick
+        {
+            if self.document.finale_for(playback).is_none()
+                || !self.defeated_or_returned(impact, tick)
+            {
+                return Err(invalid("script interruption without a defeated player"));
+            }
+            *interrupted += 1;
+            *expected = None;
+            return Ok(());
+        }
+        let finale = self.document.finale_for(playback);
+        self.expire_cinematic_projection(expected, now)?;
+        if expected.is_none() {
+            *pending = finale;
+        }
+        Ok(())
+    }
+
+    fn defeated_or_returned(&self, impact: u64, tick: u64) -> bool {
+        self.state.actors.get(&self.document.player).is_some_and(|a| a.vitality == 0)
+            || self.state.receipts.iter().any(|receipt| {
+                (impact..=tick).contains(&receipt.tick)
+                    && receipt.events.iter().any(|event| matches!(event,
+                        GameplayEvent::PartyCombat { event: crate::PartyCombatEvent::ActorReturned { actor, .. } }
+                            if *actor == self.document.player))
+            })
     }
 
     fn expire_cinematic_projection(
@@ -269,6 +366,12 @@ impl GameSession {
         {
             return Err(invalid("sequence already finished before this frame"));
         }
+        if definition.finish_script.is_some()
+            && (*reason == CinematicEndReason::Interrupted)
+                != (self.state.interrupted_finales.get(cause) == Some(&receipt.frame.tick))
+        {
+            return Err(invalid("frame and interrupted ending disagree"));
+        }
         match reason {
             CinematicEndReason::Finished => {
                 if definition
@@ -280,12 +383,7 @@ impl GameSession {
                 }
             }
             CinematicEndReason::Interrupted => {
-                if self
-                    .state
-                    .actors
-                    .get(&self.document.player)
-                    .is_none_or(|actor| actor.vitality != 0)
-                {
+                if !self.defeated_or_returned(receipt.frame.tick, self.state.tick) {
                     return Err(invalid("physics interruption has no defeated player"));
                 }
             }
@@ -323,6 +421,14 @@ impl GameSession {
                 GameAction::SkipCinematic | GameAction::InterruptCinematic => playback = None,
                 _ => (),
             }
+        }
+        if playback.as_ref().is_some_and(|p| {
+            self.state
+                .interrupted_finales
+                .get(&p.cause)
+                .is_some_and(|&end| end < tick)
+        }) {
+            return Ok(None);
         }
         self.expire_cinematic_projection(&mut playback, before)?;
         Ok(playback)

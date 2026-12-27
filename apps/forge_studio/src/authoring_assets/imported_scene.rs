@@ -232,7 +232,7 @@ pub(crate) fn update(world: &mut World) {
         if synchronized {
             let changed=READY.with(|slot| slot.borrow().as_ref().ok().and_then(|v|v.as_ref()).is_none_or(|(g,p,b,q,r,v,a)|*g!=generation || *p!=desired || *b!=boardwalks || *q!=piers || *r!=plaza || *v!=village_props || *a!=beach_props));
             let _ = READY.with(|slot| slot.replace(Ok(Some((generation,desired.clone(),boardwalks.clone(),piers.clone(),plaza.clone(),village_props.clone(),beach_props.clone())))));
-            if changed { placements::report(format!("{} bâtiments, {} passerelles, {} quais, {} accessoires de place, {} accessoires de village et {} accessoires de plage éditables projetés · surfaces synchronisées dans Rapier. Rendu visuel à qualifier.",desired.len(),boardwalks.len(),piers.len(),plaza.len(),village_props.len(),beach_props.len())); }
+            if changed { placements::report_imported_collisions(format!("{} bâtiments, {} passerelles, {} quais, {} accessoires de place, {} accessoires de village et {} accessoires de plage éditables projetés · surfaces synchronisées dans Rapier. Rendu visuel à qualifier.",desired.len(),boardwalks.len(),piers.len(),plaza.len(),village_props.len(),beach_props.len())); }
         } else {
             let _ = READY.with(|slot| slot.replace(Ok(None)));
         }

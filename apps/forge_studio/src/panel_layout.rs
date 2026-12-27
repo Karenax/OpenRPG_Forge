@@ -1,9 +1,9 @@
 //! Versioned presentation preferences, independent of documents and the renderer.
 use serde::{Deserialize, Serialize};
 
-/// Preserve map height on dense displays (e.g. Full HD at 150% scaling).
+/// Keep the tray in the inspector column when there is too little map height.
 pub(crate) fn compact_library(logical_height: f64) -> bool {
-    logical_height.is_finite() && logical_height < 820.0
+    logical_height.is_finite() && logical_height < 960.0
 }
 
 /// Reserve room for the map, bottom workspace and application chrome.
@@ -136,10 +136,10 @@ mod tests {
     }
     #[test]
     fn library_starts_compact_on_short_logical_surfaces() {
-        for height in [600.0, 720.0, 810.0] {
+        for height in [600.0, 720.0, 810.0, 820.0, 900.0, 959.0] {
             assert!(compact_library(height));
         }
-        for height in [820.0, 960.0, 1080.0, 1440.0, 2160.0, f64::NAN] {
+        for height in [960.0, 1080.0, 1440.0, 2160.0, f64::NAN] {
             assert!(!compact_library(height));
         }
     }

@@ -76,6 +76,7 @@ fn fixture() -> GameplayDocument {
     }
     // Both local observers belong to the same group and start with the same opinion.
     let factions = FactionsDefinition {
+        pursuit: std::collections::BTreeMap::new(),
         version: 1,
         factions: vec![
             FactionDefinition {
@@ -152,6 +153,34 @@ fn assault(game: &mut GameSession) -> GameReceipt {
         &witnesses(),
     )
     .unwrap()
+}
+
+#[test]
+fn reaction_explanations_preserve_receipt_order_and_only_observed_witnesses() {
+    let document = fixture();
+    let mut game = session(document.clone());
+    assert_eq!(game.faction_reaction_explanations().count(), 0);
+    let first = assault(&mut game);
+    let second = assault(&mut game);
+    let before = game.save_bytes().unwrap();
+    let verify = |game: &GameSession| {
+        let rows: Vec<_> = game.faction_reaction_explanations().collect();
+        assert_eq!(rows.len(), 2);
+        for ((receipt, change, witness), expected) in rows.iter().zip([&first, &second]) {
+            assert_eq!(receipt.sequence, expected.sequence);
+            assert_eq!(change.cause, expected.request.command_id);
+            assert_eq!(change.observer, id("visible"));
+            assert_eq!(witness.observer, change.observer);
+            assert_eq!(witness.observer_position, Vec3::new(2.0, 0.0, 0.0));
+            assert_ne!(witness.observer, id("hidden"));
+        }
+        assert_eq!((rows[0].1.previous, rows[0].1.current), (20, -10));
+        assert_eq!((rows[1].1.previous, rows[1].1.current), (-10, -40));
+    };
+    verify(&game);
+    assert_eq!(game.save_bytes().unwrap(), before);
+    let resumed = GameSession::resume(document, game.source_hash(), &before, false).unwrap();
+    verify(&resumed);
 }
 
 fn rehashed(value: &mut Value) -> Vec<u8> {
@@ -365,6 +394,95 @@ fn saturation_retains_the_contact_without_duplicate_reaction_events() {
 }
 
 #[test]
+fn witnessed_choice_changes_only_local_dialogue_and_danger_can_settle() {
+    let mut document = fixture();
+    let observer = document
+        .actors
+        .iter_mut()
+        .find(|actor| actor.id == id("visible"))
+        .unwrap();
+    observer.flees_danger = true;
+    observer.patrol = vec![Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 1.0)];
+    document.objects.push(ObjectDefinition {
+        id: id("danger"),
+        name: "Signal".into(),
+        position: Vec3::ZERO,
+        kind: ObjectKind::Prop,
+        physics: ObjectPhysics {
+            flammable: true,
+            heat_damage_per_tick: 1,
+            ..Default::default()
+        },
+    });
+    let mut game = session(document.clone());
+    assert_eq!(
+        game.dialogue_view(id("player"), id("visible"))
+            .unwrap()
+            .choices[0]
+            .text,
+        "welcome"
+    );
+    assault(&mut game);
+    assert_eq!(
+        game.dialogue_view(id("player"), id("visible"))
+            .unwrap()
+            .choices[0]
+            .text,
+        "hostile"
+    );
+    assert_eq!(
+        game.dialogue_view(id("player"), id("hidden"))
+            .unwrap()
+            .choices[0]
+            .text,
+        "welcome"
+    );
+    let ignite = GameRequest {
+        command_id: CommandId::deterministic("faction/danger"),
+        expected_sequence: game.state().sequence,
+        actor: id("player"),
+        action: GameAction::Ignite {
+            object: id("danger"),
+        },
+    };
+    game.execute(&ignite, contact()).unwrap();
+    let mut frame = PhysicsFrame {
+        simulation_step_ns: None,
+        source_hash: game.source_hash(),
+        tick: game.state().tick + 1,
+        actors: vec![],
+        objects: vec![],
+        contacts: vec![],
+        heat: vec![],
+        danger: vec![DangerObservation {
+            object: id("danger"),
+            actor: id("visible"),
+            line_of_sight: true,
+        }],
+    };
+    let receipt = game.advance_frame(&frame).unwrap();
+    assert!(receipt.events.contains(&GameplayEvent::Fleeing {
+        actor: id("visible")
+    }));
+    assert!(game.state().actors[&id("visible")].fleeing);
+    frame.tick += 1;
+    frame.danger.clear();
+    game.advance_frame(&frame).unwrap();
+    assert!(!game.state().actors[&id("visible")].fleeing);
+    assert_eq!(
+        game.personal_relation(id("visible"), id("player")),
+        Some(-10)
+    );
+    let bytes = game.save_bytes().unwrap();
+    let resumed = GameSession::resume(document, game.source_hash(), &bytes, false).unwrap();
+    assert!(!resumed.state().actors[&id("visible")].fleeing);
+    assert_eq!(
+        resumed.personal_relation(id("hidden"), id("player")),
+        Some(20)
+    );
+}
+
+#[test]
 fn definitions_and_relation_conditions_reject_invalid_bounds_and_references() {
     let document = fixture();
     for variant in 0..6 {
@@ -526,4 +644,116 @@ fn personal_relation_quota_refuses_the_entire_next_assault() {
         .is_err()
     );
     assert_eq!(game.save_bytes().unwrap(), before);
+}
+
+fn patrolling_guards(threshold: i16, memory_ms: u32) -> GameplayDocument {
+    let mut source = fixture();
+    let groups = source.factions.as_mut().unwrap();
+    groups.version = 2;
+    groups.pursuit.insert(
+        id("guards"),
+        PursuitPolicy {
+            hostility_at_or_below: threshold,
+            memory_ms,
+        },
+    );
+    source
+}
+
+#[test]
+fn pursuit_requires_a_direct_witness_and_stops_tracking_an_occluded_target() {
+    use std::time::Duration;
+    let document = patrolling_guards(-20, 750);
+    let mut game = session(document.clone());
+    let observer = id("visible");
+    assert_eq!(game.pursuit_candidate(observer), None);
+    assault(&mut game);
+    assert_eq!(
+        game.pursuit_candidate(observer),
+        None,
+        "opinion is still above threshold"
+    );
+    let incident = assault(&mut game);
+    assert_eq!(game.pursuit_candidate(id("hidden")), None);
+    let first = game.pursuit_candidate(observer).unwrap();
+    assert_eq!(first.subject, id("player"));
+    assert_eq!(first.cause, incident.request.command_id);
+    assert_eq!(first.range_m.to_bits(), 10.0_f32.to_bits());
+    let mut memory = PursuitMemory::default();
+    let step = Duration::from_millis(250);
+    assert_eq!(memory.update(Some(first), false, step), None);
+    assert_eq!(memory.update(Some(first), true, step), Some(first.position));
+    game.observe_position(id("player"), Vec3::new(4.0, 0.0, 3.0))
+        .unwrap();
+    let moved = game.pursuit_candidate(observer).unwrap();
+    assert_ne!(moved.position, first.position);
+    for _ in 0..2 {
+        assert_eq!(
+            memory.update(Some(moved), false, step),
+            Some(first.position)
+        );
+    }
+    assert_eq!(memory.update(Some(moved), false, step), None);
+    assert_eq!(memory.update(Some(moved), true, step), Some(moved.position));
+    assert_eq!(
+        memory.update(Some(first), false, step),
+        Some(moved.position)
+    );
+    assert_eq!(memory.update(Some(first), true, step), Some(first.position));
+    assert_eq!(
+        memory.update(Some(moved), false, Duration::from_millis(749)),
+        Some(first.position)
+    );
+    let other = PursuitCandidate {
+        subject: id("victim"),
+        ..moved
+    };
+    assert_eq!(memory.update(Some(other), false, Duration::ZERO), None);
+    assert_eq!(memory.update(Some(first), true, step), Some(first.position));
+    assert_eq!(memory.update(None, false, step), None);
+    assert_eq!(memory.update(Some(first), false, step), None);
+
+    let bytes = game.save_bytes().unwrap();
+    let resumed = GameSession::resume(document, game.source_hash(), &bytes, false).unwrap();
+    assert_eq!(resumed.pursuit_candidate(observer), Some(moved));
+    assert_eq!(resumed.pursuit_candidate(id("hidden")), None);
+    assert_eq!(
+        PursuitMemory::default().update(Some(moved), false, step),
+        None
+    );
+    assert_eq!(resumed.save_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn pursuit_is_opt_in_bounded_and_preserves_legacy_factions() {
+    use std::time::Duration;
+    let original = fixture();
+    let encoded = serde_json::to_string(&original).unwrap();
+    assert!(!encoded.contains("\"pursuit\""));
+    let mut legacy_game = session(original);
+    assault(&mut legacy_game);
+    assert_eq!(legacy_game.pursuit_candidate(id("visible")), None);
+    for (threshold, memory) in [
+        (0, 5),
+        (1, 0),
+        (-101, 100),
+        (-10, MAX_PURSUIT_MEMORY_MS + 1),
+    ] {
+        assert!(patrolling_guards(threshold, memory).validate().is_err());
+    }
+    let mut invalid = patrolling_guards(-10, 0);
+    invalid.factions.as_mut().unwrap().version = 1;
+    assert!(invalid.validate().is_err());
+    let mut invalid = patrolling_guards(-10, 0);
+    invalid.factions.as_mut().unwrap().factions[0].perception_range_m = 0.0;
+    assert!(invalid.validate().is_err());
+    let mut current = session(patrolling_guards(-10, 0));
+    assault(&mut current);
+    let seen = current.pursuit_candidate(id("visible")).unwrap();
+    let mut memory = PursuitMemory::default();
+    assert_eq!(
+        memory.update(Some(seen), true, Duration::ZERO),
+        Some(seen.position)
+    );
+    assert_eq!(memory.update(Some(seen), false, Duration::ZERO), None);
 }

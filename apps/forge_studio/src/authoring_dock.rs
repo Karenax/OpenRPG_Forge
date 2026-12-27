@@ -58,6 +58,25 @@ impl PanelLayout {
                     panel.constrain(width, height);
                 }
             });
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            let Some(active) = document.active_element() else {
+                return;
+            };
+            if active
+                .closest(".authoring-panel-scroll")
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                leptos::leptos_dom::helpers::request_animation_frame(move || {
+                    if active.is_connected() && document.active_element().as_ref() == Some(&active)
+                    {
+                        active.scroll_into_view_with_bool(false);
+                    }
+                });
+            }
         });
         on_cleanup(move || resize.remove());
         layout

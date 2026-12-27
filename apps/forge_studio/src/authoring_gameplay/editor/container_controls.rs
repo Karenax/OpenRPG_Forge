@@ -30,6 +30,7 @@ pub(super) fn ContainerControls(
     let contents = RwSignal::new(BTreeMap::<EntityId, u32>::new());
     let filters = RwSignal::new(BTreeSet::<EntityId>::new());
     let draft_notice = super::draft::bind(
+        "editor.container_controls.1",
         move || {
             let selected = selected.get();
             let source = super::draft::records(state, &selected);

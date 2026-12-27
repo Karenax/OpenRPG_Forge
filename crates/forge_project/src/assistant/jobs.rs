@@ -40,7 +40,9 @@ pub struct JobLimits {
 }
 
 impl JobLimits {
-    fn reservation(self) -> Result<u64, String> {
+    /// Maximum reservation for one attempt at the configured token rates.
+    /// Actual provider usage can exceed the requested budget and is checked on return.
+    pub fn maximum_call_micro_usd(self) -> Result<u64, String> {
         if !(1..=5).contains(&self.maximum_attempts)
             || self.maximum_input_tokens == 0
             || self.maximum_input_tokens > 1_000_000
@@ -139,7 +141,7 @@ impl JobJournal {
         request: &ProviderRequest,
         limits: JobLimits,
     ) -> Result<Self, String> {
-        limits.reservation()?;
+        limits.maximum_call_micro_usd()?;
         if limits.maximum_output_tokens != u64::from(request.maximum_output_tokens()) {
             return Err("Job and provider output budgets differ".into());
         }
@@ -254,7 +256,7 @@ impl JobJournal {
         if self.archive.schema != "forge.assistant-job.v1" || self.archive.events.len() > 16 {
             return Err("Invalid job schema or event budget".into());
         }
-        let reserve = self.archive.limits.reservation()?;
+        let reserve = self.archive.limits.maximum_call_micro_usd()?;
         let mut snapshot = JobSnapshot {
             job_id: self.archive.job_id,
             state: JobState::Prepared,

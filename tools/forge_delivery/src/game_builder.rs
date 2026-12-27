@@ -172,12 +172,31 @@ impl CandidateInstall {
     }
 
     /// Reuse an already installed identical revision without creating an update.
+    /// A damaged exact snapshot remains installable so the existing Apply path
+    /// can repair only its declared payload files.
     pub fn is_current(&self) -> Result<bool> {
         if !self.is_update() {
             return Ok(false);
         }
-        let active = crate::install::verify(self.root())?.active;
-        Ok(active.core == self.plan.target.core && active.packs == self.plan.target.packs)
+        let active = match crate::install::verify(self.root()) {
+            Ok(state) => state.active,
+            Err(error) => {
+                if crate::install::repairable_active(
+                    self.root(),
+                    &self.plan.target,
+                    &self.plan.inputs,
+                )? {
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+        };
+        Ok(active == self.plan.target)
+    }
+
+    /// Conservative lower bound of the declared bytes this plan must stage.
+    pub fn staged_payload_lower_bound(&self) -> Result<u64> {
+        crate::install::staged_payload_lower_bound(&self.plan)
     }
 
     /// Inspect the installed entry without reading the export directory again.
@@ -399,7 +418,11 @@ fn overlaps(left: &str, right: &str) -> bool {
         || right.starts_with(&format!("{left}/"))
 }
 
-fn validate_destination(inspection: &CandidateInspection, root: &Path) -> Result<()> {
+fn validate_destination(
+    inspection: &CandidateInspection,
+    plan: &crate::install::Plan,
+) -> Result<()> {
+    let root = Path::new(&plan.root);
     let destination = comparable_path(root)?;
     if overlaps(&destination, &comparable_path(&inspection.source)?)
         || overlaps(
@@ -421,10 +444,11 @@ fn validate_destination(inspection: &CandidateInspection, root: &Path) -> Result
             .try_exists()
             .map_err(|error| error.to_string())?
         {
-            let state = crate::install::verify(root)?;
+            let state = crate::install::state(root)?;
             if crate::install::product(root, &state.active)?.id != inspection.game_id.to_string() {
                 return Err("A different game is installed here".into());
             }
+            crate::install::check_existing_for_install(root, &plan.target, &plan.inputs)?;
         } else {
             for item in fs::read_dir(root).map_err(|error| error.to_string())? {
                 let path = item.map_err(|error| error.to_string())?.path();
@@ -450,13 +474,13 @@ pub fn prepare_candidate_install(
 ) -> Result<CandidateInstall> {
     let inspection = inspect_candidate(source, bootstrap)?;
     let root = manifest::normalized_directory(root)?;
-    validate_destination(&inspection, &root)?;
     let paths: Vec<_> = inspection
         .archives
         .iter()
         .map(|entry| entry.path.clone())
         .collect();
     let plan = crate::install::prepare(&root, &paths)?;
+    validate_destination(&inspection, &plan)?;
     if plan.inputs.len() != inspection.archives.len()
         || plan
             .inputs
@@ -489,7 +513,7 @@ pub fn apply_candidate_install(candidate: &CandidateInstall) -> Result<()> {
     {
         return Err("Candidate changed after installation was prepared".into());
     }
-    validate_destination(&candidate.inspection, candidate.root())?;
+    validate_destination(&candidate.inspection, &candidate.plan)?;
     if overlaps(
         &comparable_path(candidate.root())?,
         &comparable_path(Path::new(&candidate.plan.user_root))?,
@@ -555,6 +579,38 @@ fn verify_kit_contracts(root: &Path, kit: &GameKitManifest) -> Result<()> {
         )?)
     {
         return Err("The game kit's cooperative launcher or runtime is incompatible".into());
+    }
+    Ok(())
+}
+
+/// A pre-passage launcher cannot discover or pin the linked save, even when
+/// paired with a newer runtime. Test both sides of the installed contract.
+pub(crate) fn require_solo_passage_kit(root: &Path, launcher: &str, runtime: &str) -> Result<()> {
+    for (binary, contract, label) in [
+        (runtime, manifest::SOLO_PASSAGE_RUNTIME_CONTRACT, "moteur"),
+        (
+            launcher,
+            manifest::SOLO_PASSAGE_LAUNCHER_CONTRACT,
+            "lanceur",
+        ),
+    ] {
+        if !has_binary_marker(&manifest::confined(root, binary)?, contract.as_bytes())? {
+            return Err(format!(
+                "Le {label} du kit ne prend pas en charge les passages solo."
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_solo_roundtrip_kit(root: &Path, launcher: &str, runtime: &str) -> Result<()> {
+    for (binary, marker) in [
+        (runtime, manifest::SOLO_ROUNDTRIP_RUNTIME_PROBE),
+        (launcher, manifest::SOLO_ROUNDTRIP_LAUNCHER_PROBE),
+    ] {
+        if !has_binary_marker(&manifest::confined(root, binary)?, marker.as_bytes())? {
+            return Err("Le kit ne prend pas en charge les passages solo aller-retour.".into());
+        }
     }
     Ok(())
 }
@@ -921,6 +977,7 @@ pub fn build_candidate_in_scope(
     }
     let mut ids = BTreeSet::new();
     let mut needs_passages = false;
+    let mut needs_roundtrip = false;
     for module in modules {
         manifest::no_links(&module.package_path)?;
         if !selected.contains(&module.module_id)
@@ -931,22 +988,40 @@ pub fn build_candidate_in_scope(
         }
         let verified = VerifiedGameModule::read_archive_for_scope(&module.package_path, rights)?;
         needs_passages |= verified.has_passages();
+        needs_roundtrip |= verified.module_manifest().passages.len() == 2;
+        if !options.local_cooperative {
+            verified.require_solo_route(game)?;
+        }
         if verified.module_id() != module.module_id
             || verified.transport_revision().to_string() != module.transport_manifest_sha256
         {
             return Err("Game module transport revision differs".into());
         }
     }
-    if needs_passages
-        && (!options.local_cooperative
-            || !has_binary_marker(
+    if needs_passages {
+        if options.local_cooperative {
+            if !has_binary_marker(
                 &manifest::confined(&kit.root, &kit.manifest.module_runtime)?,
                 manifest::COOPERATIVE_PASSAGE_RUNTIME_CONTRACT.as_bytes(),
-            )?)
-    {
-        return Err(
-            "Les passages entre zones exigent un export coopératif et un kit compatible.".into(),
-        );
+            )? {
+                return Err(
+                    "Le kit ne prend pas en charge les passages entre zones en coopération.".into(),
+                );
+            }
+        } else {
+            require_solo_passage_kit(
+                &kit.root,
+                &kit.manifest.launcher,
+                &kit.manifest.module_runtime,
+            )?;
+            if needs_roundtrip {
+                require_solo_roundtrip_kit(
+                    &kit.root,
+                    &kit.manifest.launcher,
+                    &kit.manifest.module_runtime,
+                )?;
+            }
+        }
     }
     manifest::safe_chain(output_root)?;
     fs::create_dir_all(output_root).map_err(|error| error.to_string())?;
@@ -1211,4 +1286,28 @@ fn remove_owned_tree(root: &Path) -> Result<()> {
         }
     }
     fs::remove_dir(root).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod roundtrip_probe_tests {
+    use super::*;
+
+    #[test]
+    fn argument_contract_strings_do_not_qualify_the_v2_kit() {
+        let root =
+            std::env::temp_dir().join(format!("forge-roundtrip-probe-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let runtime = root.join("runtime.exe");
+        let launcher = root.join("launcher.exe");
+        std::fs::write(&runtime, manifest::SOLO_ROUNDTRIP_RUNTIME_CONTRACT).unwrap();
+        std::fs::write(&launcher, manifest::SOLO_ROUNDTRIP_LAUNCHER_CONTRACT).unwrap();
+        assert!(require_solo_roundtrip_kit(&root, "launcher.exe", "runtime.exe").is_err());
+        std::fs::write(&runtime, manifest::SOLO_ROUNDTRIP_RUNTIME_PROBE).unwrap();
+        assert!(require_solo_roundtrip_kit(&root, "launcher.exe", "runtime.exe").is_err());
+        std::fs::write(&launcher, manifest::SOLO_ROUNDTRIP_LAUNCHER_PROBE).unwrap();
+        assert!(require_solo_roundtrip_kit(&root, "launcher.exe", "runtime.exe").is_ok());
+        std::fs::remove_file(runtime).unwrap();
+        std::fs::remove_file(launcher).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }

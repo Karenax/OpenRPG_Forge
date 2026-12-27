@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use leptos::prelude::*;
 use std::cell::RefCell;
 
-type EditorCameraFilter = (
+pub(super) type EditorCameraFilter = (
     forge_engine::source_sky::preview::SceneCameraFilter,
     Without<forge_engine::ForgePlayerCamera>,
 );

@@ -48,6 +48,7 @@ fn factions_follow_common_preview_retry_history_and_archive_validation() {
     let group = EntityId::deterministic("zone/faction");
     let candidate = source
         .with_factions_definition(Some(FactionsDefinition {
+            pursuit: std::collections::BTreeMap::new(),
             version: 1,
             factions: vec![FactionDefinition {
                 id: group,
@@ -440,6 +441,7 @@ fn container_contents_follow_preview_undo_redo_and_all_zone_archive_codecs() {
     let item = EntityId::deterministic("containers/zone-item");
     let chest = EntityId::deterministic("containers/zone-chest");
     source.items.push(ItemDefinition {
+        rules: None,
         id: item,
         name: "Jeton".into(),
         max_stack: 4,

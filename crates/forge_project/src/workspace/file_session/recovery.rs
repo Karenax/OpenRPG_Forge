@@ -58,8 +58,16 @@ fn review(
 }
 
 pub fn inspect(root: &Path) -> Result<WorkspaceRecoveryReview, String> {
+    inspect_locked(root).map(|(_store, review)| review)
+}
+
+/// Retain the workspace lock while a caller binds a reviewed identity elsewhere.
+pub(crate) fn inspect_locked(
+    root: &Path,
+) -> Result<(DocumentStore, WorkspaceRecoveryReview), String> {
     let (store, objects) = store(root)?;
-    review(&store, &objects)
+    let review = review(&store, &objects)?;
+    Ok((store, review))
 }
 
 pub fn recover(

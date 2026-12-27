@@ -185,8 +185,10 @@ pub(super) fn ScriptControls(
     busy: RwSignal<bool>,
     send: Callback<Edit>,
 ) -> impl IntoView {
+    let navigation = super::super::navigation::GameplayNavigation::context();
+    let documents = use_context::<crate::authoring_documents::DocumentNavigation>();
     let fields = Fields {
-        selected: RwSignal::new(String::new()),
+        selected: navigation.script,
         draft: RwSignal::new(blank(None)),
         error: RwSignal::new(None),
         diagnostic: RwSignal::new(None),
@@ -194,6 +196,7 @@ pub(super) fn ScriptControls(
         verification: RwSignal::new(None),
     };
     let draft_notice = super::draft::bind(
+        "editor.script_controls.1",
         move || {
             let selected = fields.selected.get();
             let source = document(state);
@@ -221,15 +224,22 @@ pub(super) fn ScriptControls(
     );
     let preview_send = draft_notice.submitter(send);
 
+    let drafts = expect_context::<crate::authoring_controls::DraftRegistry>();
+    let profile_visible = move || {
+        document(state)
+            .is_some_and(|source| source.surface_visible(CreatorSurface::SandboxedScripts))
+    };
     let disabled = move || {
-        busy.get()
+        !profile_visible()
+            || busy.get()
             || state
                 .get()
                 .is_none_or(|state| state.zone_head.is_none() || state.playtest_hash.is_some())
     };
     view! {
-        <Show when=move ||document(state).is_some_and(|source|source.surface_visible(CreatorSurface::SandboxedScripts))>
-            <details class="creator-script-editor"><summary>"Scripts bornés et permissions"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
+        <Show when=move || profile_visible() || drafts.is_dirty_for(&["editor.script_controls."])>
+            <Show when=move || !profile_visible()><p role="status">"Brouillon conservé en lecture seule. Réactivez cet outil dans le profil pour le modifier."</p></Show>
+            <details class="creator-script-editor" open=move ||documents.is_some_and(|documents|documents.active.get()==crate::authoring_documents::DocumentKind::Script)><summary id="gameplay-script-heading" tabindex="-1">"Scripts et permissions"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
                 <p>"Composer un programme avec variables, portes, messages, branches et répétitions. Un accès interdit ou un quota dépassé annule l’appel entier. Le script n’a aucun accès aux fichiers, au réseau ou aux processus."</p>
                 <label>"Script à retoucher"<select prop:value=move ||fields.selected.get() on:change=move |event|fields.selected.set(event_target_value(&event))>
                     <option value="">"Préparer un nouveau script"</option>

@@ -72,7 +72,7 @@ impl SourceGraphMaterialContract {
     }
 
     pub(super) fn validate_scene_textures(&self) -> Result<(), SourceGraphContractError> {
-        if !self.scene_textures.is_empty() && self.schema_version != 7 {
+        if !self.scene_textures.is_empty() && !matches!(self.schema_version, 7 | 8) {
             return Err(SourceGraphContractError::SceneTexture);
         }
         let mut slots = std::collections::BTreeSet::new();
@@ -128,6 +128,8 @@ mod tests {
         material.scene_textures.push(declaration(0));
         assert!(material.validate_integrity(&[source]).is_err());
         material.scene_textures.pop();
+        material.schema_version = 8;
+        assert!(material.validate_integrity(&[source]).is_ok());
         material.schema_version = 6;
         assert!(material.validate_integrity(&[source]).is_err());
         assert!(

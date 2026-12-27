@@ -992,6 +992,7 @@ mod tests {
     fn main_schedule_closes_its_scope_and_first_interval_is_unavailable() {
         let mut app = App::new();
         app.init_resource::<MainClock>()
+            .init_resource::<FrameCount>()
             .add_systems(First, main_begin)
             .add_systems(Last, main_end);
         assert!(app.world().resource::<MainClock>().elapsed_ms().is_none());

@@ -65,6 +65,14 @@ pub(super) fn observe(world: &mut World) {
         .then(|| frame_timing(world, &observation, ready))
         .flatten();
     if let Ok(mut shared) = context.bridge.0.lock() {
+        if context.measure_frames {
+            shared.timeline.observe(
+                world,
+                &observation,
+                ready,
+                context.admission.started.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         if ready {
             shared.first_projection_ready_frame.get_or_insert(frame);
             shared.last_projection_ready_frame = Some(frame);

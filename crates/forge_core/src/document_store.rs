@@ -11,6 +11,13 @@ use thiserror::Error;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
+// A concurrent Windows reader or scanner can hold the committed file open
+// without delete sharing for a moment. Wait a bounded time before failing.
+#[cfg(windows)]
+const RENAME_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+#[cfg(windows)]
+const RENAME_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("document storage I/O: {0}")]
@@ -85,17 +92,24 @@ impl DocumentStore {
         if let Some(current) = self.load()? {
             self.archive_recovery(&current)?;
         }
-        self.check_revision(expected)?;
-        if self.pending()?.map(|value| value.hash) != Some(pending_hash) {
-            return Err(StoreError::Conflict);
-        }
+        let pending_pinned = || -> Result<(), StoreError> {
+            if self.pending()?.map(|value| value.hash) != Some(pending_hash) {
+                return Err(StoreError::Conflict);
+            }
+            Ok(())
+        };
         let path = self.root.join("authoring.pending");
         if promote {
-            fs::rename(path, self.root.join("authoring.json"))?;
+            replace_entry(&path, &self.root.join("authoring.json"), || {
+                self.check_revision(expected)?;
+                pending_pinned()
+            })
         } else {
+            self.check_revision(expected)?;
+            pending_pinned()?;
             fs::remove_file(path)?;
+            Ok(())
         }
-        Ok(())
     }
 
     fn archive_recovery(&self, stored: &StoredDocument) -> Result<(), StoreError> {
@@ -137,6 +151,7 @@ impl DocumentStore {
 
     /// Same-directory replacement after flushing the complete staging file.
     /// A leftover staging file is preserved and blocks a save for explicit recovery.
+    /// On Windows a brief transient denial from an open reader is retried.
     /// Does not claim directory durability after power loss on all filesystems.
     pub fn save(
         &self,
@@ -167,8 +182,9 @@ impl DocumentStore {
             file.sync_all()?;
             drop(file);
             before_replace()?;
-            self.check_revision(expected)?;
-            fs::rename(&staging, self.root.join("authoring.json"))?;
+            replace_entry(&staging, &self.root.join("authoring.json"), || {
+                self.check_revision(expected)
+            })?;
             Ok(digest(bytes))
         })();
         if result.is_err() {
@@ -188,6 +204,46 @@ impl DocumentStore {
 
 fn digest(bytes: &[u8]) -> ContentHash {
     ContentHash::from_bytes(Sha256::digest(bytes).into())
+}
+
+/// Same-directory replacement, revalidating the caller's pinned revision or
+/// pending hash before every attempt so a wait cannot commit stale work.
+/// On Windows only, access/sharing/lock denials are retried for a bounded time
+/// because a concurrent reader may still be closing its handle.
+fn replace_entry(
+    from: &Path,
+    to: &Path,
+    mut revalidate: impl FnMut() -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    #[cfg(not(windows))]
+    {
+        revalidate()?;
+        fs::rename(from, to).map_err(StoreError::from)
+    }
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + RENAME_RETRY_BUDGET;
+        loop {
+            revalidate()?;
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error) if is_transient_rename(&error) => {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error.into());
+                    }
+                    std::thread::sleep(RENAME_RETRY_STEP.min(remaining));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_transient_rename(error: &io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 fn check_entry(path: &Path) -> Result<(), StoreError> {

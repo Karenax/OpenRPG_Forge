@@ -65,6 +65,7 @@ enum Panel {
 
 pub(super) struct Story {
     dialogues: Vec<DialogueDefinition>,
+    audio: Option<forge_gameplay::ZoneAudio>,
     quests: Vec<String>,
     has_speakers: bool,
     range_squared: f32,
@@ -81,6 +82,7 @@ impl Story {
     pub(super) fn new(document: &GameplayDocument) -> Self {
         Self {
             dialogues: document.dialogues.clone(),
+            audio: document.audio.clone(),
             quests: document
                 .quests
                 .iter()
@@ -119,6 +121,12 @@ impl Story {
         self.page = 0;
         self.campaign_entry = None;
         self.journal_request = None;
+    }
+
+    pub(super) fn confirm_choice(&mut self) {
+        if matches!(self.panel, Some(Panel::Dialogue { .. })) {
+            self.close();
+        }
     }
 
     pub(super) fn reset_connection(&mut self) {
@@ -177,6 +185,11 @@ impl Client {
         if self.story.blocks_movement() {
             if keys.just_pressed(KeyCode::Escape) {
                 self.story.close();
+                return true;
+            }
+            if matches!(self.story.panel, Some(Panel::Dialogue { .. }))
+                && (self.pending_action.is_some() || self.awaiting_action.is_some())
+            {
                 return true;
             }
             let movement = if keys.just_pressed(KeyCode::ArrowDown) {
@@ -304,7 +317,6 @@ impl Client {
             }),
             Instant::now(),
         ));
-        self.story.close();
         self.status = "Enregistrement du choix…".into();
     }
 
@@ -381,7 +393,8 @@ fn dialogue_body(
 pub(super) fn render_story(
     mut client: ResMut<Client>,
     mut menu: Query<&mut Visibility, With<StoryPanel>>,
-    mut labels: Query<(&StoryLine, &mut Text)>,
+    preferences: Option<Res<forge_engine::player_controller::LocalPlayerPreferences>>,
+    mut labels: Query<(&StoryLine, &mut Text, &mut TextFont)>,
 ) {
     let Ok(mut visibility) = menu.single_mut() else {
         return;
@@ -392,26 +405,77 @@ pub(super) fn render_story(
         }
         return;
     }
-    let (title, body, controls) = match &client.story.panel {
+    let Some((title, body, controls)) = story_content(&client, preferences.as_deref()) else {
+        return;
+    };
+    let (body, controls, page) = panel_text(&body, controls, client.story.page);
+    client.story.page = page;
+    let scale = preferences.as_deref().map_or(1.0, |preferences| {
+        f32::from(preferences.get().text_scale_percent) / 100.0
+    });
+    for (line, mut label, mut font) in &mut labels {
+        let size = match line {
+            StoryLine::Title => 24.0,
+            StoryLine::Body => 18.0,
+            StoryLine::Controls => 15.0,
+        } * scale;
+        if !matches!(font.font_size, FontSize::Px(current) if current.to_bits() == size.to_bits()) {
+            font.font_size = FontSize::Px(size);
+        }
+        let value = match line {
+            StoryLine::Title => &title,
+            StoryLine::Body => &body,
+            StoryLine::Controls => &controls,
+        };
+        if &label.0 != value {
+            label.0.clone_from(value);
+        }
+    }
+    if *visibility != Visibility::Visible {
+        *visibility = Visibility::Visible;
+    }
+}
+
+fn story_content(
+    client: &Client,
+    preferences: Option<&forge_engine::player_controller::LocalPlayerPreferences>,
+) -> Option<(String, String, &'static str)> {
+    Some(match &client.story.panel {
         Some(Panel::Dialogue { offer, choice }) => {
-            let Some(npc) = client.npcs.iter().find(|npc| npc.id == offer.speaker) else {
-                return;
-            };
-            let Some(node) = client.story.node(npc, offer) else {
-                return;
-            };
+            let npc = client.npcs.iter().find(|npc| npc.id == offer.speaker)?;
+            let node = client.story.node(npc, offer)?;
             let responses = offer
                 .choices
                 .iter()
                 .filter_map(|id| node.choices.iter().find(|item| item.id == *id))
                 .collect::<Vec<_>>();
-            let body = dialogue_body(&node.text, &responses, *choice);
+            let language = preferences.map_or("fr", |preferences| {
+                preferences.get().audio.language.as_str()
+            });
+            let text = client
+                .story
+                .audio
+                .as_ref()
+                .and_then(|audio| {
+                    audio.binding(
+                        forge_gameplay::SoundTarget::Dialogue { node: node.id },
+                        language,
+                    )
+                })
+                .and_then(|binding| binding.subtitle.as_deref())
+                .unwrap_or(&node.text);
+            let body = dialogue_body(text, &responses, *choice);
             let keys = if offer.choices.is_empty() {
                 "Entrée ou Échap pour fermer"
             } else {
                 "Haut/Bas Réponse · Entrée Choisir · Échap Fermer"
             };
-            (npc.name.clone(), body, keys)
+            let title = if preferences.is_none_or(|preferences| preferences.get().show_speaker) {
+                npc.name.clone()
+            } else {
+                "Dialogue".into()
+            };
+            (title, body, keys)
         }
         Some(Panel::Journal { quest }) => {
             let body = if client.story.campaign.is_some() {
@@ -449,22 +513,7 @@ pub(super) fn render_story(
             "Ouverture du dialogue…".into(),
             "Échap Fermer",
         ),
-    };
-    let (body, controls, page) = panel_text(&body, controls, client.story.page);
-    client.story.page = page;
-    for (line, mut label) in &mut labels {
-        let value = match line {
-            StoryLine::Title => &title,
-            StoryLine::Body => &body,
-            StoryLine::Controls => &controls,
-        };
-        if &label.0 != value {
-            label.0.clone_from(value);
-        }
-    }
-    if *visibility != Visibility::Visible {
-        *visibility = Visibility::Visible;
-    }
+    })
 }
 
 fn panel_text(body: &str, controls: &str, page: usize) -> (String, String, usize) {
@@ -481,4 +530,46 @@ fn panel_text(body: &str, controls: &str, page: usize) -> (String, String, usize
         let _ = write!(value, " · Page préc./suiv. {}/{}", page + 1, count);
     }
     (fragment, value, page)
+}
+
+impl Client {
+    /// Audio reads only the confirmed local seat and an offer already visible
+    /// in this client's dialogue panel. Reconnection starts a new baseline.
+    pub(in crate::module_game) fn audio_listener(
+        &self,
+        area: forge_core::AreaId,
+    ) -> Option<(u32, forge_core::Vec3, Option<forge_core::EntityId>)> {
+        if self.identity.area != area || self.session_end.is_some() || self.link.is_none() {
+            return None;
+        }
+        let seat = self.snapshot.as_ref()?.players.get(self.config.seat)?;
+        if !seat.online {
+            return None;
+        }
+        let [x, y, z] = seat.position;
+        let node = match &self.story.panel {
+            Some(Panel::Dialogue { offer, .. }) => self
+                .npcs
+                .iter()
+                .find(|npc| npc.id == offer.speaker)
+                .and_then(|npc| self.story.node(npc, offer))
+                .map(|n| n.id),
+            _ => None,
+        };
+        Some((self.joined, forge_core::Vec3::new(x, y, z), node))
+    }
+
+    pub(in crate::module_game) fn audio_object_state(
+        &self,
+        id: forge_core::EntityId,
+    ) -> Option<bool> {
+        if let Some(index) = self.doors.iter().position(|door| door.id == id) {
+            self.door_revision?;
+            return self.door_states.get(index).copied();
+        }
+        if self.objects.iter().any(|object| object.id == id) {
+            return Some(self.snapshot.as_ref()?.taken.contains(&id));
+        }
+        None
+    }
 }
