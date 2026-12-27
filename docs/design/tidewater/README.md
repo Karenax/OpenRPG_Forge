@@ -4,7 +4,7 @@ Maquettes conceptuelles générées avec ImageGen le 27 décembre 2026 pour la c
 
 ## Direction retenue
 
-Conserver les vingt-neuf références pour la réalisation. Laiton patiné, bleu nuit, turquoise, rose des vents, portraits naturalistes et illustrations marines sur parchemin.
+Conserver les trente et une références pour la réalisation. Laiton patiné, bleu nuit, turquoise, rose des vents, portraits naturalistes et illustrations marines sur parchemin.
 
 ## Échelle PC
 
@@ -39,6 +39,8 @@ Les cinq premières vues sont trop agrandies. Prendre le journal comme repère d
 - [27-combat-ciblage](27-combat-ciblage.png)
 - [28-fouille-cadavre](28-fouille-cadavre.png)
 - [29-butin-coffre](29-butin-coffre.png)
+- [30-echange-proposition](30-echange-proposition.png)
+- [31-echange-reception](31-echange-reception.png)
 
 La carte reprend le village, la forêt, le poste de danger et la quête « Rapporter le Sceau ». La géographie et les itinéraires sont illustratifs.
 
@@ -99,3 +101,7 @@ Conserver la vue d’exploration et superposer les repères de cible sans ouvrir
 ## Fouille et butin
 
 Conserver la caméra et le panneau compact en surimpression. Dans cet exemple, prendre les sept unités sur le Gardien remplit le sac de 12 à 19 sur 24. Le coffre contient onze unités. Il reste cinq places et Maëlys en sélectionne deux. La clé, le contenu et la scène sont illustratifs. Masquer en réalisation l’aide « Changer de cible » résiduelle de la vue 28 pendant la fouille.
+
+## Commerce entre joueurs
+
+Deux points de vue sur une seule offre, en surimpression. Maëlys propose deux potions contre six pièces. Ronan voit le solde prévu avant acceptation (14 − 6 = 8). Les objets, prix et stocks sont illustratifs. Le moteur compte la monnaie comme un objet. Adapter les quantités à la capacité du profil actif et masquer le don si le prix impose une contrepartie.

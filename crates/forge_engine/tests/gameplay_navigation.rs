@@ -2260,7 +2260,7 @@ fn wall_phase(state: &mut WallReplay, phase: u32) {
     );
     verify_wall_tiles(&current, previous, initial, moved_tiles, old, new, phase);
     if phase == 0 {
-        *moved_tiles = current.clone();
+        *moved_tiles.clone_from(&current);
     }
     if phase == 1 {
         assert_wall_crossing(app, actor);

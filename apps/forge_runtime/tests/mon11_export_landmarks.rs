@@ -81,6 +81,10 @@ fn exported_landmarks_match_mesh_and_heightfield() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_landmarks(&mut app);
+}
+
+fn assert_landmarks(app: &mut App) {
     let world = app.world_mut();
     let mut meshes = world.query::<(&StreamedTerrainCell, &Mesh3d, &Transform)>();
     let mut colliders = world.query::<(&TerrainHeightfieldCollider, &Collider, &Transform)>();

@@ -990,6 +990,23 @@ fn occupied_door_refuses_dialogue_transaction_without_consuming_quest_effects() 
     assert!(!zone.state().session.state().objects[&door].open);
 }
 
+fn source_with_timed_door(
+    source: &GameplayDocument,
+    door: EntityId,
+    contact_ms: u32,
+) -> GameplayDocument {
+    let mut definition = forge_gameplay::SimulationDefinition::default();
+    definition.door_gestures.insert(
+        door,
+        forge_gameplay::DoorGestureDefinition {
+            version: 1,
+            duration_ms: 1000,
+            contact_ms,
+        },
+    );
+    source.with_simulation_definition(Some(definition)).unwrap()
+}
+
 #[test]
 fn door_gesture_coop_confirms_contact_once_and_restores_open_state() {
     let (_fixture, passage, loaded, _) = linked_fixture();
@@ -997,16 +1014,7 @@ fn door_gesture_coop_confirms_contact_once_and_restores_open_state() {
     let head = loaded[0].zone.head();
     let (_, roster) = prepare_cooperative_party(head, head.content_hash().unwrap(), 2).unwrap();
     let source = head.corrections.gameplay.as_deref().unwrap();
-    let mut definition = forge_gameplay::SimulationDefinition::default();
-    definition.door_gestures.insert(
-        door,
-        forge_gameplay::DoorGestureDefinition {
-            version: 1,
-            duration_ms: 1000,
-            contact_ms: 100,
-        },
-    );
-    let source = source.with_simulation_definition(Some(definition)).unwrap();
+    let source = source_with_timed_door(source, door, 100);
     let player_position = source.actor(source.player).unwrap().position;
     let session = GameSession::new_cooperative_party(
         source,
@@ -1107,16 +1115,7 @@ fn door_gesture_coop_cancels_and_restores_without_repeating_an_effect() {
     let head = loaded[0].zone.head();
     let (_, roster) = prepare_cooperative_party(head, head.content_hash().unwrap(), 2).unwrap();
     let source = head.corrections.gameplay.as_deref().unwrap();
-    let mut definition = forge_gameplay::SimulationDefinition::default();
-    definition.door_gestures.insert(
-        door,
-        forge_gameplay::DoorGestureDefinition {
-            version: 1,
-            duration_ms: 1000,
-            contact_ms: 500,
-        },
-    );
-    let source = source.with_simulation_definition(Some(definition)).unwrap();
+    let source = source_with_timed_door(source, door, 500);
     let player_position = source.actor(source.player).unwrap().position;
     let session = GameSession::new_cooperative_party(
         source,

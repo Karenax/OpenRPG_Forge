@@ -359,6 +359,13 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
   - Proposer « Prendre » avec choix de quantité et « Tout prendre » avec vérification du lot complet. Si le lot ne tient pas, expliquer le blocage, laisser choisir une quantité et préserver le reliquat. Éviter les transferts partiels involontaires.
   - Vérifier après édition et réouverture dans le Studio puis dans le jeu exporté les cas de coffre verrouillé, clé absente, sortie de portée, sac plein et pile saturée. Exemple en unités : 12 + 7 = 19 sur 24, refus de prendre 11 unités, puis prise de deux potions sur trois, sac à 21 et une potion restante. Sauvegarder et reprendre sans perte ni réapparition. En coopération, tester deux prises simultanées du dernier objet avec une seule attribution.
 
+### À faire · Commerce entre joueurs (hors des 154 actions)
+
+- [ ] **Développer les vues de [proposition](../design/tidewater/30-echange-proposition.png) et de [réception](../design/tidewater/31-echange-reception.png)** en surimpression sur la vue de chaque joueur. Réutiliser les règles communes de transfert et de prix de RPG-32 et RPG-34 sans exposer le sac du partenaire.
+  - Choisir un destinataire et une pile de quantité positive. Permettre le troc contre une pile, le paiement dans un objet du module ou le don sans contrepartie si autorisé. Respecter les prix configurés dans les deux sens et les limites de pile. Afficher les quantités, le prix applicable et le solde prévu.
+  - Réserver l’acceptation au destinataire et l’annulation à l’émetteur. Fermer la vue sans accepter ni annuler et permettre de retrouver les offres en attente. Distinguer une offre en attente, acceptée ou annulée et expliquer les refus.
+  - Tester les réglages dans le Studio et le jeu exporté à deux joueurs. Recontrôler portée, possession et capacité des deux sacs au moment de l’acceptation, monnaie comprise. Vérifier le transfert simultané des deux piles ou aucun changement. Rejouer avec prix différent, don, stock modifié, sac plein, éloignement, tiers non autorisé, double acceptation, annulation concurrente et reconnexion. Vérifier la conservation des quantités et l’absence de double débit.
+
 ## REC · Dialogues, quêtes et mondes vivants
 
 [Stratégie et indicateurs](STRATEGIE_FORGE.md#rec)

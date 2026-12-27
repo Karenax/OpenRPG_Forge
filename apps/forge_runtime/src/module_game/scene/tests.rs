@@ -889,14 +889,14 @@ fn assert_ford_terrain(
     terrain: &forge_project::TerrainDocument,
     plan: &forge_world::TerrainGenerationPlan,
 ) {
-    let plain = head.effective().unwrap().0;
+    let original_terrain = head.effective().unwrap().0;
     assert_eq!(
         *terrain,
         forge_world::river_projection::project(head)
             .unwrap()
             .terrain
     );
-    let uncarved = forge_world::TerrainGenerationPlan::from_document(&plain).unwrap();
+    let uncarved = forge_world::TerrainGenerationPlan::from_document(&original_terrain).unwrap();
     assert!(
         (uncarved.height_at(8.0, -6.0).unwrap() - plan.height_at(8.0, -6.0).unwrap()).abs() > 0.1
     );
