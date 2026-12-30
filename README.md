@@ -6,9 +6,9 @@
 
 [**Découvrir le site officiel · karenax.net/openrpgforge**](https://karenax.net/openrpgforge/) · [Avancement](#avancement) · [Architecture](#architecture) · [Contribuer](#rejoindre-la-forge)
 
-[![Le Studio OpenRPG Forge avec la carte de Tidewater, son inspecteur et sa bibliothèque de décors](https://karenax.net/openrpgforge/assets/captures/studio-preview.webp)](https://karenax.net/openrpgforge/)
+[![Le nouvel atelier 3D Vulkan du Studio sur la côte de Tidewater](https://karenax.net/openrpgforge/assets/captures/studio-vulkan.jpg)](https://karenax.net/openrpgforge/studio.html)
 
-*Le Studio en développement sur la carte de Tidewater, le 19 octobre 2026.*
+*Tidewater dans le Studio Vulkan, le 30 décembre 2026. La hiérarchie de scène et les outils flottants laissent la carte au premier plan.*
 
 </div>
 
