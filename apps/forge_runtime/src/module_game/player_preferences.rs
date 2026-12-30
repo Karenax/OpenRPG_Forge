@@ -1,4 +1,22 @@
 //! Local player settings presented in the game and stored separately from saves.
+type PreferencePanels<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Visibility,
+        &'static mut ScrollPosition,
+        &'static ComputedNode,
+        &'static mut Node,
+        &'static mut BorderColor,
+    ),
+    (With<Panel>, Without<Line>),
+>;
+type PreferenceValues<'w, 's> = Query<
+    'w,
+    's,
+    (&'static PreferenceValue, &'static mut Text),
+    (Without<Status>, Without<Header>),
+>;
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
     prelude::*,
@@ -578,6 +596,110 @@ pub(super) fn install(app: &mut App, save_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn spawn_ornament(panel: &mut ChildSpawnerCommands, key: &'static str, margin: UiRect) {
+    panel.spawn((
+        Ornament,
+        LayoutPart::new(14, key),
+        Node {
+            height: px(1.0),
+            width: percent(100.0),
+            margin,
+            ..default()
+        },
+        BackgroundColor(BRASS_DIM),
+    ));
+}
+
+fn spawn_rows(panel: &mut ChildSpawnerCommands, font: &FontSource) {
+    for row in 0..ROWS {
+        let row_bg = if row % 2 == 0 {
+            PETROLEUM_ROW
+        } else {
+            PETROLEUM_ROW_ALT
+        };
+        panel
+            .spawn((
+                Button,
+                LayoutPart::new(14, format!("setting-{row}")),
+                Line(row),
+                bevy::ui::prelude::AccessibleLabel::new(format!("Réglage {}", row + 1)),
+                Node {
+                    justify_content: JustifyContent::SpaceBetween,
+                    column_gap: px(10.),
+                    min_height: px(30.0),
+                    padding: UiRect::axes(px(10.0), px(4.0)),
+                    border: UiRect::left(px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(row_bg),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|entry| {
+                for value in [false, true] {
+                    if value && row >= 18 {
+                        continue;
+                    }
+                    let gauge = matches!(row,1..=5|11..=14);
+                    if value && gauge {
+                        entry
+                            .spawn((
+                                LayoutPart::new(14, format!("setting-{row}-track")),
+                                Node {
+                                    align_self: AlignSelf::Center,
+                                    width: percent(24.),
+                                    height: px(10.),
+                                    border: UiRect::all(px(1.)),
+                                    border_radius: BorderRadius::MAX,
+                                    ..default()
+                                },
+                                BackgroundColor(PETROLEUM_DEEP),
+                                BorderColor::all(BRASS_DIM),
+                            ))
+                            .with_child((
+                                PreferenceLevel(row),
+                                LayoutPart::new(14, format!("setting-{row}-track-fill")),
+                                Node {
+                                    height: percent(100.),
+                                    width: percent(0.),
+                                    border_radius: BorderRadius::MAX,
+                                    ..default()
+                                },
+                                BackgroundColor(TURQUOISE_ACCENT),
+                            ));
+                    }
+                    entry.spawn((
+                        PreferenceValue(row, value),
+                        LayoutPart::new(
+                            14,
+                            format!("setting-{row}-{}", if value { "value" } else { "caption" }),
+                        ),
+                        Text::new(""),
+                        TextFont {
+                            font: font.clone(),
+                            font_size: FontSize::Px(15.0),
+                            ..default()
+                        },
+                        TextColor(if value { TURQUOISE_ACCENT } else { IVORY }),
+                        Node {
+                            width: percent(if row >= 18 {
+                                100.
+                            } else if value && gauge {
+                                14.
+                            } else if value {
+                                40.
+                            } else {
+                                57.
+                            }),
+                            min_height: px(20.),
+                            min_width: px(0.),
+                            ..default()
+                        },
+                    ));
+                }
+            });
+    }
+}
+
 fn spawn(
     mut commands: Commands,
     mut fonts: ResMut<Assets<Font>>,
@@ -643,120 +765,11 @@ fn spawn(
                 TextColor(IVORY_DIM),
             ));
             if theme.show_art {
-                panel.spawn((
-                    Ornament,
-                    LayoutPart::new(14, "setting-top"),
-                    Node {
-                        height: px(1.0),
-                        width: percent(100.0),
-                        margin: UiRect::bottom(px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BRASS_DIM),
-                ));
+                spawn_ornament(panel, "setting-top", UiRect::bottom(px(8.0)));
             }
-            for row in 0..ROWS {
-                let row_bg = if row % 2 == 0 {
-                    PETROLEUM_ROW
-                } else {
-                    PETROLEUM_ROW_ALT
-                };
-                panel
-                    .spawn((
-                        Button,
-                        LayoutPart::new(14, format!("setting-{row}")),
-                        Line(row),
-                        bevy::ui::prelude::AccessibleLabel::new(format!("Réglage {}", row + 1)),
-                        Node {
-                            justify_content: JustifyContent::SpaceBetween,
-                            column_gap: px(10.),
-                            min_height: px(30.0),
-                            padding: UiRect::axes(px(10.0), px(4.0)),
-                            border: UiRect::left(px(2.0)),
-                            ..default()
-                        },
-                        BackgroundColor(row_bg),
-                        BorderColor::all(Color::NONE),
-                    ))
-                    .with_children(|entry| {
-                        for value in [false, true] {
-                            if value && row >= 18 {
-                                continue;
-                            }
-                            let gauge = matches!(row,1..=5|11..=14);
-                            if value && gauge {
-                                entry
-                                    .spawn((
-                                        LayoutPart::new(14, format!("setting-{row}-track")),
-                                        Node {
-                                            align_self: AlignSelf::Center,
-                                            width: percent(24.),
-                                            height: px(10.),
-                                            border: UiRect::all(px(1.)),
-                                            border_radius: BorderRadius::MAX,
-                                            ..default()
-                                        },
-                                        BackgroundColor(PETROLEUM_DEEP),
-                                        BorderColor::all(BRASS_DIM),
-                                    ))
-                                    .with_child((
-                                        PreferenceLevel(row),
-                                        LayoutPart::new(14, format!("setting-{row}-track-fill")),
-                                        Node {
-                                            height: percent(100.),
-                                            width: percent(0.),
-                                            border_radius: BorderRadius::MAX,
-                                            ..default()
-                                        },
-                                        BackgroundColor(TURQUOISE_ACCENT),
-                                    ));
-                            }
-                            entry.spawn((
-                                PreferenceValue(row, value),
-                                LayoutPart::new(
-                                    14,
-                                    format!(
-                                        "setting-{row}-{}",
-                                        if value { "value" } else { "caption" }
-                                    ),
-                                ),
-                                Text::new(""),
-                                TextFont {
-                                    font: font.clone(),
-                                    font_size: FontSize::Px(15.0),
-                                    ..default()
-                                },
-                                TextColor(if value { TURQUOISE_ACCENT } else { IVORY }),
-                                Node {
-                                    width: percent(if row >= 18 {
-                                        100.
-                                    } else if value && gauge {
-                                        14.
-                                    } else if value {
-                                        40.
-                                    } else {
-                                        57.
-                                    }),
-                                    min_height: px(20.),
-                                    min_width: px(0.),
-                                    ..default()
-                                },
-                            ));
-                        }
-                    });
-            }
+            spawn_rows(panel, &font);
             if theme.show_art {
-                panel.spawn((
-                    Ornament,
-                    LayoutPart::new(14, "setting-bottom"),
-                    Node {
-                        height: px(1.0),
-                        width: percent(100.0),
-                        margin: UiRect::vertical(px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BRASS_DIM),
-                ));
+                spawn_ornament(panel, "setting-bottom", UiRect::vertical(px(6.0)));
             }
             panel.spawn((
                 LayoutPart::new(14, "status"),
@@ -902,23 +915,18 @@ type PreferenceCaptions<'w, 's> = Query<
 >;
 
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy injects independent settings queries"
+)]
 fn render(
     mut commands: Commands,
     state: Res<Settings>,
     runtime: Option<Res<GameplayRuntime>>,
     mut last_row: Local<Option<usize>>,
-    mut panels: Query<
-        (
-            &mut Visibility,
-            &mut ScrollPosition,
-            &ComputedNode,
-            &mut Node,
-            &mut BorderColor,
-        ),
-        (With<Panel>, Without<Line>),
-    >,
+    mut panels: PreferencePanels,
     mut lines: PreferenceLines,
-    mut texts: Query<(&PreferenceValue, &mut Text), (Without<Status>, Without<Header>)>,
+    mut texts: PreferenceValues,
     mut captions: PreferenceCaptions,
     mut gauges: Query<(&PreferenceLevel, &mut Node), Without<Panel>>,
 ) {
@@ -990,7 +998,7 @@ fn render(
         };
         let target = if kind.1 { reading } else { caption };
         if text.0 != target {
-            text.0 = target.to_owned();
+            target.clone_into(&mut text.0);
         }
     }
     let language = &state.draft.audio.language;

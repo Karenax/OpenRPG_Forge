@@ -128,6 +128,42 @@ fn view(world: &World, camera: Entity) -> Result<CascadeView, String> {
     .map_err(str::to_owned)
 }
 
+/// The first-person camera hides the local body from the eye, not from
+/// the sun. Keep its opaque casters resident across that camera switch.
+/// Any other hidden node (including equipment) still excludes its subtree.
+fn caster_visible(world: &World, entity: Entity) -> bool {
+    if let Some(visible) = crate::static_hlod::source_caster_visibility(world, entity) {
+        return visible;
+    }
+    if world.get::<Visibility>(entity) != Some(&Visibility::Hidden)
+        && world
+            .get::<InheritedVisibility>(entity)
+            .is_none_or(|v| v.get())
+    {
+        return true;
+    }
+    if world
+        .get_resource::<crate::PlayerRuntimeSnapshot>()
+        .is_none_or(|snapshot| snapshot.camera_mode != crate::PlayerCameraMode::FirstPerson)
+    {
+        return false;
+    }
+    let mut current = entity;
+    let mut camera_hidden = false;
+    loop {
+        if world.get::<Visibility>(current) == Some(&Visibility::Hidden) {
+            if world.get::<crate::ForgePlayerCharacter>(current).is_none() {
+                return false;
+            }
+            camera_hidden = true;
+        }
+        let Some(parent) = world.get::<ChildOf>(current) else {
+            return camera_hidden;
+        };
+        current = parent.parent();
+    }
+}
+
 /// Eligibility follows real scene visibility and opaque material semantics.
 /// Alpha-cutout and skinned standard meshes require their appropriate caster;
 /// they cannot silently become solid or undeformed shadows.
@@ -161,14 +197,7 @@ fn collect(world: &mut World) -> Result<Option<Vec<Part>>, String> {
     let mut parts = Vec::with_capacity(candidates.len());
     for (entity, mesh, standard, terrain, source_model, source_terrain, source_object) in candidates
     {
-        let visible =
-            crate::static_hlod::source_caster_visibility(world, entity).unwrap_or_else(|| {
-                world.get::<Visibility>(entity) != Some(&Visibility::Hidden)
-                    && world
-                        .get::<InheritedVisibility>(entity)
-                        .is_none_or(|v| v.get())
-            });
-        if !visible {
+        if !caster_visible(world, entity) {
             continue;
         }
         let skinned = world
@@ -424,6 +453,34 @@ impl Resident {
 mod object_tests {
     use super::*;
     use crate::source_surface::SourceSurfaceMaterial;
+
+    #[test]
+    fn only_camera_hidden_body_keeps_its_shadow() {
+        let mut world = World::new();
+        let body = world
+            .spawn((crate::ForgePlayerCharacter, Visibility::Hidden))
+            .id();
+        let part = world
+            .spawn((
+                ChildOf(body),
+                Visibility::Inherited,
+                InheritedVisibility::HIDDEN,
+            ))
+            .id();
+        assert!(!caster_visible(&world, part));
+        world.insert_resource(crate::PlayerRuntimeSnapshot {
+            camera_mode: crate::PlayerCameraMode::FirstPerson,
+            ..default()
+        });
+        assert!(caster_visible(&world, part));
+        world.entity_mut(part).insert(Visibility::Hidden);
+        assert!(!caster_visible(&world, part));
+        world.entity_mut(part).insert(Visibility::Inherited);
+        world
+            .resource_mut::<crate::PlayerRuntimeSnapshot>()
+            .camera_mode = crate::PlayerCameraMode::ThirdPerson;
+        assert!(!caster_visible(&world, part));
+    }
 
     #[test]
     fn source_object_casters_require_explicit_coverage_and_respect_transparency_and_visibility() {

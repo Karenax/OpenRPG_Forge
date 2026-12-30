@@ -465,7 +465,55 @@ fn graphics_open_close_and_f2_edges_cancel_the_actual_controller() {
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();
         app.update();
+        // A local menu returns the previously owned capture. A bare F2
+        // edge has no menu to return from and requires a fresh click.
+        assert_eq!(app.world().resource::<PlayerInputFocus>().0, barrier != 2);
+        assert_stationary_third_person(&app);
+        if barrier == 2 {
+            click_to_play(&mut app);
+        }
+    }
+}
+
+#[test]
+fn closing_graphics_cannot_grant_capture_or_restore_it_after_blur() {
+    for initially_playing in [false, true] {
+        let mut app = test_app();
+        if initially_playing {
+            click_to_play(&mut app);
+        }
+        app.insert_resource(crate::module_game::graphics::GraphicsUi::new(
+            forge_project::VisualQualityTier::High,
+            true,
+        ));
+        app.update();
+        if initially_playing {
+            let world = app.world_mut();
+            world
+                .query::<&mut Window>()
+                .single_mut(world)
+                .unwrap()
+                .focused = false;
+            app.update();
+            let world = app.world_mut();
+            world
+                .query::<&mut Window>()
+                .single_mut(world)
+                .unwrap()
+                .focused = true;
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<crate::module_game::graphics::GraphicsUi>()
+            .open = false;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
         assert!(!app.world().resource::<PlayerInputFocus>().0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
         click_to_play(&mut app);
     }
 }

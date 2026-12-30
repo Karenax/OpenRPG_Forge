@@ -1,4 +1,5 @@
 //! Opt-in, pinned application-level replay. No OS automation or direct state edits.
+mod capture;
 mod route;
 
 use super::{CommandResult, NativeGameplayCommand, observations::ObservationSink};
@@ -6,10 +7,7 @@ use crate::{
     PendingPlayerControlCommand, PlayerControlCommand, PlayerRuntimeSnapshot,
     gameplay::GameplayRuntime, player_camera::PlayerCameraMode,
 };
-use bevy::{
-    prelude::*,
-    render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
-};
+use bevy::{prelude::*, render::view::screenshot::Screenshot};
 use forge_core::{CommandId, ContentHash};
 use forge_gameplay::{GameAction, GameRequest};
 use serde::{Deserialize, Serialize};
@@ -165,7 +163,7 @@ struct Scenario {
     expected_camera_sequence: Option<u64>,
     expected_graphics_sequence: Option<u64>,
     action_sequence: u64,
-    captured: bool,
+    capture: capture::Export,
     finished: bool,
     sensitivity: f32,
     walk_speed: f32,
@@ -246,7 +244,7 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
         expected_camera_sequence: None,
         expected_graphics_sequence: None,
         action_sequence: 0,
-        captured: false,
+        capture: capture::Export::default(),
         finished: false,
         sensitivity,
         walk_speed,
@@ -404,7 +402,6 @@ fn drive(world: &mut World) {
                 scenario.motion_waiting_fixed_ticks = 0;
                 scenario.motion_submitted_fixed_ticks = 0;
                 scenario.motion_last_submitted_sequence = None;
-                scenario.captured = false;
                 scenario.step_started = Instant::now();
                 if scenario.step == scenario.plan.steps.len() {
                     scenario.finished = true;
@@ -811,23 +808,11 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                 }
                 world
                     .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path.clone()))
-                    .observe(
-                        |_: On<ScreenshotCaptured>, mut scenario: ResMut<Scenario>| {
-                            scenario.captured = true;
-                        },
-                    );
+                    .observe(capture::Export::receive(path));
                 scenario.submitted = true;
                 return Ok(false);
             }
-            if !scenario.captured {
-                return Ok(false);
-            }
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            if bytes.len() < 32 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err("Native screenshot export is invalid".into());
-            }
-            Ok(true)
+            scenario.capture.poll(&path)
         }
         Step::GraphicsTier { tier, .. } => {
             let status = world
@@ -1385,7 +1370,7 @@ mod tests {
             expected_camera_sequence: None,
             expected_graphics_sequence: None,
             action_sequence: 0,
-            captured: false,
+            capture: capture::Export::default(),
             finished: false,
             sensitivity: 0.01,
             walk_speed: 3.0,
@@ -2179,7 +2164,7 @@ mod tests {
             expected_camera_sequence: None,
             expected_graphics_sequence: None,
             action_sequence: 0,
-            captured: false,
+            capture: capture::Export::default(),
             finished: false,
             sensitivity: 0.01,
             walk_speed: 3.0,

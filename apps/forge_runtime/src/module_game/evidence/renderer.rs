@@ -15,7 +15,12 @@ use bevy::{
     clippy::needless_pass_by_value,
     reason = "Bevy borrows extraction resources"
 )]
-pub(super) fn observe(main: Res<MainWorld>, cache: Res<PipelineCache>, bridge: Res<Bridge>) {
+pub(super) fn observe(
+    main: Res<MainWorld>,
+    cache: Res<PipelineCache>,
+    bridge: Res<Bridge>,
+    mut previous: Local<usize>,
+) {
     let mut observation = RendererObservation {
         observed: true,
         frame: main
@@ -25,6 +30,15 @@ pub(super) fn observe(main: Res<MainWorld>, cache: Res<PipelineCache>, bridge: R
     };
     for pipeline in cache.pipelines() {
         observation.pipelines += 1;
+        if observation.pipelines > *previous
+            && tracing::enabled!(target: "forge::pipeline", tracing::Level::DEBUG)
+        {
+            let label = match &pipeline.descriptor {
+                PipelineDescriptor::RenderPipelineDescriptor(d) => d.label.as_deref(),
+                PipelineDescriptor::ComputePipelineDescriptor(d) => d.label.as_deref(),
+            };
+            tracing::debug!(target: "forge::pipeline", frame = observation.frame, label, index = observation.pipelines, "new pipeline");
+        }
         match &pipeline.state {
             CachedPipelineState::Ok(_) => {}
             CachedPipelineState::Queued
@@ -45,6 +59,7 @@ pub(super) fn observe(main: Res<MainWorld>, cache: Res<PipelineCache>, bridge: R
             CachedPipelineState::Err(_) => observation.failed += 1,
         }
     }
+    *previous = observation.pipelines;
     if let Ok(mut shared) = bridge.0.lock() {
         shared.renderer = observation;
     }

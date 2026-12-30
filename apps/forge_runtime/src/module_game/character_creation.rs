@@ -1,4 +1,27 @@
 //! Initial character draft for games that explicitly provide creation rules.
+use std::fmt::Write as _;
+type ProgressClicks<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Interaction, &'static ProgressButton),
+    (Changed<Interaction>, With<Button>),
+>;
+type CreationAvatarQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut forge_engine::native_gameplay::AvatarPreview,
+        &'static mut forge_engine::native_gameplay::AvatarStyle,
+        &'static mut Visibility,
+    ),
+    (With<CreationAvatar>, Without<CreationPanel>),
+>;
+type CreationClicks<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Interaction, &'static CreationButton),
+    (Changed<Interaction>, With<Button>),
+>;
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
     prelude::*,
@@ -51,10 +74,10 @@ fn open_draft(
     document: &forge_gameplay::GameplayDocument,
 ) -> Result<forge_core::document_store::DocumentStore, String> {
     let path = draft_directory(root, document);
-    forge_delivery::manifest::safe_chain(root).map_err(|e| e.to_string())?;
-    forge_delivery::manifest::safe_chain(&path).map_err(|e| e.to_string())?;
+    forge_delivery::manifest::safe_chain(root)?;
+    forge_delivery::manifest::safe_chain(&path)?;
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    forge_delivery::manifest::safe_chain(&path).map_err(|e| e.to_string())?;
+    forge_delivery::manifest::safe_chain(&path)?;
     forge_core::document_store::DocumentStore::open(&path).map_err(|e| e.to_string())
 }
 
@@ -183,6 +206,10 @@ fn own_overlay(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The nested folio layers are spawned in paint order"
+)]
 fn spawn_progress(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     let font = forge_engine::native_gameplay::native_ui_font(&mut fonts);
     commands
@@ -289,6 +316,10 @@ fn spawn_progress(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
         });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy injects independent system parameters"
+)]
 fn progress(
     keys: Res<ButtonInput<KeyCode>>,
     runtime: Option<ResMut<GameplayRuntime>>,
@@ -297,12 +328,12 @@ fn progress(
     mut focus: Option<ResMut<forge_engine::PlayerInputFocus>>,
     mut panels: Query<&mut Visibility, With<ProgressPanel>>,
     mut texts: Query<&mut FolioText, With<ProgressText>>,
-    clicked: Query<(&Interaction, &ProgressButton), (Changed<Interaction>, With<Button>)>,
+    clicked: ProgressClicks,
 ) {
     let Some(mut runtime) = runtime else { return };
     if state.pending && !runtime.has_queued_actions() {
         state.pending = false;
-        state.message = runtime.feedback().to_owned();
+        runtime.feedback().clone_into(&mut state.message);
     }
     let session = runtime.session();
     let Some(character) = session.state().characters.get(&session.document().player) else {
@@ -347,44 +378,9 @@ fn progress(
     if !state.open {
         return;
     }
-    if keys.just_pressed(KeyCode::Tab) {
-        state.tab = (state.tab + 1) % 3;
-        state.cursor = 0;
-    }
-    for (button, tab) in [
-        (ProgressButton::Skills, 0),
-        (ProgressButton::Talents, 1),
-        (ProgressButton::Attributes, 2),
-    ] {
-        if clicked(button) {
-            state.tab = tab;
-            state.cursor = 0;
-        }
-    }
+    choose_tab(&mut state, &keys, &clicked);
     let progress = &character.progress;
-    let next = profile
-        .level_rewards
-        .range((
-            std::ops::Bound::Excluded(progress.milestones),
-            std::ops::Bound::Unbounded,
-        ))
-        .next()
-        .map(|(threshold, _)| threshold.to_string())
-        .unwrap_or_else(|| "aucun".into());
-    let level = 1 + profile
-        .level_rewards
-        .keys()
-        .filter(|threshold| **threshold <= progress.milestones)
-        .count();
-    let mut body = format!(
-        "Progression · {}\nNiveau : {} · jalons : {} · prochain seuil : {}\nPoints de talent : {} · points d’attribut : {}\n\n",
-        character.draft.name,
-        level,
-        progress.milestones,
-        next,
-        progress.talent_points,
-        progress.attribute_points
-    );
+    let mut body = progression_heading(profile, progress, &character.draft.name);
     let count = match state.tab {
         0 => profile.skills.len(),
         1 => profile.talents.len(),
@@ -399,143 +395,9 @@ fn progress(
         }
     }
     let selected = match state.tab {
-        0 => {
-            let skills: Vec<_> = profile.skills.iter().collect();
-            body.push_str("Compétences\n");
-            for (i, (id, skill)) in skills
-                .iter()
-                .enumerate()
-                .skip(state.cursor.saturating_sub(5))
-                .take(11)
-            {
-                let score = progress.skills.get(*id).copied().unwrap_or(0);
-                let traces = progress.traces.get(*id).copied().unwrap_or(0);
-                body.push_str(&format!(
-                    "{} {} : {} · {} traces\n",
-                    if i == state.cursor { "›" } else { " " },
-                    skill.name,
-                    score,
-                    traces
-                ));
-            }
-            if let Some((id, skill)) = skills.get(state.cursor) {
-                let score = progress.skills.get(*id).copied().unwrap_or(0);
-                if let Some(step) = score
-                    .checked_add(1)
-                    .and_then(|next| profile.practice.get(&next))
-                {
-                    body.push_str(&format!("\nProchain point : {} traces", step.traces));
-                    if let Some(difficulty) = step.minimum_difficulty {
-                        body.push_str(&format!(" · épreuve de difficulté {}", difficulty));
-                    }
-                } else {
-                    body.push_str("\nAucun point suivant défini.");
-                }
-                if let Some((threshold, acquisition)) = skill
-                    .acquisitions
-                    .range((std::ops::Bound::Excluded(score), std::ops::Bound::Unbounded))
-                    .next()
-                {
-                    body.push_str(&format!(
-                        "\nProchain acquis : {} au score {}",
-                        acquisition, threshold
-                    ));
-                }
-            }
-            skills
-                .get(state.cursor)
-                .map(|(id, _)| GameAction::ConsolidatePractice {
-                    skill: (*id).to_owned(),
-                })
-        }
-        1 => {
-            let talents: Vec<_> = profile.talents.iter().collect();
-            body.push_str("Talents\n");
-            for (i, (id, talent)) in talents
-                .iter()
-                .enumerate()
-                .skip(state.cursor.saturating_sub(5))
-                .take(11)
-            {
-                let rank = progress.talents.get(*id).copied().unwrap_or(0);
-                body.push_str(&format!(
-                    "{} {} · rang {}\n",
-                    if i == state.cursor { "›" } else { " " },
-                    talent.name,
-                    rank
-                ));
-            }
-            if let Some((id, talent)) = talents.get(state.cursor) {
-                let rank = progress.talents.get(*id).copied().unwrap_or(0) as usize;
-                if let Some(rule) = talent.ranks.get(rank) {
-                    body.push_str(&format!(
-                        "\nCoût : {} · {}\n{}",
-                        rule.cost,
-                        rule.description,
-                        rule.unresolved_requirements.join(", ")
-                    ));
-                }
-                if let Err(reason) = progress.talent_eligibility(
-                    profile,
-                    id,
-                    session.long_rest_window(session.document().player),
-                ) {
-                    body.push_str(&format!("\n{reason}"));
-                }
-                if talent.ranks.iter().any(|rank| {
-                    matches!(
-                        &rank.effect,
-                        Some(forge_gameplay::TalentEffect::MovementAccuracy { .. })
-                    )
-                }) {
-                    body.push_str(
-                        "\nPénalité de précision configurée (calcul, trajectoire non raccordée) :",
-                    );
-                    for (label, movement) in [
-                        ("Marche", forge_gameplay::AimMovement::Walking),
-                        ("Latéral", forge_gameplay::AimMovement::Lateral),
-                        ("Sprint", forge_gameplay::AimMovement::Sprint),
-                    ] {
-                        if let Some(result) = progress.aim_movement_penalty(profile, movement) {
-                            body.push_str(&format!(
-                                "\n{} : {}.{:02} % → {}.{:02} % (réduction {} %)",
-                                label,
-                                result.base / 100,
-                                result.base % 100,
-                                result.final_penalty / 100,
-                                result.final_penalty % 100,
-                                result.reduction_percent
-                            ));
-                        }
-                    }
-                }
-            }
-            talents
-                .get(state.cursor)
-                .map(|(id, _)| GameAction::BuyCharacterTalent {
-                    talent: (*id).to_owned(),
-                })
-        }
-        _ => {
-            let attributes: Vec<_> = profile.attributes.keys().collect();
-            body.push_str("Caractéristiques\n");
-            for (i, id) in attributes.iter().enumerate() {
-                body.push_str(&format!(
-                    "{} {} : {}\n",
-                    if i == state.cursor { "›" } else { " " },
-                    id,
-                    progress.attributes.get(*id).copied().unwrap_or(0)
-                ));
-            }
-            if !session.long_rest_window(session.document().player) {
-                body.push_str("\nLe choix est réservé à un repos long terminé.");
-            }
-            attributes
-                .get(state.cursor)
-                .map(|id| GameAction::RaiseCharacterAttribute {
-                    attribute: (*id).to_string(),
-                })
-        }
+        0 => progress_skills(&mut body, state.cursor, profile, progress),
+        1 => progress_talents(&mut body, state.cursor, profile, progress, session),
+        _ => progress_attributes(&mut body, state.cursor, profile, progress, session),
     };
     if let Ok(mut text) = texts.single_mut() {
         text.set(
@@ -566,6 +428,845 @@ fn progress(
             Err(error) => state.message = error,
         }
     }
+}
+
+fn append_filter(body: &mut String, creation: &Creation, instructions: &str) {
+    let _ = write!(
+        body,
+        "{instructions}\nDomaine : {} (F pour changer)\nRecherche : {}{}",
+        if creation.family.is_empty() {
+            "Tous"
+        } else {
+            &creation.family
+        },
+        creation.search,
+        if creation.searching {
+            " (saisie active ; / pour terminer)"
+        } else {
+            " (/ pour saisir)"
+        }
+    );
+}
+
+fn navigate_draft(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+) -> bool {
+    if (input.clicked)(CreationButton::Restart) {
+        creation.draft = CharacterDraft::default();
+        creation.draft.origin = profile.origins.iter().next().cloned().unwrap_or_default();
+        creation.draft.silhouette = profile
+            .appearances
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_default();
+        creation.draft.attributes = profile
+            .attributes
+            .iter()
+            .map(|(id, rule)| (id.clone(), rule.minimum))
+            .collect();
+        creation.step = 0;
+        creation.cursor = 0;
+        creation.search.clear();
+        creation.family.clear();
+        creation.searching = false;
+        creation.message =
+            "Nouveau brouillon ; l’ancien reste enregistré jusqu’au prochain enregistrement."
+                .into();
+    }
+    let previous_step = creation.step;
+    if (input.keys.just_pressed(KeyCode::PageUp) || (input.clicked)(CreationButton::Previous))
+        && creation.step > 0
+    {
+        creation.step -= 1;
+        creation.cursor = 0;
+        creation.search.clear();
+        creation.family.clear();
+        creation.searching = false;
+    }
+    if (input.keys.just_pressed(KeyCode::PageDown) || (input.clicked)(CreationButton::Next))
+        && creation.step < 6
+    {
+        creation.step += 1;
+        creation.cursor = 0;
+        creation.search.clear();
+        creation.family.clear();
+        creation.searching = false;
+    }
+    previous_step != creation.step
+}
+
+fn filter_draft(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+    typed: &mut MessageReader<KeyboardInput>,
+) {
+    if matches!(creation.step, 2 | 3)
+        && (input.keys.just_pressed(KeyCode::Slash) || (input.clicked)(CreationButton::Search))
+    {
+        creation.searching = !creation.searching;
+    }
+    if creation.searching {
+        if input.keys.just_pressed(KeyCode::Backspace) {
+            creation.search.pop();
+            creation.cursor = 0;
+        }
+        for event in typed.read() {
+            if event.state == ButtonState::Pressed
+                && let Some(value) = event.text.as_deref()
+            {
+                for ch in value.chars().filter(|ch| !ch.is_control() && *ch != '/') {
+                    if creation.search.len() < 100 {
+                        creation.search.push(ch);
+                        creation.cursor = 0;
+                    }
+                }
+            }
+        }
+    }
+    if matches!(creation.step, 2 | 3)
+        && ((!creation.searching && input.keys.just_pressed(KeyCode::KeyF))
+            || (input.clicked)(CreationButton::Filter))
+    {
+        let families: std::collections::BTreeSet<_> = if creation.step == 2 {
+            profile
+                .skills
+                .values()
+                .map(|item| item.family.clone())
+                .filter(|v| !v.is_empty())
+                .collect()
+        } else {
+            profile
+                .talents
+                .values()
+                .map(|item| item.family.clone())
+                .filter(|v| !v.is_empty())
+                .collect()
+        };
+        let mut options = vec![String::new()];
+        options.extend(families);
+        let index = options
+            .iter()
+            .position(|v| v == &creation.family)
+            .unwrap_or(0);
+        creation
+            .family
+            .clone_from(&options[(index + 1) % options.len()]);
+        creation.cursor = 0;
+    }
+}
+
+fn progression_heading(
+    profile: &CharacterCreationProfile,
+    progress: &forge_gameplay::CharacterProgress,
+    name: &str,
+) -> String {
+    let next = profile
+        .level_rewards
+        .range((
+            std::ops::Bound::Excluded(progress.milestones),
+            std::ops::Bound::Unbounded,
+        ))
+        .next()
+        .map_or_else(|| "aucun".into(), |(threshold, _)| threshold.to_string());
+    let level = 1 + profile
+        .level_rewards
+        .keys()
+        .filter(|threshold| **threshold <= progress.milestones)
+        .count();
+    format!(
+        "Progression · {}\nNiveau : {} · jalons : {} · prochain seuil : {}\nPoints de talent : {} · points d’attribut : {}\n\n",
+        name, level, progress.milestones, next, progress.talent_points, progress.attribute_points
+    )
+}
+
+fn choose_tab(
+    state: &mut ProgressPanelState,
+    keys: &ButtonInput<KeyCode>,
+    clicked: &impl Fn(ProgressButton) -> bool,
+) {
+    if keys.just_pressed(KeyCode::Tab) {
+        state.tab = (state.tab + 1) % 3;
+        state.cursor = 0;
+    }
+    for (button, tab) in [
+        (ProgressButton::Skills, 0),
+        (ProgressButton::Talents, 1),
+        (ProgressButton::Attributes, 2),
+    ] {
+        if clicked(button) {
+            state.tab = tab;
+            state.cursor = 0;
+        }
+    }
+}
+
+struct PageInput<'a> {
+    keys: &'a ButtonInput<KeyCode>,
+    clicked: &'a dyn Fn(CreationButton) -> bool,
+}
+impl PageInput<'_> {
+    fn cycle(&self, cursor: &mut usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if self.down() {
+            *cursor = (*cursor + 1) % count;
+        }
+        if self.up() {
+            *cursor = (*cursor + count - 1) % count;
+        }
+    }
+
+    fn down(&self) -> bool {
+        self.keys.just_pressed(KeyCode::ArrowDown) || (self.clicked)(CreationButton::Down)
+    }
+    fn up(&self) -> bool {
+        self.keys.just_pressed(KeyCode::ArrowUp) || (self.clicked)(CreationButton::Up)
+    }
+    fn left(&self) -> bool {
+        self.keys.just_pressed(KeyCode::ArrowLeft) || (self.clicked)(CreationButton::Left)
+    }
+    fn right(&self) -> bool {
+        self.keys.just_pressed(KeyCode::ArrowRight) || (self.clicked)(CreationButton::Right)
+    }
+    fn confirm(&self) -> bool {
+        self.keys.just_pressed(KeyCode::Enter) || (self.clicked)(CreationButton::Confirm)
+    }
+}
+
+fn progress_skills(
+    body: &mut String,
+    cursor: usize,
+    profile: &CharacterCreationProfile,
+    progress: &forge_gameplay::CharacterProgress,
+) -> Option<GameAction> {
+    let skills: Vec<_> = profile.skills.iter().collect();
+    body.push_str("Compétences\n");
+    for (i, (id, skill)) in skills
+        .iter()
+        .enumerate()
+        .skip(cursor.saturating_sub(5))
+        .take(11)
+    {
+        let score = progress.skills.get(*id).copied().unwrap_or(0);
+        let traces = progress.traces.get(*id).copied().unwrap_or(0);
+        let _ = writeln!(
+            body,
+            "{} {} : {} · {} traces",
+            if i == cursor { "›" } else { " " },
+            skill.name,
+            score,
+            traces
+        );
+    }
+    if let Some((id, skill)) = skills.get(cursor) {
+        let score = progress.skills.get(*id).copied().unwrap_or(0);
+        if let Some(step) = score
+            .checked_add(1)
+            .and_then(|next| profile.practice.get(&next))
+        {
+            let _ = write!(body, "\nProchain point : {} traces", step.traces);
+            if let Some(difficulty) = step.minimum_difficulty {
+                let _ = write!(body, " · épreuve de difficulté {difficulty}");
+            }
+        } else {
+            body.push_str("\nAucun point suivant défini.");
+        }
+        if let Some((threshold, acquisition)) = skill
+            .acquisitions
+            .range((std::ops::Bound::Excluded(score), std::ops::Bound::Unbounded))
+            .next()
+        {
+            let _ = write!(
+                body,
+                "\nProchain acquis : {acquisition} au score {threshold}"
+            );
+        }
+    }
+    skills
+        .get(cursor)
+        .map(|(id, _)| GameAction::ConsolidatePractice {
+            skill: (*id).to_owned(),
+        })
+}
+
+fn progress_talents(
+    body: &mut String,
+    cursor: usize,
+    profile: &CharacterCreationProfile,
+    progress: &forge_gameplay::CharacterProgress,
+    session: &forge_gameplay::GameSession,
+) -> Option<GameAction> {
+    let talents: Vec<_> = profile.talents.iter().collect();
+    body.push_str("Talents\n");
+    for (i, (id, talent)) in talents
+        .iter()
+        .enumerate()
+        .skip(cursor.saturating_sub(5))
+        .take(11)
+    {
+        let rank = progress.talents.get(*id).copied().unwrap_or(0);
+        let _ = writeln!(
+            body,
+            "{} {} · rang {}",
+            if i == cursor { "›" } else { " " },
+            talent.name,
+            rank
+        );
+    }
+    if let Some((id, talent)) = talents.get(cursor) {
+        let rank = progress.talents.get(*id).copied().unwrap_or(0) as usize;
+        if let Some(rule) = talent.ranks.get(rank) {
+            let _ = write!(
+                body,
+                "\nCoût : {} · {}\n{}",
+                rule.cost,
+                rule.description,
+                rule.unresolved_requirements.join(", ")
+            );
+        }
+        if let Err(reason) = progress.talent_eligibility(
+            profile,
+            id,
+            session.long_rest_window(session.document().player),
+        ) {
+            let _ = write!(body, "\n{reason}");
+        }
+        if talent.ranks.iter().any(|rank| {
+            matches!(
+                &rank.effect,
+                Some(forge_gameplay::TalentEffect::MovementAccuracy { .. })
+            )
+        }) {
+            body.push_str(
+                "\nPénalité de précision configurée (calcul, trajectoire non raccordée) :",
+            );
+            for (label, movement) in [
+                ("Marche", forge_gameplay::AimMovement::Walking),
+                ("Latéral", forge_gameplay::AimMovement::Lateral),
+                ("Sprint", forge_gameplay::AimMovement::Sprint),
+            ] {
+                if let Some(result) = progress.aim_movement_penalty(profile, movement) {
+                    let _ = write!(
+                        body,
+                        "\n{} : {}.{:02} % → {}.{:02} % (réduction {} %)",
+                        label,
+                        result.base / 100,
+                        result.base % 100,
+                        result.final_penalty / 100,
+                        result.final_penalty % 100,
+                        result.reduction_percent
+                    );
+                }
+            }
+        }
+    }
+    talents
+        .get(cursor)
+        .map(|(id, _)| GameAction::BuyCharacterTalent {
+            talent: (*id).to_owned(),
+        })
+}
+
+fn progress_attributes(
+    body: &mut String,
+    cursor: usize,
+    profile: &CharacterCreationProfile,
+    progress: &forge_gameplay::CharacterProgress,
+    session: &forge_gameplay::GameSession,
+) -> Option<GameAction> {
+    let attributes: Vec<_> = profile.attributes.keys().collect();
+    body.push_str("Caractéristiques\n");
+    for (i, id) in attributes.iter().enumerate() {
+        let _ = writeln!(
+            body,
+            "{} {} : {}",
+            if i == cursor { "›" } else { " " },
+            id,
+            progress.attributes.get(*id).copied().unwrap_or(0)
+        );
+    }
+    if !session.long_rest_window(session.document().player) {
+        body.push_str("\nLe choix est réservé à un repos long terminé.");
+    }
+    attributes
+        .get(cursor)
+        .map(|id| GameAction::RaiseCharacterAttribute {
+            attribute: (*id).clone(),
+        })
+}
+
+fn creation_identity(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    typed: &mut MessageReader<KeyboardInput>,
+    input: &PageInput,
+) -> String {
+    if input.keys.just_pressed(KeyCode::Backspace) {
+        creation.draft.name.pop();
+    }
+    for event in typed.read() {
+        if event.state == ButtonState::Pressed
+            && let Some(value) = event.text.as_deref()
+        {
+            for ch in value.chars().filter(|ch| !ch.is_control()) {
+                if creation.draft.name.chars().count() < 80 {
+                    creation.draft.name.push(ch);
+                }
+            }
+        }
+    }
+    let origins: Vec<_> = profile.origins.iter().collect();
+    if !origins.is_empty() && (input.left() || input.right()) {
+        let i = origins
+            .iter()
+            .position(|id| **id == creation.draft.origin)
+            .unwrap_or(0);
+        let i = if input.right() {
+            (i + 1) % origins.len()
+        } else {
+            (i + origins.len() - 1) % origins.len()
+        };
+        creation.draft.origin.clone_from(origins[i]);
+    }
+    format!(
+        "Identité\nNom : {}\nOrigine : {}\nSaisissez votre nom ; changez l’origine avec les flèches.",
+        creation.draft.name, creation.draft.origin
+    )
+}
+
+fn creation_attributes(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+) -> String {
+    let mut body = String::new();
+    let attrs: Vec<_> = profile.attributes.iter().collect();
+    if !attrs.is_empty() {
+        input.cycle(&mut creation.cursor, attrs.len());
+        let (id, rule) = attrs[creation.cursor.min(attrs.len() - 1)];
+        let value = creation
+            .draft
+            .attributes
+            .entry(id.clone())
+            .or_insert(rule.minimum);
+        if input.left() && *value > rule.minimum {
+            *value -= 1;
+        }
+        if input.right() && *value < rule.maximum {
+            *value += 1;
+        }
+    }
+    let _ = writeln!(
+        body,
+        "Caractéristiques · budget {}",
+        profile.attribute_budget
+    );
+    for (i, (id, _)) in attrs.iter().enumerate() {
+        let _ = writeln!(
+            body,
+            "{} {} : {}",
+            if i == creation.cursor { "›" } else { " " },
+            id,
+            creation.draft.attributes.get(*id).copied().unwrap_or(0)
+        );
+    }
+    body.push_str("Flèches haut/bas : choisir · gauche/droite : modifier");
+    body
+}
+
+fn apply_skill_choice(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+    id: &str,
+) {
+    let result = if (!creation.searching && input.keys.just_pressed(KeyCode::KeyP))
+        || (input.clicked)(CreationButton::Primary)
+    {
+        Some(creation.draft.select_skill(profile, id, true))
+    } else if (!creation.searching && input.keys.just_pressed(KeyCode::KeyS))
+        || (input.clicked)(CreationButton::Secondary)
+    {
+        Some(creation.draft.select_skill(profile, id, false))
+    } else if (!creation.searching && input.keys.just_pressed(KeyCode::KeyB))
+        || (input.clicked)(CreationButton::Bonus)
+    {
+        Some(creation.draft.set_bonus(id))
+    } else {
+        if (!creation.searching && input.keys.just_pressed(KeyCode::Delete))
+            || (input.clicked)(CreationButton::Remove)
+        {
+            creation.draft.remove_skill(id);
+        }
+        None
+    };
+    if let Some(result) = result {
+        creation.message = result.err().map(|e| e.to_string()).unwrap_or_default();
+    }
+}
+
+fn creation_skills(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+) -> String {
+    let mut body = String::new();
+    let skills = profile.find_skills(
+        &creation.search,
+        (!creation.family.is_empty()).then_some(creation.family.as_str()),
+    );
+    if !skills.is_empty() {
+        input.cycle(&mut creation.cursor, skills.len());
+        let id = skills[creation.cursor.min(skills.len() - 1)].0;
+        apply_skill_choice(creation, profile, input, id);
+    }
+    let _ = writeln!(
+        body,
+        "Compétences · principales {}/{} · secondaires {}/{}",
+        creation.draft.primary.len(),
+        profile.primary_count,
+        creation.draft.secondary.len(),
+        profile.secondary_count
+    );
+    for (i, (id, skill)) in skills
+        .iter()
+        .enumerate()
+        .skip(creation.cursor.saturating_sub(5))
+        .take(11)
+    {
+        let _ = writeln!(
+            body,
+            "{} {} [{}{}{}]",
+            if i == creation.cursor { "›" } else { " " },
+            skill.name,
+            if creation.draft.primary.contains(*id) {
+                "P"
+            } else {
+                ""
+            },
+            if creation.draft.secondary.contains(*id) {
+                "S"
+            } else {
+                ""
+            },
+            if creation.draft.bonus.as_deref() == Some(*id) {
+                " +"
+            } else {
+                ""
+            }
+        );
+    }
+    if let Some((id, skill)) = skills.get(creation.cursor) {
+        let score = creation
+            .draft
+            .skill_values(profile)
+            .get(*id)
+            .copied()
+            .unwrap_or(0);
+        let gained: Vec<_> = skill
+            .acquisitions
+            .range(..=score)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        let _ = write!(
+            body,
+            "\nScore : {} · attributs : {} · acquis : {}\n",
+            score,
+            skill
+                .attributes
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            gained.join(", ")
+        );
+    }
+    append_filter(
+        &mut body,
+        creation,
+        "P principale · S secondaire · B bonus · Suppr retirer",
+    );
+    body
+}
+
+fn creation_talents(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+) -> String {
+    let mut body = String::new();
+    let talents = profile.find_talents(
+        &creation.search,
+        (!creation.family.is_empty()).then_some(creation.family.as_str()),
+    );
+    if !talents.is_empty() {
+        input.cycle(&mut creation.cursor, talents.len());
+        if input.confirm() && !creation.searching {
+            creation.draft.talent =
+                Some(talents[creation.cursor.min(talents.len() - 1)].0.to_owned());
+        }
+    }
+    if ((!creation.searching && input.keys.just_pressed(KeyCode::Delete))
+        || (input.clicked)(CreationButton::Remove))
+        && profile.allow_deferred_talent
+    {
+        creation.draft.talent = None;
+    }
+    body.push_str("Talent initial\n");
+    for (i, (id, talent)) in talents
+        .iter()
+        .enumerate()
+        .skip(creation.cursor.saturating_sub(5))
+        .take(11)
+    {
+        let eligible = forge_gameplay::CharacterProgress::from_draft(&creation.draft, profile)
+            .talent_eligibility(profile, id, true)
+            .is_ok();
+        let _ = writeln!(
+            body,
+            "{} {}{}{}",
+            if i == creation.cursor { "›" } else { " " },
+            talent.name,
+            if eligible {
+                ""
+            } else {
+                " · prérequis manquants"
+            },
+            if creation.draft.talent.as_deref() == Some(*id) {
+                " · choisi"
+            } else {
+                ""
+            }
+        );
+    }
+    if let Some((_, talent)) = talents.get(creation.cursor) {
+        let values = forge_gameplay::CharacterProgress::from_draft(&creation.draft, profile);
+        for (index, rank) in talent.ranks.iter().enumerate() {
+            let skills = rank
+                .skills
+                .iter()
+                .map(|(id, required)| {
+                    format!(
+                        "{} {}/{}",
+                        id,
+                        values.skills.get(id).copied().unwrap_or(0),
+                        required
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let attributes = rank
+                .attributes
+                .iter()
+                .map(|(id, required)| {
+                    format!(
+                        "{} {}/{}",
+                        id,
+                        values.attributes.get(id).copied().unwrap_or(0),
+                        required
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(
+                body,
+                "\nRang {} · coût {} · compétences {} · attributs {}\n{}\n{}\n",
+                index + 1,
+                rank.cost,
+                skills,
+                attributes,
+                rank.description,
+                rank.unresolved_requirements.join(", ")
+            );
+        }
+    }
+    append_filter(
+        &mut body,
+        creation,
+        "Entrée : choisir · Suppr : choisir plus tard si autorisé",
+    );
+    body
+}
+
+fn creation_appearance(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    input: &PageInput,
+) -> String {
+    if (input.clicked)(CreationButton::ResetAppearance) {
+        creation.draft.appearance.clear();
+        creation.draft.silhouette = profile
+            .appearances
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_default();
+        creation.message = "Apparence réinitialisée ; les autres choix sont conservés.".into();
+    }
+    let silhouettes: Vec<_> = profile.appearances.keys().collect();
+    if !silhouettes.is_empty() && (input.left() || input.right()) {
+        let i = silhouettes
+            .iter()
+            .position(|id| **id == creation.draft.silhouette)
+            .unwrap_or(0);
+        let i = if input.right() {
+            (i + 1) % silhouettes.len()
+        } else {
+            (i + silhouettes.len() - 1) % silhouettes.len()
+        };
+        creation.draft.silhouette.clone_from(silhouettes[i]);
+    }
+    let variants: Vec<_> = profile
+        .appearances
+        .get(&creation.draft.silhouette)
+        .into_iter()
+        .flatten()
+        .collect();
+    if !variants.is_empty() {
+        input.cycle(&mut creation.cursor, variants.len());
+        creation.cursor = creation.cursor.min(variants.len() - 1);
+        if input.confirm() {
+            let selected = variants[creation.cursor].clone();
+            creation
+                .draft
+                .appearance
+                .insert("variante".into(), selected);
+        }
+    }
+    format!(
+        "Apparence\nSilhouette : {}\nVariante : {}\n{}\nQ / E : tourner l’aperçu. Les variantes incompatibles sont signalées à la finalisation.",
+        creation.draft.silhouette,
+        creation
+            .draft
+            .appearance
+            .get("variante")
+            .map_or("aucune", String::as_str),
+        variants.get(creation.cursor).map_or("", |v| v.as_str())
+    )
+}
+
+fn update_avatar(avatar: &mut CreationAvatarQuery, creation: &Creation, input: &PageInput) {
+    if let Ok((mut preview, mut style, mut visibility)) = avatar.single_mut() {
+        *visibility = Visibility::Visible;
+        if style.0 != creation.draft.silhouette {
+            style.0.clone_from(&creation.draft.silhouette);
+        }
+        let variant = creation.draft.appearance.get("variante").cloned();
+        if style.1 != variant {
+            style.1 = variant;
+        }
+        if creation.step == 4 {
+            if input.keys.just_pressed(KeyCode::KeyQ) || (input.clicked)(CreationButton::TurnLeft) {
+                preview.0 -= 0.25;
+            }
+            if input.keys.just_pressed(KeyCode::KeyE) || (input.clicked)(CreationButton::TurnRight)
+            {
+                preview.0 += 0.25;
+            }
+        }
+    }
+}
+
+fn creation_summary(
+    creation: &mut Creation,
+    profile: &CharacterCreationProfile,
+    runtime: &mut GameplayRuntime,
+    input: &PageInput,
+) -> String {
+    let player = runtime.session().document().player;
+
+    let body = format!(
+        "Récapitulatif\n{} · {}\n{} caractéristiques · {} compétences principales · {} secondaires\nTalent : {}\nSilhouette : {}\nEntrée : commencer l’aventure",
+        creation.draft.name,
+        creation.draft.origin,
+        creation.draft.attributes.len(),
+        creation.draft.primary.len(),
+        creation.draft.secondary.len(),
+        creation
+            .draft
+            .talent
+            .as_deref()
+            .unwrap_or("à choisir plus tard"),
+        creation.draft.silhouette
+    );
+    if input.confirm() {
+        if let Err(error) = creation.draft.validate(profile) {
+            creation.message = error.to_string();
+        } else {
+            let sequence = runtime.session().state().sequence;
+            let request = GameRequest {
+                command_id: forge_core::CommandId::deterministic(format!(
+                    "creation/{player}/{sequence}"
+                )),
+                expected_sequence: sequence,
+                actor: player,
+                action: GameAction::CreatePlayerCharacter {
+                    draft: creation.draft.clone(),
+                },
+            };
+            match runtime.queue(request) {
+                Ok(()) => {
+                    creation.pending = true;
+                    creation.message = "Création en cours…".into();
+                }
+                Err(error) => creation.message = error,
+            }
+        }
+    }
+    body
+}
+
+fn creation_story(
+    creation: &mut Creation,
+    typed: &mut MessageReader<KeyboardInput>,
+    input: &PageInput,
+) -> String {
+    const FIELDS: [&str; 5] = ["objectif", "relation", "limite", "reputation", "groupe"];
+    const LABELS: [&str; 5] = [
+        "Objectif immédiat",
+        "Relation importante",
+        "Peur ou limite",
+        "Réputation initiale",
+        "Raison de rejoindre le groupe",
+    ];
+    let mut body = String::new();
+    input.cycle(&mut creation.cursor, FIELDS.len());
+    let field = FIELDS[creation.cursor.min(FIELDS.len() - 1)];
+    let value = creation.draft.history.entry(field.into()).or_default();
+    if input.keys.just_pressed(KeyCode::Backspace) {
+        value.pop();
+    }
+    for event in typed.read() {
+        if event.state == ButtonState::Pressed
+            && let Some(text) = event.text.as_deref()
+        {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                if value.chars().count() < 240 {
+                    value.push(ch);
+                }
+            }
+        }
+    }
+    body.push_str("Histoire · sélectionnez un champ puis saisissez son texte\n");
+    for (i, (field, label)) in FIELDS.iter().zip(LABELS).enumerate() {
+        let _ = writeln!(
+            body,
+            "{} {} : {}",
+            if i == creation.cursor { "›" } else { " " },
+            label,
+            creation
+                .draft
+                .history
+                .get(*field)
+                .map_or("", String::as_str)
+        );
+    }
+    body
 }
 
 fn spawn(
@@ -671,6 +1372,10 @@ fn fit_avatar(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The nested panel uses parent-relative layout and paint order"
+)]
 fn spawn_creation_panel(commands: &mut Commands, creation: &Creation, font: FontSource) {
     commands
         .spawn((
@@ -821,23 +1526,20 @@ fn spawn_creation_panel(commands: &mut Commands, creation: &Creation, font: Font
         });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy injects independent system parameters"
+)]
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: MessageReader<KeyboardInput>,
     mut creation: ResMut<Creation>,
     mut runtime: Option<ResMut<GameplayRuntime>>,
     mut panels: Query<&mut Visibility, (With<CreationPanel>, Without<CreationAvatar>)>,
-    mut avatar: Query<
-        (
-            &mut forge_engine::native_gameplay::AvatarPreview,
-            &mut forge_engine::native_gameplay::AvatarStyle,
-            &mut Visibility,
-        ),
-        (With<CreationAvatar>, Without<CreationPanel>),
-    >,
+    mut avatar: CreationAvatarQuery,
     mut texts: Query<&mut FolioText, With<CreationText>>,
     mut focus: Option<ResMut<forge_engine::PlayerInputFocus>>,
-    clicked: Query<(&Interaction, &CreationButton), (Changed<Interaction>, With<Button>)>,
+    clicked: CreationClicks,
     mut storage: ResMut<DraftStorage>,
 ) {
     let Some(profile) = creation.profile.clone() else {
@@ -869,10 +1571,10 @@ fn input(
     }
     if creation.pending && !runtime.has_queued_actions() {
         creation.pending = false;
-        creation.message = runtime
+        runtime
             .error()
             .unwrap_or("La création n’a pas été acceptée. Vérifiez le récapitulatif.")
-            .to_owned();
+            .clone_into(&mut creation.message);
     }
     if creation.pending {
         return;
@@ -882,533 +1584,26 @@ fn input(
             .iter()
             .any(|(interaction, item)| *interaction == Interaction::Pressed && *item == button)
     };
-    if clicked(CreationButton::Restart) {
-        creation.draft = CharacterDraft::default();
-        creation.draft.origin = profile.origins.iter().next().cloned().unwrap_or_default();
-        creation.draft.silhouette = profile
-            .appearances
-            .keys()
-            .next()
-            .cloned()
-            .unwrap_or_default();
-        creation.draft.attributes = profile
-            .attributes
-            .iter()
-            .map(|(id, rule)| (id.clone(), rule.minimum))
-            .collect();
-        creation.step = 0;
-        creation.cursor = 0;
-        creation.search.clear();
-        creation.family.clear();
-        creation.searching = false;
-        creation.message =
-            "Nouveau brouillon ; l’ancien reste enregistré jusqu’au prochain enregistrement."
-                .into();
-    }
-    let previous_step = creation.step;
-    if (keys.just_pressed(KeyCode::PageUp) || clicked(CreationButton::Previous))
-        && creation.step > 0
+    let page_input = PageInput {
+        keys: &keys,
+        clicked: &clicked,
+    };
+    if navigate_draft(&mut creation, &profile, &page_input)
+        && let Err(error) = save_draft(&mut storage, runtime.session().document(), &creation, false)
     {
-        creation.step -= 1;
-        creation.cursor = 0;
-        creation.search.clear();
-        creation.family.clear();
-        creation.searching = false;
+        creation.message = format!("Brouillon non enregistré : {error}");
     }
-    if (keys.just_pressed(KeyCode::PageDown) || clicked(CreationButton::Next)) && creation.step < 6
-    {
-        creation.step += 1;
-        creation.cursor = 0;
-        creation.search.clear();
-        creation.family.clear();
-        creation.searching = false;
-    }
-    if previous_step != creation.step {
-        if let Err(error) = save_draft(&mut storage, runtime.session().document(), &creation, false)
-        {
-            creation.message = format!("Brouillon non enregistré : {error}");
-        }
-    }
-    if matches!(creation.step, 2 | 3)
-        && (keys.just_pressed(KeyCode::Slash) || clicked(CreationButton::Search))
-    {
-        creation.searching = !creation.searching;
-    }
-    if creation.searching {
-        if keys.just_pressed(KeyCode::Backspace) {
-            creation.search.pop();
-            creation.cursor = 0;
-        }
-        for event in typed.read() {
-            if event.state == ButtonState::Pressed
-                && let Some(value) = event.text.as_deref()
-            {
-                for ch in value.chars().filter(|ch| !ch.is_control() && *ch != '/') {
-                    if creation.search.len() < 100 {
-                        creation.search.push(ch);
-                        creation.cursor = 0;
-                    }
-                }
-            }
-        }
-    }
-    if matches!(creation.step, 2 | 3)
-        && ((!creation.searching && keys.just_pressed(KeyCode::KeyF))
-            || clicked(CreationButton::Filter))
-    {
-        let families: std::collections::BTreeSet<_> = if creation.step == 2 {
-            profile
-                .skills
-                .values()
-                .map(|item| item.family.clone())
-                .filter(|v| !v.is_empty())
-                .collect()
-        } else {
-            profile
-                .talents
-                .values()
-                .map(|item| item.family.clone())
-                .filter(|v| !v.is_empty())
-                .collect()
-        };
-        let mut options = vec![String::new()];
-        options.extend(families);
-        let index = options
-            .iter()
-            .position(|v| v == &creation.family)
-            .unwrap_or(0);
-        creation.family = options[(index + 1) % options.len()].clone();
-        creation.cursor = 0;
-    }
-    let down = keys.just_pressed(KeyCode::ArrowDown) || clicked(CreationButton::Down);
-    let up = keys.just_pressed(KeyCode::ArrowUp) || clicked(CreationButton::Up);
-    let left = keys.just_pressed(KeyCode::ArrowLeft) || clicked(CreationButton::Left);
-    let right = keys.just_pressed(KeyCode::ArrowRight) || clicked(CreationButton::Right);
-    let confirm = keys.just_pressed(KeyCode::Enter) || clicked(CreationButton::Confirm);
-    if let Ok((mut preview, mut style, mut visibility)) = avatar.single_mut() {
-        *visibility = Visibility::Visible;
-        if style.0 != creation.draft.silhouette {
-            style.0 = creation.draft.silhouette.clone();
-        }
-        let variant = creation.draft.appearance.get("variante").cloned();
-        if style.1 != variant {
-            style.1 = variant;
-        }
-        if creation.step == 4 {
-            if keys.just_pressed(KeyCode::KeyQ) || clicked(CreationButton::TurnLeft) {
-                preview.0 -= 0.25;
-            }
-            if keys.just_pressed(KeyCode::KeyE) || clicked(CreationButton::TurnRight) {
-                preview.0 += 0.25;
-            }
-        }
-    }
-    let mut body = String::new();
-    match creation.step {
-        0 => {
-            if keys.just_pressed(KeyCode::Backspace) {
-                creation.draft.name.pop();
-            }
-            for event in typed.read() {
-                if event.state == ButtonState::Pressed
-                    && let Some(value) = event.text.as_deref()
-                {
-                    for ch in value.chars().filter(|ch| !ch.is_control()) {
-                        if creation.draft.name.chars().count() < 80 {
-                            creation.draft.name.push(ch);
-                        }
-                    }
-                }
-            }
-            let origins: Vec<_> = profile.origins.iter().collect();
-            if !origins.is_empty() && (left || right) {
-                let i = origins
-                    .iter()
-                    .position(|id| **id == creation.draft.origin)
-                    .unwrap_or(0);
-                let i = if right {
-                    (i + 1) % origins.len()
-                } else {
-                    (i + origins.len() - 1) % origins.len()
-                };
-                creation.draft.origin = origins[i].clone();
-            }
-            body = format!(
-                "Identité\nNom : {}\nOrigine : {}\nSaisissez votre nom ; changez l’origine avec les flèches.",
-                creation.draft.name, creation.draft.origin
-            );
-        }
-        1 => {
-            let attrs: Vec<_> = profile.attributes.iter().collect();
-            if !attrs.is_empty() {
-                if down {
-                    creation.cursor = (creation.cursor + 1) % attrs.len();
-                }
-                if up {
-                    creation.cursor = (creation.cursor + attrs.len() - 1) % attrs.len();
-                }
-                let (id, rule) = attrs[creation.cursor.min(attrs.len() - 1)];
-                let value = creation
-                    .draft
-                    .attributes
-                    .entry(id.clone())
-                    .or_insert(rule.minimum);
-                if left && *value > rule.minimum {
-                    *value -= 1;
-                }
-                if right && *value < rule.maximum {
-                    *value += 1;
-                }
-            }
-            body.push_str(&format!(
-                "Caractéristiques · budget {}\n",
-                profile.attribute_budget
-            ));
-            for (i, (id, _)) in attrs.iter().enumerate() {
-                body.push_str(&format!(
-                    "{} {} : {}\n",
-                    if i == creation.cursor { "›" } else { " " },
-                    id,
-                    creation.draft.attributes.get(*id).copied().unwrap_or(0)
-                ));
-            }
-            body.push_str("Flèches haut/bas : choisir · gauche/droite : modifier");
-        }
-        2 => {
-            let skills = profile.find_skills(
-                &creation.search,
-                (!creation.family.is_empty()).then_some(creation.family.as_str()),
-            );
-            if !skills.is_empty() {
-                if down {
-                    creation.cursor = (creation.cursor + 1) % skills.len();
-                }
-                if up {
-                    creation.cursor = (creation.cursor + skills.len() - 1) % skills.len();
-                }
-                let id = skills[creation.cursor.min(skills.len() - 1)].0;
-                let result = if (!creation.searching && keys.just_pressed(KeyCode::KeyP))
-                    || clicked(CreationButton::Primary)
-                {
-                    Some(creation.draft.select_skill(&profile, id, true))
-                } else if (!creation.searching && keys.just_pressed(KeyCode::KeyS))
-                    || clicked(CreationButton::Secondary)
-                {
-                    Some(creation.draft.select_skill(&profile, id, false))
-                } else if (!creation.searching && keys.just_pressed(KeyCode::KeyB))
-                    || clicked(CreationButton::Bonus)
-                {
-                    Some(creation.draft.set_bonus(id))
-                } else {
-                    if (!creation.searching && keys.just_pressed(KeyCode::Delete))
-                        || clicked(CreationButton::Remove)
-                    {
-                        creation.draft.remove_skill(id);
-                    }
-                    None
-                };
-                if let Some(result) = result {
-                    creation.message = result.err().map(|e| e.to_string()).unwrap_or_default();
-                }
-            }
-            body.push_str(&format!(
-                "Compétences · principales {}/{} · secondaires {}/{}\n",
-                creation.draft.primary.len(),
-                profile.primary_count,
-                creation.draft.secondary.len(),
-                profile.secondary_count
-            ));
-            for (i, (id, skill)) in skills
-                .iter()
-                .enumerate()
-                .skip(creation.cursor.saturating_sub(5))
-                .take(11)
-            {
-                body.push_str(&format!(
-                    "{} {} [{}{}{}]\n",
-                    if i == creation.cursor { "›" } else { " " },
-                    skill.name,
-                    if creation.draft.primary.contains(*id) {
-                        "P"
-                    } else {
-                        ""
-                    },
-                    if creation.draft.secondary.contains(*id) {
-                        "S"
-                    } else {
-                        ""
-                    },
-                    if creation.draft.bonus.as_deref() == Some(*id) {
-                        " +"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-            if let Some((id, skill)) = skills.get(creation.cursor) {
-                let score = creation
-                    .draft
-                    .skill_values(&profile)
-                    .get(*id)
-                    .copied()
-                    .unwrap_or(0);
-                let gained: Vec<_> = skill
-                    .acquisitions
-                    .range(..=score)
-                    .map(|(_, name)| name.as_str())
-                    .collect();
-                body.push_str(&format!(
-                    "\nScore : {} · attributs : {} · acquis : {}\n",
-                    score,
-                    skill
-                        .attributes
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    gained.join(", ")
-                ));
-            }
-            body.push_str(&format!("P principale · S secondaire · B bonus · Suppr retirer\nDomaine : {} (F pour changer)\nRecherche : {}{}",if creation.family.is_empty(){"Tous"}else{&creation.family}, creation.search, if creation.searching {" (saisie active ; / pour terminer)"} else {" (/ pour saisir)"}));
-        }
-        3 => {
-            let talents = profile.find_talents(
-                &creation.search,
-                (!creation.family.is_empty()).then_some(creation.family.as_str()),
-            );
-            if !talents.is_empty() {
-                if down {
-                    creation.cursor = (creation.cursor + 1) % talents.len();
-                }
-                if up {
-                    creation.cursor = (creation.cursor + talents.len() - 1) % talents.len();
-                }
-                if confirm && !creation.searching {
-                    creation.draft.talent =
-                        Some(talents[creation.cursor.min(talents.len() - 1)].0.to_owned());
-                }
-            }
-            if ((!creation.searching && keys.just_pressed(KeyCode::Delete))
-                || clicked(CreationButton::Remove))
-                && profile.allow_deferred_talent
-            {
-                creation.draft.talent = None;
-            }
-            body.push_str("Talent initial\n");
-            for (i, (id, talent)) in talents
-                .iter()
-                .enumerate()
-                .skip(creation.cursor.saturating_sub(5))
-                .take(11)
-            {
-                let eligible =
-                    forge_gameplay::CharacterProgress::from_draft(&creation.draft, &profile)
-                        .talent_eligibility(&profile, id, true)
-                        .is_ok();
-                body.push_str(&format!(
-                    "{} {}{}{}\n",
-                    if i == creation.cursor { "›" } else { " " },
-                    talent.name,
-                    if eligible {
-                        ""
-                    } else {
-                        " · prérequis manquants"
-                    },
-                    if creation.draft.talent.as_deref() == Some(*id) {
-                        " · choisi"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-            if let Some((_, talent)) = talents.get(creation.cursor) {
-                let values =
-                    forge_gameplay::CharacterProgress::from_draft(&creation.draft, &profile);
-                for (index, rank) in talent.ranks.iter().enumerate() {
-                    let skills = rank
-                        .skills
-                        .iter()
-                        .map(|(id, required)| {
-                            format!(
-                                "{} {}/{}",
-                                id,
-                                values.skills.get(id).copied().unwrap_or(0),
-                                required
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let attributes = rank
-                        .attributes
-                        .iter()
-                        .map(|(id, required)| {
-                            format!(
-                                "{} {}/{}",
-                                id,
-                                values.attributes.get(id).copied().unwrap_or(0),
-                                required
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    body.push_str(&format!(
-                        "\nRang {} · coût {} · compétences {} · attributs {}\n{}\n{}\n",
-                        index + 1,
-                        rank.cost,
-                        skills,
-                        attributes,
-                        rank.description,
-                        rank.unresolved_requirements.join(", ")
-                    ));
-                }
-            }
-            body.push_str(&format!("Entrée : choisir · Suppr : choisir plus tard si autorisé\nDomaine : {} (F pour changer)\nRecherche : {}{}",if creation.family.is_empty(){"Tous"}else{&creation.family},creation.search,if creation.searching {" (saisie active ; / pour terminer)"}else{" (/ pour saisir)"}));
-        }
-        4 => {
-            if clicked(CreationButton::ResetAppearance) {
-                creation.draft.appearance.clear();
-                creation.draft.silhouette = profile
-                    .appearances
-                    .keys()
-                    .next()
-                    .cloned()
-                    .unwrap_or_default();
-                creation.message =
-                    "Apparence réinitialisée ; les autres choix sont conservés.".into();
-            }
-            let silhouettes: Vec<_> = profile.appearances.keys().collect();
-            if !silhouettes.is_empty() && (left || right) {
-                let i = silhouettes
-                    .iter()
-                    .position(|id| **id == creation.draft.silhouette)
-                    .unwrap_or(0);
-                let i = if right {
-                    (i + 1) % silhouettes.len()
-                } else {
-                    (i + silhouettes.len() - 1) % silhouettes.len()
-                };
-                creation.draft.silhouette = silhouettes[i].clone();
-            }
-            let variants: Vec<_> = profile
-                .appearances
-                .get(&creation.draft.silhouette)
-                .into_iter()
-                .flatten()
-                .collect();
-            if !variants.is_empty() {
-                if down {
-                    creation.cursor = (creation.cursor + 1) % variants.len();
-                }
-                if up {
-                    creation.cursor = (creation.cursor + variants.len() - 1) % variants.len();
-                }
-                creation.cursor = creation.cursor.min(variants.len() - 1);
-                if confirm {
-                    let selected = variants[creation.cursor].to_string();
-                    creation
-                        .draft
-                        .appearance
-                        .insert("variante".into(), selected);
-                }
-            }
-            body = format!(
-                "Apparence\nSilhouette : {}\nVariante : {}\n{}\nQ / E : tourner l’aperçu. Les variantes incompatibles sont signalées à la finalisation.",
-                creation.draft.silhouette,
-                creation
-                    .draft
-                    .appearance
-                    .get("variante")
-                    .map_or("aucune", String::as_str),
-                variants.get(creation.cursor).map_or("", |v| v.as_str())
-            );
-        }
-        5 => {
-            const FIELDS: [&str; 5] = ["objectif", "relation", "limite", "reputation", "groupe"];
-            const LABELS: [&str; 5] = [
-                "Objectif immédiat",
-                "Relation importante",
-                "Peur ou limite",
-                "Réputation initiale",
-                "Raison de rejoindre le groupe",
-            ];
-            if down {
-                creation.cursor = (creation.cursor + 1) % FIELDS.len();
-            }
-            if up {
-                creation.cursor = (creation.cursor + FIELDS.len() - 1) % FIELDS.len();
-            }
-            let field = FIELDS[creation.cursor.min(FIELDS.len() - 1)];
-            let value = creation.draft.history.entry(field.into()).or_default();
-            if keys.just_pressed(KeyCode::Backspace) {
-                value.pop();
-            }
-            for event in typed.read() {
-                if event.state == ButtonState::Pressed
-                    && let Some(text) = event.text.as_deref()
-                {
-                    for ch in text.chars().filter(|ch| !ch.is_control()) {
-                        if value.chars().count() < 240 {
-                            value.push(ch);
-                        }
-                    }
-                }
-            }
-            body.push_str("Histoire · sélectionnez un champ puis saisissez son texte\n");
-            for (i, (field, label)) in FIELDS.iter().zip(LABELS).enumerate() {
-                body.push_str(&format!(
-                    "{} {} : {}\n",
-                    if i == creation.cursor { "›" } else { " " },
-                    label,
-                    creation
-                        .draft
-                        .history
-                        .get(*field)
-                        .map_or("", String::as_str)
-                ));
-            }
-        }
-        _ => {
-            body = format!(
-                "Récapitulatif\n{} · {}\n{} caractéristiques · {} compétences principales · {} secondaires\nTalent : {}\nSilhouette : {}\nEntrée : commencer l’aventure",
-                creation.draft.name,
-                creation.draft.origin,
-                creation.draft.attributes.len(),
-                creation.draft.primary.len(),
-                creation.draft.secondary.len(),
-                creation
-                    .draft
-                    .talent
-                    .as_deref()
-                    .unwrap_or("à choisir plus tard"),
-                creation.draft.silhouette
-            );
-            if confirm {
-                match creation.draft.validate(&profile) {
-                    Err(error) => creation.message = error.to_string(),
-                    Ok(()) => {
-                        let sequence = runtime.session().state().sequence;
-                        let request = GameRequest {
-                            command_id: forge_core::CommandId::deterministic(format!(
-                                "creation/{player}/{sequence}"
-                            )),
-                            expected_sequence: sequence,
-                            actor: player,
-                            action: GameAction::CreatePlayerCharacter {
-                                draft: creation.draft.clone(),
-                            },
-                        };
-                        match runtime.queue(request) {
-                            Ok(()) => {
-                                creation.pending = true;
-                                creation.message = "Création en cours…".into();
-                            }
-                            Err(error) => creation.message = error,
-                        }
-                    }
-                }
-            }
-        }
-    }
+    filter_draft(&mut creation, &profile, &page_input, &mut typed);
+    update_avatar(&mut avatar, &creation, &page_input);
+    let body = match creation.step {
+        0 => creation_identity(&mut creation, &profile, &mut typed, &page_input),
+        1 => creation_attributes(&mut creation, &profile, &page_input),
+        2 => creation_skills(&mut creation, &profile, &page_input),
+        3 => creation_talents(&mut creation, &profile, &page_input),
+        4 => creation_appearance(&mut creation, &profile, &page_input),
+        5 => creation_story(&mut creation, &mut typed, &page_input),
+        _ => creation_summary(&mut creation, &profile, runtime, &page_input),
+    };
     if keys.just_pressed(KeyCode::F7) || clicked(CreationButton::Save) {
         creation.message =
             match save_draft(&mut storage, runtime.session().document(), &creation, false) {
@@ -1448,6 +1643,10 @@ impl FolioText {
     clippy::type_complexity,
     reason = "Bevy view query for the two character sheets"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Text replacement preserves the order and identity of existing child nodes"
+)]
 fn sync_folio_text(
     mut commands: Commands,
     blocks: Query<(Entity, &PartGroup, &FolioText, Option<&Children>), Changed<FolioText>>,
@@ -1457,7 +1656,7 @@ fn sync_folio_text(
     for (parent, group, content, children) in &blocks {
         let count = content.body.lines().count();
         let same_length = children.is_some_and(|c| c.len() == count + 2);
-        let mut existing = children.into_iter().flat_map(|list| list.iter());
+        let mut existing = children.into_iter().flat_map(Children::iter);
         if !same_length {
             for entity in existing.by_ref() {
                 commands.entity(entity).despawn();
@@ -1479,7 +1678,7 @@ fn sync_folio_text(
                             if let Ok(mut text) = rows.get_mut(child)
                                 && text.0 != target
                             {
-                                text.0 = target.to_owned();
+                                target.clone_into(&mut text.0);
                             }
                         }
                     }
@@ -1488,7 +1687,7 @@ fn sync_folio_text(
                 if let Ok(mut text) = rows.get_mut(entity)
                     && text.0 != line
                 {
-                    text.0 = line.to_owned();
+                    line.clone_into(&mut text.0);
                 }
                 continue;
             }
@@ -1547,12 +1746,10 @@ fn sync_folio_text(
                 ));
                 continue;
             }
-            let key = if i < count {
-                format!("field-{i}")
-            } else if i == count {
-                "message".to_owned()
-            } else {
-                "help".to_owned()
+            let key = match i.cmp(&count) {
+                std::cmp::Ordering::Less => format!("field-{i}"),
+                std::cmp::Ordering::Equal => "message".to_owned(),
+                std::cmp::Ordering::Greater => "help".to_owned(),
             };
             commands.entity(parent).with_child((
                 PartGroup(group.0),
@@ -1599,6 +1796,10 @@ struct PartGroup(bool);
 struct FolioBorder(bool);
 #[derive(Component)]
 struct FolioEmblem(bool);
+#[expect(
+    clippy::too_many_lines,
+    reason = "The header and its controls form one ordered hierarchy"
+)]
 fn heading(
     panel: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
     font: &FontSource,
@@ -1928,4 +2129,50 @@ pub(super) fn preview(app: &mut App, screen: u8, band: usize) {
     )
     .add_systems(Update, sync_folio_text)
     .add_systems(PostUpdate, paint_folios);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_and_buttons_cycle_the_same_filtered_choices() {
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::ArrowUp);
+        let empty_keys = ButtonInput::default();
+        let keyboard = PageInput {
+            keys: &keys,
+            clicked: &|_| false,
+        };
+        let pointer = PageInput {
+            keys: &empty_keys,
+            clicked: &|button| button == CreationButton::Up,
+        };
+        for input in [keyboard, pointer] {
+            let mut cursor = 0;
+            input.cycle(&mut cursor, 0);
+            assert_eq!(cursor, 0);
+            input.cycle(&mut cursor, 3);
+            assert_eq!(cursor, 2);
+            input.cycle(&mut cursor, 3);
+            assert_eq!(cursor, 1);
+        }
+    }
+
+    #[test]
+    fn changing_progression_tab_resets_the_selected_row() {
+        let mut state = ProgressPanelState {
+            cursor: 9,
+            ..default()
+        };
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::Tab);
+        choose_tab(&mut state, &keys, &|_| false);
+        assert_eq!((state.tab, state.cursor), (1, 0));
+        state.cursor = 3;
+        choose_tab(&mut state, &ButtonInput::default(), &|button| {
+            button == ProgressButton::Attributes
+        });
+        assert_eq!((state.tab, state.cursor), (2, 0));
+    }
 }

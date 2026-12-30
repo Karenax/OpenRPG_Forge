@@ -188,7 +188,6 @@ enum IntentKind {
 impl IntentKind {
     fn of(intent: &PartyIntent) -> Self {
         match intent {
-            PartyIntent::ProposeTrade { .. } => Self::Propose,
             PartyIntent::AcceptTrade { .. } => Self::Accept,
             PartyIntent::CancelTrade { .. } => Self::Cancel,
             _ => Self::Propose,

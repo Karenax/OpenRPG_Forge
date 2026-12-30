@@ -460,16 +460,17 @@ impl PartyActions {
             Screen::Rescue { mut cursor } => {
                 let targets = self.rescue_targets();
                 step_cursor(&mut cursor, keys, targets.len());
-                if enter && self.can_act() {
-                    if let Some(&(target, raise)) = targets.get(cursor) {
-                        self.queued_intent = Some(if raise {
-                            PartyIntent::Raise { target }
-                        } else {
-                            PartyIntent::Stabilize { target }
-                        });
-                        self.status = "Secours en cours…".into();
-                        return Screen::Root { cursor: 0 };
-                    }
+                if enter
+                    && self.can_act()
+                    && let Some(&(target, raise)) = targets.get(cursor)
+                {
+                    self.queued_intent = Some(if raise {
+                        PartyIntent::Raise { target }
+                    } else {
+                        PartyIntent::Stabilize { target }
+                    });
+                    self.status = "Secours en cours…".into();
+                    return Screen::Root { cursor: 0 };
                 }
                 Screen::Rescue { cursor }
             }

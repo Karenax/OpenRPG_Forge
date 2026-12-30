@@ -38,6 +38,15 @@ the water host. Loading, terrain replacement, profile changes and water errors
 retain their admission checks. Projection readiness and capture still require
 the current crest buffer to be displayed.
 
+Switching to first person hides the local body from the camera while keeping
+its eligible opaque shadow casters. This avoids rebuilding the vegetation
+projection just for the camera switch. Explicitly hidden parts stay excluded.
+
+Native scenario captures allow one pending PNG at a time. After GPU readback,
+a compute worker converts and encodes the image. The scenario publishes it
+after checking the PNG header and waits for completion before advancing.
+Use `forge::capture=debug` to distinguish encoding time from frame time.
+
 The native module host formats Bevy events on the emitting thread and sends
 them to a dedicated stderr writer. Its queue holds 4,096 records. A sustained
 stall can still block producers once the queue fills. Normal shutdown drains

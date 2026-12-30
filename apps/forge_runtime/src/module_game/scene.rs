@@ -422,6 +422,13 @@ pub fn run(
     run_app(app, evidence, water_qualification)
 }
 
+#[cfg_attr(
+    not(feature = "qualification"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "The qualification build validates the frame pacing override"
+    )
+)]
 fn configure_cooperative_frame_pacing(app: &mut App) -> Result<(), String> {
     use bevy::winit::{UpdateMode, WinitSettings};
     #[cfg(feature = "qualification")]
@@ -1094,7 +1101,7 @@ fn pointer_capture(
     } else if ui_open && menu_return.is_none() {
         *menu_return = Some(*control_requested);
     }
-    let returning = if !blocked { menu_return.take() } else { None };
+    let returning = if blocked { None } else { menu_return.take() };
     let clicked = returning.unwrap_or_else(|| mouse.just_pressed(MouseButton::Left));
     if blocked {
         cursor.grab_mode = CursorGrabMode::None;
@@ -1308,6 +1315,30 @@ fn configure_source_graph_contacts(
 #[cfg(test)]
 mod tests;
 
+/// Hand off only after the activating click or key has left the input schedule.
+fn open_solo_settings(
+    mut request: ResMut<forge_engine::native_gameplay::NativeMenuRequest>,
+    mut preferences: Option<ResMut<super::player_preferences::Settings>>,
+    mut graphics: Option<ResMut<super::graphics::GraphicsUi>>,
+    state: Option<Res<super::graphics::State>>,
+    mut overlay: Option<ResMut<forge_engine::player_controller::PlayerSettingsOverlay>>,
+) {
+    if let Some(display) = request.display.take() {
+        if display {
+            if let Some((menu, state)) = graphics.as_deref_mut().zip(state.as_deref()) {
+                menu.open_menu(state);
+            }
+        } else if let Some(settings) = preferences.as_deref_mut() {
+            settings.open_menu();
+            if let Some(active) = overlay.as_deref_mut() {
+                active.0 = true;
+            }
+        }
+    }
+    request.active = preferences.as_deref().is_some_and(|p| p.open)
+        || graphics.as_deref().is_some_and(|g| g.open);
+}
+
 #[cfg(test)]
 mod source_graph_contact_wiring_tests {
     use super::*;
@@ -1343,28 +1374,4 @@ mod source_graph_contact_wiring_tests {
         assert!(configure_source_graph_contacts(&mut app, true, Some(&invalid)).is_err());
         assert!(!app.world().contains_resource::<SceneContactSettings>());
     }
-}
-
-/// Hand off only after the activating click or key has left the input schedule.
-fn open_solo_settings(
-    mut request: ResMut<forge_engine::native_gameplay::NativeMenuRequest>,
-    mut preferences: Option<ResMut<super::player_preferences::Settings>>,
-    mut graphics: Option<ResMut<super::graphics::GraphicsUi>>,
-    state: Option<Res<super::graphics::State>>,
-    mut overlay: Option<ResMut<forge_engine::player_controller::PlayerSettingsOverlay>>,
-) {
-    if let Some(display) = request.display.take() {
-        if display {
-            if let Some((menu, state)) = graphics.as_deref_mut().zip(state.as_deref()) {
-                menu.open_menu(state);
-            }
-        } else if let Some(settings) = preferences.as_deref_mut() {
-            settings.open_menu();
-            if let Some(active) = overlay.as_deref_mut() {
-                active.0 = true;
-            }
-        }
-    }
-    request.active = preferences.as_deref().is_some_and(|p| p.open)
-        || graphics.as_deref().is_some_and(|g| g.open);
 }

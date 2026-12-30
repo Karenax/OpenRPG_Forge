@@ -805,7 +805,9 @@ pub(super) fn input(mut input: Input) {
             // The solo pause menu opens the dialog after this frame's input.
             return;
         }
-        if !input.ui.open {
+        if input.ui.open {
+            input.ui.open = false;
+        } else {
             if let Some(game) = &mut input.game {
                 game.close();
                 if game.is_open() {
@@ -813,8 +815,6 @@ pub(super) fn input(mut input: Input) {
                 }
             }
             input.ui.open_menu(&input.state);
-        } else {
-            input.ui.open = false;
         }
         input.ui.consumed_pointer = true;
     }
@@ -1414,6 +1414,18 @@ fn update_terrain_presentation(
     }
 }
 
+type PreviewTexts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Text,
+        Option<&'static ControlValue>,
+        Has<Status>,
+        Has<PageLabel>,
+        Has<Title>,
+    ),
+>;
+
 // Read-only panel preview. No graphics state, device changes or settings I/O.
 pub(in crate::module_game) fn preview(app: &mut App, band: usize) {
     let advanced = band > 1;
@@ -1421,13 +1433,7 @@ pub(in crate::module_game) fn preview(app: &mut App, band: usize) {
     app.add_systems(Startup, spawn).add_systems(
         PostStartup,
         move |mut sections: Query<(Has<Root>, Option<&Section>, &mut Node, &mut Visibility)>,
-              mut texts: Query<(
-            &mut Text,
-            Option<&ControlValue>,
-            Has<Status>,
-            Has<PageLabel>,
-            Has<Title>,
-        )>,
+              mut texts: PreviewTexts,
               runtime: Option<Res<GameplayRuntime>>| {
             let theme = screen_theme(runtime.as_deref());
             for (root, section, mut node, mut visible) in &mut sections {
@@ -1454,13 +1460,13 @@ pub(in crate::module_game) fn preview(app: &mut App, band: usize) {
                 } else if number {
                     text.0 = format!("Réglages {} / {CONTROL_PAGES}", page + 1);
                 } else if status {
-                    text.0 = "Profil élevé".to_owned();
+                    "Profil élevé".clone_into(&mut text.0);
                 } else if title {
                     if let Some(name) = theme.title.as_ref() {
                         text.0.clone_from(name);
                     }
                 } else if advanced && text.0 == "Réglages avancés" {
-                    text.0 = "Retour aux profils".to_owned();
+                    "Retour aux profils".clone_into(&mut text.0);
                 }
             }
         },
