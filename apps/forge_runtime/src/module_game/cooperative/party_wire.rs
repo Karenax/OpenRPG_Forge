@@ -169,6 +169,12 @@ impl PartyCatalog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum PartyIntent {
+    Stabilize {
+        target: EntityId,
+    },
+    Raise {
+        target: EntityId,
+    },
     SetEquipment {
         slot: EquipmentSlot,
         item: Option<EntityId>,
@@ -200,6 +206,8 @@ impl PartyIntent {
     #[must_use]
     pub(super) fn action(&self) -> GameAction {
         match *self {
+            Self::Stabilize { target } => GameAction::Stabilize { target },
+            Self::Raise { target } => GameAction::Raise { target },
             Self::SetEquipment { slot, item } => GameAction::SetEquipment { slot, item },
             Self::UseAbility { ability, target } => GameAction::UseAbility { ability, target },
             Self::CancelEffect { instance } => GameAction::CancelEffect { instance },
@@ -261,6 +269,8 @@ impl PartyRequest {
             }
             Some(
                 PartyIntent::UseAbility { .. }
+                | PartyIntent::Stabilize { .. }
+                | PartyIntent::Raise { .. }
                 | PartyIntent::SetEquipment { .. }
                 | PartyIntent::CancelEffect { .. }
                 | PartyIntent::AcceptTrade { .. }
@@ -312,6 +322,8 @@ pub(super) struct PartyActor {
     pub(super) name: String,
     pub(super) max_vitality: u32,
     pub(super) vitality: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) rescue: Option<forge_gameplay::RescuePhase>,
 }
 
 /// An active effect whose target may cancel it.
@@ -418,6 +430,7 @@ impl PartyView {
                 name: definition.name.clone(),
                 max_vitality: definition.max_vitality,
                 vitality: status.vitality,
+                rescue: session.rescue_phase(actor),
             });
         }
         if actors.len() > MAX_COOPERATIVE_PLAYERS {
@@ -536,6 +549,28 @@ impl PartyView {
             }
             if actor.max_vitality == 0 || actor.vitality > actor.max_vitality {
                 return Err("party roster contains an invalid vitality".into());
+            }
+            if actor.rescue.is_some()
+                && catalog
+                    .source
+                    .as_ref()
+                    .and_then(GameplayDocument::party_combat_rules)
+                    .is_none_or(|rules| rules.rescue.is_none())
+            {
+                return Err("party rescue state lacks authored rules".into());
+            }
+            if matches!(
+                actor.rescue,
+                Some(
+                    forge_gameplay::RescuePhase::Downed { .. }
+                        | forge_gameplay::RescuePhase::Stabilized
+                        | forge_gameplay::RescuePhase::Dead
+                )
+            ) && actor.vitality != 0
+                || matches!(actor.rescue, Some(forge_gameplay::RescuePhase::Recovered))
+                    && actor.vitality == 0
+            {
+                return Err("party rescue state disagrees with vitality".into());
             }
         }
         let Some(viewer) = self.actors.iter().find(|actor| actor.actor == self.viewer) else {
@@ -707,6 +742,7 @@ mod tests {
                     name: "Viewer".into(),
                     max_vitality: 10,
                     vitality: 8,
+                    rescue: None,
                 },
                 PartyActor {
                     actor: id("guest"),
@@ -715,6 +751,7 @@ mod tests {
                     name: "Guest".into(),
                     max_vitality: 10,
                     vitality: 5,
+                    rescue: None,
                 },
             ],
             offers: vec![TradeOffer {
@@ -735,6 +772,20 @@ mod tests {
             effects_total: 1,
             pending_cast: None,
         }
+    }
+
+    #[test]
+    fn rescue_phase_round_trips_in_party_roster() {
+        let mut actor = view().actors[1].clone();
+        actor.vitality = 0;
+        actor.rescue = Some(forge_gameplay::RescuePhase::Downed { deadline_ns: 150 });
+        let bytes = serde_json::to_vec(&actor).unwrap();
+        let restored: PartyActor = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored, actor);
+        assert_eq!(
+            restored.rescue,
+            Some(forge_gameplay::RescuePhase::Downed { deadline_ns: 150 })
+        );
     }
 
     fn codec<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
@@ -867,6 +918,7 @@ mod tests {
                 name: actor_name.clone(),
                 max_vitality: u32::MAX,
                 vitality: u32::MAX,
+                rescue: None,
             })
             .collect();
         let abilities = (0..PARTY_ABILITY_PAGE).map(|_| id("heal")).collect();

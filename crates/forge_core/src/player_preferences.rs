@@ -103,6 +103,49 @@ impl AudioPreferences {
     }
 }
 
+/// Explicit local consent. Old profiles have no service and use local replies.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarrativeMode {
+    #[default]
+    Local,
+    Intent,
+    Wording,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NarrativePreferences {
+    pub mode: NarrativeMode,
+    /// Port on literal IPv4 loopback; never a Studio credential or destination.
+    pub local_port: Option<u16>,
+    /// Explicit local model identity. Empty means the service is not configured.
+    pub model: String,
+}
+
+impl NarrativePreferences {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.local_port == Some(0) {
+            return Err("Le port du service local doit être compris entre 1 et 65 535.".into());
+        }
+        if self.model.len() > 128
+            || !self
+                .model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b':' | b'.' | b'_' | b'-'))
+        {
+            return Err(
+                "Le nom du modèle local contient des caractères non pris en charge.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerPreferences {
@@ -116,6 +159,8 @@ pub struct PlayerPreferences {
     pub movement: MovementBindings,
     #[serde(default)]
     pub audio: AudioPreferences,
+    #[serde(default, skip_serializing_if = "NarrativePreferences::is_default")]
+    pub narrative: NarrativePreferences,
 }
 
 impl Default for PlayerPreferences {
@@ -128,6 +173,7 @@ impl Default for PlayerPreferences {
             reduce_motion: false,
             movement: MovementBindings::default(),
             audio: AudioPreferences::default(),
+            narrative: NarrativePreferences::default(),
         }
     }
 }
@@ -141,7 +187,8 @@ impl PlayerPreferences {
             return Err("La sensibilité doit être comprise entre 25 et 400 %.".into());
         }
         self.movement.validate()?;
-        self.audio.validate()
+        self.audio.validate()?;
+        self.narrative.validate()
     }
 }
 

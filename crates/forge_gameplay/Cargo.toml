@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Engine-neutral authored RPG definitions, authoritative actions and save state."
 
 [dependencies]
+base64 = "=0.22.1"
+png = "=0.18.1"
 forge_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

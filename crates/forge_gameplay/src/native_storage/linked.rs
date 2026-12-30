@@ -27,7 +27,7 @@ pub(super) fn is_linked(bytes: &[u8]) -> Result<bool, String> {
         (SCHEMA, VERSION) | (crate::linked_solo_v2::SCHEMA, crate::linked_solo_v2::VERSION) => {
             Ok(true)
         }
-        ("forge.game-save", 1..=6) => Ok(false),
+        (crate::save::SOLO_SAVE_SCHEMA, 1..=crate::save::LATEST_SAVE_VERSION) => Ok(false),
         _ => Err("Format ou version de sauvegarde inconnu.".into()),
     }
 }
@@ -273,6 +273,10 @@ impl Storage {
         if read_request(&self.slot.directory.join("resume.json"))?.is_some() {
             return Err("Une reprise est déjà demandée.".into());
         }
+        self.ensure_no_pending_write()
+    }
+
+    fn ensure_no_pending_write(&self) -> Result<(), String> {
         if self
             .slot
             .store
@@ -554,7 +558,15 @@ impl StorageV2 {
     }
     /// Inspect the destination with its authored arrival without mutating the slot.
     pub fn arrival_candidate(&self, live: &GameSession) -> Result<GameSession, String> {
-        self.shared.ensure_idle()?;
+        // Launch inspects the other door before the first presented frame.
+        // Only the opener of this exact request may do so while it is pending.
+        // Consuming it here would lose a retry on scene construction failure.
+        if self.shared.slot.consumed_request {
+            self.shared.slot.check_owned_request()?;
+            self.shared.ensure_no_pending_write()?;
+        } else {
+            self.shared.ensure_idle()?;
+        }
         let bytes = self.live_checkpoint(live, None)?;
         self.rules
             .arrival_candidate(&bytes)
@@ -669,5 +681,37 @@ impl StorageV2 {
             self.shared.slot.persist_checked(&bytes, |_| {})?;
         }
         self.resident()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::save::{LATEST_SAVE_VERSION, SOLO_SAVE_SCHEMA};
+
+    #[test]
+    fn slot_dispatch_recognizes_every_solo_writer_and_rejects_unknown_versions() {
+        let header = |schema: &str, version: u32| {
+            is_linked(
+                &serde_json::to_vec(&serde_json::json!({ "schema": schema, "version": version }))
+                    .unwrap(),
+            )
+        };
+        for version in 1..=LATEST_SAVE_VERSION {
+            assert_eq!(header(SOLO_SAVE_SCHEMA, version), Ok(false));
+        }
+        for version in [0, LATEST_SAVE_VERSION + 1, u32::MAX] {
+            assert!(header(SOLO_SAVE_SCHEMA, version).is_err());
+        }
+        assert_eq!(header(SCHEMA, VERSION), Ok(true));
+        assert_eq!(
+            header(
+                crate::linked_solo_v2::SCHEMA,
+                crate::linked_solo_v2::VERSION
+            ),
+            Ok(true)
+        );
+        assert!(header("forge.cooperative-game-save", LATEST_SAVE_VERSION).is_err());
+        assert!(is_linked(b"{}").is_err());
     }
 }

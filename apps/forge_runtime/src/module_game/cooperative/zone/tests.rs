@@ -55,6 +55,7 @@ pub(in crate::module_game::cooperative) enum LinkedScenario {
     Standard,
     CampEnemy(EntityId),
     CampEncounter(EntityId),
+    CampEncounterTimed(EntityId),
     Progression(EntityId),
     PersonalScopes,
     SoloClearArrival(EntityId),
@@ -166,10 +167,14 @@ fn area(
     if camp
         && let LinkedScenario::CampEnemy(id)
         | LinkedScenario::CampEncounter(id)
+        | LinkedScenario::CampEncounterTimed(id)
         | LinkedScenario::Progression(id)
         | LinkedScenario::SoloClearArrival(id) = scenario
     {
-        let position = if matches!(scenario, LinkedScenario::Progression(_)) {
+        let position = if matches!(
+            scenario,
+            LinkedScenario::Progression(_) | LinkedScenario::CampEncounterTimed(_)
+        ) {
             forge_core::Vec3::new(0.9, floor + 1.0, 0.0)
         } else {
             forge_core::Vec3::new(1.5, floor + 1.0, -1.5)
@@ -249,7 +254,18 @@ fn area(
             }],
         }],
     });
-    if camp && let LinkedScenario::CampEncounter(id) = scenario {
+    if camp
+        && let LinkedScenario::CampEncounter(id) | LinkedScenario::CampEncounterTimed(id) = scenario
+    {
+        let timed = matches!(scenario, LinkedScenario::CampEncounterTimed(_));
+        if timed {
+            // The token is at the host's feet, clear of the sentry and the
+            // second player's capsule on opposite sides of the entry.
+            document.objects[0].position.x = 0.0;
+            document.actors[0].protection = 3;
+        }
+        let ability = EntityId::deterministic("rpg25/ward");
+        let effect = EntityId::deterministic("rpg25/ward-effect");
         let event = EntityId::deterministic("coop-worlds/calendar-arrival");
         document = document
             .with_simulation_definition(Some(forge_gameplay::SimulationDefinition {
@@ -267,6 +283,37 @@ fn area(
                     condition: Condition::Always,
                     rearm: forge_gameplay::EncounterRearm::Once,
                 }],
+                abilities: if timed {
+                    vec![AbilityDefinition {
+                        id: ability,
+                        name: "Protection".into(),
+                        target: AbilityTarget::SelfOnly,
+                        range_m: 0.0,
+                        condition: Condition::Always,
+                        stamina_cost: 5,
+                        item_costs: vec![forge_gameplay::QuestConsumption { item, quantity: 1 }],
+                        effects: vec![AbilityEffect::Timed { effect }],
+                    }]
+                } else {
+                    Vec::new()
+                },
+                effects: if timed {
+                    vec![TimedEffectDefinition {
+                        id: effect,
+                        name: "Protection".into(),
+                        duration_ms: 2_000,
+                        attack_protection_bonus: 10,
+                        stacking: EffectStacking::Reject,
+                        exclusive_with: Vec::new(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                actor_abilities: if timed {
+                    BTreeMap::from([(player, vec![ability])])
+                } else {
+                    BTreeMap::new()
+                },
                 ..Default::default()
             }))
             .unwrap();

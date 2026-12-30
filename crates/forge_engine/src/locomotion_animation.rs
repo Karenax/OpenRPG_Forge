@@ -54,6 +54,21 @@ impl LocomotionBlend {
     }
 }
 
+/// Weight an authored turn only while the physical body is nearly stationary.
+#[must_use]
+pub fn turn_weight(speed_mps: f32, angle_radians: f32, delta_secs: f32, available: bool) -> f32 {
+    if !available
+        || !(0.0..0.1).contains(&speed_mps)
+        || !angle_radians.is_finite()
+        || angle_radians < 0.0
+        || !delta_secs.is_finite()
+        || delta_secs <= 0.0
+    {
+        return 0.0;
+    }
+    (angle_radians / delta_secs / 2.0).clamp(0.0, 1.0)
+}
+
 /// Route missing clip weights to the nearest available pose. No clip means a static scene pose.
 #[must_use]
 pub fn available_weights(weights: [f32; 3], available: [bool; 3]) -> [f32; 3] {
@@ -116,6 +131,34 @@ mod tests {
         }
         assert!(blend.weights(&profile)[0] > 0.99);
         assert!(blend.gait_frequency(&profile) < 0.01);
+    }
+
+    #[test]
+    fn turn_is_bounded_and_never_steals_a_moving_or_invalid_pose() {
+        assert_eq!(
+            turn_weight(0.0, 0.1, 0.1, true).to_bits(),
+            0.5_f32.to_bits()
+        );
+        assert_eq!(
+            turn_weight(0.0, std::f32::consts::PI, 0.1, true).to_bits(),
+            1.0_f32.to_bits()
+        );
+        assert_eq!(
+            turn_weight(0.2, 0.1, 0.1, true).to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(
+            turn_weight(0.0, 0.1, 0.1, false).to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(
+            turn_weight(0.0, f32::NAN, 0.1, true).to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(
+            turn_weight(0.0, 0.1, 0.0, true).to_bits(),
+            0.0_f32.to_bits()
+        );
     }
 
     #[test]

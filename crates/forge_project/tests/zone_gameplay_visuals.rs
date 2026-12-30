@@ -72,6 +72,7 @@ fn fixture() -> (ZoneEditSession, GameplayVisualBinding, [VisualAssetPin; 2]) {
         sha256: bytes_sha256(bytes),
     });
     let binding = GameplayVisualBinding {
+        contact_anchor: None,
         animation: None,
         area_id: session.head().base.terrain.area_id,
         entity_id: actor,
@@ -262,13 +263,51 @@ fn empty_bindings_clear_explicitly_and_removing_gameplay_requires_clearing_bindi
 }
 
 #[test]
+fn explicit_player_visual_round_trips_and_rejects_a_second_binding() {
+    let (mut session, mut binding, assets) = fixture();
+    let before = session.head().corrections.gameplay.clone();
+    binding.entity_id = before.as_ref().unwrap().player;
+    let valid = session
+        .head()
+        .prepare_gameplay_visuals(
+            Some(vec![binding.clone()]),
+            &assets,
+            CommandId::deterministic("visual-zone/player"),
+        )
+        .unwrap();
+    let preview = session.preview(&valid).unwrap();
+    assert_eq!(session.execute(&valid).unwrap(), preview);
+    let bytes = session.archive_bytes().unwrap();
+    let reopened = ZoneEditSession::from_archive_bytes(&bytes).unwrap();
+    assert_eq!(reopened.head().corrections.gameplay, before);
+    assert_eq!(
+        reopened.head().corrections.gameplay_visuals.as_deref(),
+        Some(std::slice::from_ref(&binding))
+    );
+    assert!(
+        reopened
+            .head()
+            .prepare_gameplay_visuals(
+                Some(vec![binding.clone(), binding]),
+                &assets,
+                CommandId::deterministic("visual-zone/duplicate-player"),
+            )
+            .is_err()
+    );
+    assert_eq!(reopened.archive_bytes().unwrap(), bytes);
+}
+
+#[test]
 fn invalid_identity_area_transform_and_catalog_pin_are_refused_without_mutation() {
     let (session, binding, assets) = fixture();
     let before = session.archive_bytes().unwrap();
     for fault in 0..5 {
         let mut bad = binding.clone();
         match fault {
-            0 => bad.entity_id = session.head().corrections.gameplay.as_ref().unwrap().player,
+            0 => {
+                bad.entity_id =
+                    EntityId::from_uuid("00000000-0000-0000-0000-000000000000".parse().unwrap());
+            }
             1 => bad.entity_id = EntityId::deterministic("visual-zone/missing"),
             2 => bad.area_id = forge_core::AreaId::deterministic("visual-zone/wrong-area"),
             3 => bad.local_transform.scale.x = 0.0,
@@ -302,4 +341,54 @@ fn raw_edit_cannot_bypass_canonical_visual_reference_validation() {
     let bytes = session.archive_bytes().unwrap();
     assert!(session.preview(&request).is_err());
     assert_eq!(session.archive_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn contact_anchor_history_keeps_new_module_api_after_undo() {
+    use forge_project::module_gameplay_visuals::{
+        GameplayAnimationProfile, VisualContactAnchor, VisualContactAnchorKind,
+    };
+    let (mut session, mut binding, assets) = fixture();
+    binding.animation = Some(GameplayAnimationProfile {
+        version: 1,
+        skin_index: 0,
+        idle: None,
+        walk: None,
+        run: None,
+        turn: None,
+        interact: Some("Reach".into()),
+    });
+    binding.contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Hand {
+            joint_path: vec!["Root".into(), "Hand".into()],
+            local_offset_m: Vec3::ZERO,
+        },
+    });
+    let request = session
+        .head()
+        .prepare_gameplay_visuals(
+            Some(vec![binding]),
+            &assets,
+            CommandId::deterministic("contact/set"),
+        )
+        .unwrap();
+    let preview = session.preview(&request).unwrap();
+    assert_eq!(session.execute(&request).unwrap(), preview);
+    assert_eq!(
+        forge_project::module_package::minimum_zone_api(&session),
+        29
+    );
+    let undo = history(&session, ZoneAction::Undo, "contact/undo");
+    session.execute(&undo).unwrap();
+    assert_eq!(
+        forge_project::module_package::minimum_zone_api(&session),
+        29
+    );
+    let archive = session.archive_bytes().unwrap();
+    let reloaded = ZoneEditSession::from_archive_bytes(&archive).unwrap();
+    assert_eq!(
+        forge_project::module_package::minimum_zone_api(&reloaded),
+        29
+    );
 }

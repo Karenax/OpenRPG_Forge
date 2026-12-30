@@ -11,7 +11,9 @@ use forge_delivery::{
     installed_modules,
     module_runtime::{self, LoadedModuleZone},
 };
-use forge_engine::native_gameplay::{PreparedNativeGameplay, SoloDestination, SoloTransitionError};
+use forge_engine::native_gameplay::{
+    PreparedNativeGameplay, SoloAreaNames, SoloDestination, SoloTransitionError,
+};
 use forge_gameplay::{
     GameSession, GameplayError,
     linked_solo::{Cross, Rules, Scope, Storage, is_linked_slot},
@@ -157,6 +159,15 @@ fn target_pins(scope: &Scope) -> input::ExpectedZonePins {
     }
 }
 
+fn display_name(zone: &LoadedModuleZone) -> String {
+    let head = zone.zone.head();
+    head.corrections
+        .name
+        .as_ref()
+        .unwrap_or(&head.base.terrain.name)
+        .clone()
+}
+
 fn load_target(root: &Path, scope: &Scope) -> Result<LoadedModuleZone, String> {
     let loaded = module_runtime::load(root, scope.target, None)?;
     module_runtime::verify_transport_revision(&loaded, scope.package_manifest_sha256)?;
@@ -191,7 +202,7 @@ pub(super) fn prepare(
         None => Storage::open(&opts.save_root, &rules, opts.start_intent)?,
     };
     let target = load_target(&root, scope)?;
-    let name = target.zone.head().effective()?.0.name;
+    let name = display_name(&target);
     let resident = session.document().area_id;
     let door = if resident == scope.target {
         // A launcher resume follows the resident, never the stale --zone.
@@ -495,10 +506,13 @@ pub(super) fn prepare_v2(
     };
     let current = load_pinned_v2(&root, &rules, resident)?;
     if storage.has_saved_checkpoint() {
-        spawn::admit_saved_v2(&current, &session)?;
+        spawn::admit_checkpoint(&current, &session)?;
     }
     let destination_zone = load_pinned_v2(&root, &rules, next)?;
-    let target_name = destination_zone.zone.head().effective()?.0.name;
+    let names = SoloAreaNames {
+        current: display_name(&current),
+        destination: display_name(&destination_zone),
+    };
     let admitted_door = pre_admit_door(&destination_zone, &storage, &session, door)?;
     start.options.area_id = resident;
     start.options.expected_zone = Some(input::ExpectedZonePins {
@@ -519,7 +533,7 @@ pub(super) fn prepare_v2(
         session,
         storage,
         admitted_door,
-        target_name,
+        names,
         archive,
         move |storage, live, selected, facing| transition.execute(storage, live, selected, facing),
     )?;

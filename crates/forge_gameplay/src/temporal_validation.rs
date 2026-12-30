@@ -70,8 +70,41 @@ impl SimulationDefinition {
         if let Some(village) = &self.village {
             village.validate(document)?;
         }
+        if let Some(workshop) = &self.workshop {
+            workshop.validate(document)?;
+        }
+        let mut corpse_actors = BTreeSet::new();
+        for (&container, &actor) in &self.corpse_sources {
+            if document.container_definition(container).is_none()
+                || document.actor(actor).is_none()
+                || !corpse_actors.insert(actor)
+            {
+                return Err(invalid(
+                    "corpse must reference one container and one distinct actor",
+                ));
+            }
+        }
         if let Some(party_combat) = &self.party_combat {
             party_combat.validate(document)?;
+        }
+        if self.player_followers.len() > crate::MAX_GAMEPLAY_ENTRIES
+            || self.player_followers.iter().any(|(id, policy)| {
+                document
+                    .actor(*id)
+                    .is_none_or(|actor| actor.role != ActorRole::Friendly)
+                    || policy.version != 1
+                    || !policy.stop_distance_m.is_finite()
+                    || !(0.5..=10.0).contains(&policy.stop_distance_m)
+            })
+        {
+            return Err(invalid("invalid friendly player follower or stop distance"));
+        }
+        if let Some(profile) = self.player_body
+            && (profile.version != 1
+                || !profile.standing_height_m.is_finite()
+                || !(1.2..=2.2).contains(&profile.standing_height_m))
+        {
+            return Err(invalid("invalid player standing height"));
         }
         if let Some(profile) = self.navigation_profile
             && (profile.version != 1

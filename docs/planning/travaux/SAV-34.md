@@ -2,7 +2,7 @@
 
 Niveau 4 · SAV.3 Retours et restauration · [Index](../TRAVAUX_FORGE.md#sav) · [Action](../ACTIONS_FORGE.md#sav) · [Stratégie](../STRATEGIE_FORGE.md#sav)
 
-**[Décision du 26 décembre 2026](../ACTIONS_FORGE.md#arbitrages-32)** · Retrait reporté. Conserver les lecteurs historiques et la compatibilité des sauvegardes.
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · La compatibilité des anciennes parties n’est plus exigée. Les lecteurs restent disponibles pour les formats encore écrits. Aucun retrait ni effacement. Les archives de projets et de zones sont hors de cette décision.
 
 **Résultat à obtenir** — Les archives prises en charge se relisent et une version écartée reçoit une explication.
 

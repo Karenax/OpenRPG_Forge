@@ -758,6 +758,7 @@ mod tests {
                 area,
                 head,
                 extended: false,
+                gesture: false,
             },
             keys.to_vec(),
             vec![player, guest],

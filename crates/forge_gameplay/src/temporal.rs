@@ -190,9 +190,21 @@ pub struct SimulationDefinition {
     /// Optional common NPC envelope for this zone; absent preserves the legacy profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_profile: Option<NpcNavigationProfile>,
+    /// Optional authored player-following behavior, keyed by an existing friendly actor.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub player_followers: BTreeMap<EntityId, PlayerFollowPolicy>,
+    /// Optional player envelope. Absent preserves the historical game geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_body: Option<PlayerBodyProfile>,
     /// Local time and the accepted inventory journal drive all village projections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub village: Option<crate::VillageDefinition>,
+    /// Optional game-authored merchants and recipes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<crate::WorkshopCatalog>,
+    /// Authored corpse container to actor association. Empty retains legacy containers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub corpse_sources: BTreeMap<EntityId, EntityId>,
     /// Optional per-door gesture; empty preserves instant historic interactions.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub door_gestures: BTreeMap<EntityId, DoorGestureDefinition>,
@@ -215,6 +227,39 @@ pub struct DoorGesturePlayback {
     pub open: bool,
     pub cause: CommandId,
     pub started_at_ns: u64,
+}
+
+/// Radius of the native game player capsule, including older games.
+pub const PLAYER_CAPSULE_RADIUS_M: f32 = 0.3;
+
+/// Historical standing capsule of the native game, in metres.
+pub const DEFAULT_PLAYER_STANDING_HEIGHT_M: f32 = 1.75;
+
+impl crate::GameplayDocument {
+    /// Effective player height, including the historic value for old documents.
+    #[must_use]
+    pub fn player_standing_height_m(&self) -> f32 {
+        self.simulation
+            .as_ref()
+            .and_then(|s| s.player_body)
+            .map_or(DEFAULT_PLAYER_STANDING_HEIGHT_M, |p| p.standing_height_m)
+    }
+}
+
+/// Versioned following behavior for one authored friendly actor.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerFollowPolicy {
+    pub version: u32,
+    pub stop_distance_m: f32,
+}
+
+/// Versioned player standing height in metres; the existing radius is retained.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerBodyProfile {
+    pub version: u32,
+    pub standing_height_m: f32,
 }
 
 /// Engine-neutral, versioned envelope shared by NPC collision and navigation.
@@ -248,7 +293,11 @@ impl Default for SimulationDefinition {
             progression: None,
             party_combat: None,
             navigation_profile: None,
+            player_followers: BTreeMap::new(),
+            player_body: None,
             village: None,
+            workshop: None,
+            corpse_sources: BTreeMap::new(),
             door_gestures: BTreeMap::new(),
         }
     }
@@ -333,6 +382,8 @@ pub struct SimulationState {
     pub party_combat: Option<crate::PartyCombatState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door_gesture: Option<DoorGesturePlayback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<crate::WorkshopCampaignState>,
 }
 
 impl SimulationDefinition {

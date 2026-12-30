@@ -12,6 +12,7 @@ use forge_engine::{
         TerrainRetryAvailability, TerrainRetryUiStatus, retry_failed_terrain,
         terrain_retry_availability,
     },
+    gameplay::GameplayRuntime,
     native_gameplay::{NativeGameplayUi, NativeGraphicsCommand},
     source_graphics::{Control, Settings},
 };
@@ -20,6 +21,8 @@ use forge_project::VisualQualityTier;
 const CONTROLS_PER_PAGE: usize = 4;
 const CONTROL_PAGES: usize = Control::ALL.len() / CONTROLS_PER_PAGE;
 
+use forge_engine::native_gameplay::nautical::chrome::*;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum TerrainNotice {
     #[default]
@@ -27,6 +30,13 @@ pub(super) enum TerrainNotice {
     Retryable,
     Unavailable,
     Waiting,
+}
+
+/// Last display acknowledged as ready, retained for recovery after a refused trial.
+#[derive(Clone, Copy)]
+struct AppliedSettings {
+    tier: VisualQualityTier,
+    settings: Settings,
 }
 
 #[allow(
@@ -48,6 +58,8 @@ pub struct GraphicsUi {
     awaiting_player_tick: Option<Tick>,
     pub(super) retrying: bool,
     retry_grace: bool,
+    applied: Option<AppliedSettings>,
+    restore_available: bool,
 }
 impl GraphicsUi {
     pub fn new(selected: VisualQualityTier, open: bool) -> Self {
@@ -65,6 +77,42 @@ impl GraphicsUi {
             awaiting_player_tick: None,
             retrying: false,
             retry_grace: false,
+            applied: None,
+            restore_available: false,
+        }
+    }
+
+    /// Open the same graphics dialog from the cooperative pause menu.
+    pub(in crate::module_game) fn open_menu(&mut self, state: &State) {
+        self.selected = state.requested;
+        self.draft = state
+            .policy
+            .resolve(state.requested, state.requested_custom)
+            .ok()
+            .map(|effective| effective.settings);
+        self.advanced = false;
+        self.page = 0;
+        self.focus = TIERS
+            .iter()
+            .position(|tier| *tier == self.selected)
+            .unwrap_or(0);
+        self.open = true;
+        self.consumed_pointer = true;
+        self.capture_applied(state);
+    }
+
+    fn capture_applied(&mut self, state: &State) {
+        if state.error.is_some() || !state.ready || state.applied != Some(state.requested) {
+            return;
+        }
+        if let Ok(effective) = state
+            .policy
+            .resolve(state.requested, state.requested_custom)
+        {
+            self.applied = Some(AppliedSettings {
+                tier: state.requested,
+                settings: effective.settings,
+            });
         }
     }
 }
@@ -80,6 +128,8 @@ pub(super) struct Title;
 pub(super) struct TerrainStatus;
 #[derive(Component)]
 pub(super) struct ScrollPanel;
+#[derive(Component)]
+pub(super) struct Ornament;
 #[derive(Component)]
 pub(super) enum Section {
     Profiles,
@@ -100,6 +150,7 @@ pub(super) enum Action {
     PreviousPage,
     NextPage,
     Adjust(usize, bool),
+    Restore,
 }
 impl Action {
     fn index(self) -> usize {
@@ -114,6 +165,7 @@ impl Action {
             Self::Adjust(index, increase) => {
                 10 + (index % CONTROLS_PER_PAGE) * 2 + usize::from(increase)
             }
+            Self::Restore => 18,
         }
     }
 }
@@ -224,8 +276,15 @@ pub(super) fn sync_terrain(world: &mut World) {
     clippy::too_many_lines,
     reason = "One Bevy hierarchy builds the existing graphics dialog and its controls."
 )]
-pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+pub(super) fn spawn(
+    mut commands: Commands,
+    mut fonts: ResMut<Assets<Font>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    runtime: Option<Res<GameplayRuntime>>,
+) {
     let font = forge_engine::native_gameplay::native_ui_font(&mut fonts);
+    let theme = screen_theme(runtime.as_deref());
+    let panel_width = 480.0 * theme.width_percent / 100.0;
     commands
         .spawn((
             Root,
@@ -240,44 +299,96 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            BackgroundColor(PETROLEUM_BACKDROP),
         ))
         .with_children(|root| {
             root.spawn((
+                LayoutPart::new(14, "graphics-panel"),
                 ScrollPanel,
                 ScrollPosition::default(),
                 Node {
-                    width: Val::Px(480.0),
+                    width: Val::Px(panel_width),
                     max_width: Val::Percent(94.0),
                     max_height: Val::Percent(94.0),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(10.0),
-                    padding: UiRect::all(Val::Px(20.0)),
+                    row_gap: Val::Px(6.0),
+                    padding: UiRect::all(px(33.)),
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.025, 0.035, 0.043)),
+                BackgroundColor(PETROLEUM_DEEP),
+                BorderColor::all(theme.accent),
             ))
             .with_children(|panel| {
+                surround(panel, theme.show_art).insert(LayoutPart::new(14, "graphics-rim"));
+                panel
+                    .spawn((
+                        LayoutPart::new(14, "graphics-heading"),
+                        Node {
+                            align_items: AlignItems::Center,
+                            column_gap: px(13.),
+                            padding: UiRect::axes(px(9.), px(6.)),
+                            ..default()
+                        },
+                        BackgroundColor(PETROLEUM_ROW),
+                    ))
+                    .with_children(|bar| {
+                        if theme.show_art
+                            && let Some(images) = images.as_deref_mut()
+                            && let Some(atlas) =
+                                forge_engine::native_gameplay::nautical::load(images)
+                        {
+                            bar.spawn((
+                                LayoutPart::new(14, "graphics-emblem"),
+                                forge_engine::native_gameplay::nautical::tile(&atlas, 1),
+                                Node {
+                                    width: px(38.),
+                                    height: px(38.),
+                                    flex_shrink: 0.,
+                                    ..default()
+                                },
+                            ));
+                        }
+                        bar.spawn((
+                            LayoutPart::new(14, "graphics-title"),
+                            Title,
+                            Text::new("Réglages graphiques"),
+                            TextFont {
+                                font: font.clone(),
+                                font_size: FontSize::Px(22.0),
+                                ..default()
+                            },
+                            TextColor(theme.accent),
+                            Node {
+                                margin: UiRect::bottom(Val::Px(2.0)),
+                                ..default()
+                            },
+                        ));
+                    });
+                if theme.show_art {
+                    panel.spawn((
+                        LayoutPart::new(14, "graphics-top"),
+                        Ornament,
+                        Node {
+                            height: Val::Px(1.0),
+                            width: Val::Percent(100.0),
+                            margin: UiRect::bottom(Val::Px(10.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BRASS_DIM),
+                    ));
+                }
                 panel.spawn((
-                    Title,
-                    Text::new("Réglages graphiques"),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: FontSize::Px(23.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.95, 0.75, 0.42)),
-                ));
-                panel.spawn((
+                    LayoutPart::new(14, "graphics-terrain"),
                     TerrainStatus,
                     Text::new(""),
                     TextFont {
                         font: font.clone(),
-                        font_size: FontSize::Px(16.0),
+                        font_size: FontSize::Px(14.0),
                         ..default()
                     },
-                    TextColor(Color::WHITE),
+                    TextColor(IVORY_DIM),
                     Node {
                         display: Display::None,
                         ..default()
@@ -287,9 +398,10 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 panel
                     .spawn((
                         Section::Profiles,
+                        LayoutPart::new(14, "graphics-profiles"),
                         Node {
                             flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(10.0),
+                            row_gap: Val::Px(4.0),
                             ..default()
                         },
                         Visibility::Visible,
@@ -299,43 +411,55 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                             button(profiles, label(tier), Action::Choose(index), &font);
                         }
                         profiles.spawn((
+                            LayoutPart::new(14, "graphics-advice"),
                             Text::new(
                                 "Choisir un profil réinitialise les réglages avancés en attente.",
                             ),
                             TextFont {
                                 font: font.clone(),
-                                font_size: FontSize::Px(13.0),
+                                font_size: FontSize::Px(12.0),
                                 ..default()
                             },
-                            TextColor(Color::srgb(0.72, 0.78, 0.82)),
+                            TextColor(IVORY_DIM),
+                            Node {
+                                margin: UiRect::top(Val::Px(4.0)),
+                                ..default()
+                            },
                         ));
                     });
                 button(panel, "Réglages avancés", Action::Advanced, &font);
                 panel
                     .spawn((
                         Section::Advanced,
+                        LayoutPart::new(14, "graphics-advanced"),
                         Node {
                             display: Display::None,
                             flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(6.0),
+                            row_gap: Val::Px(4.0),
                             ..default()
                         },
                         Visibility::Hidden,
                     ))
                     .with_children(|advanced| {
                         advanced.spawn((
+                            LayoutPart::new(14, "graphics-page"),
                             PageLabel,
                             Text::new("Réglages 1/5"),
                             TextFont {
                                 font: font.clone(),
-                                font_size: FontSize::Px(15.0),
+                                font_size: FontSize::Px(14.0),
                                 ..default()
                             },
-                            TextColor(Color::WHITE),
+                            TextColor(TURQUOISE_ACCENT),
+                            Node {
+                                margin: UiRect::bottom(Val::Px(4.0)),
+                                ..default()
+                            },
                         ));
                         for (index, control) in Control::ALL.into_iter().enumerate() {
                             advanced
                                 .spawn((
+                                    LayoutPart::new(14, format!("adjust-{index}")),
                                     Section::ControlRow(index),
                                     Visibility::Hidden,
                                     Node {
@@ -343,18 +467,26 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                                         align_items: AlignItems::Center,
                                         justify_content: JustifyContent::SpaceBetween,
                                         column_gap: Val::Px(8.0),
+                                        min_height: Val::Px(32.0),
+                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
                                         ..default()
                                     },
+                                    BackgroundColor(if index % 2 == 0 {
+                                        PETROLEUM_ROW
+                                    } else {
+                                        PETROLEUM_ROW_ALT
+                                    }),
                                 ))
                                 .with_children(|row| {
                                     row.spawn((
+                                        LayoutPart::new(14, format!("adjust-{index}-caption")),
                                         Text::new(control.label()),
                                         TextFont {
                                             font: font.clone(),
-                                            font_size: FontSize::Px(15.0),
+                                            font_size: FontSize::Px(14.0),
                                             ..default()
                                         },
-                                        TextColor(Color::WHITE),
+                                        TextColor(IVORY),
                                         Node {
                                             flex_grow: 1.0,
                                             ..default()
@@ -362,49 +494,95 @@ pub(super) fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                                     ));
                                     control_button(row, control, index, false, &font);
                                     row.spawn((
+                                        LayoutPart::new(14, format!("adjust-{index}-value")),
                                         ControlValue(index),
                                         Text::new(""),
                                         TextFont {
                                             font: font.clone(),
-                                            font_size: FontSize::Px(15.0),
+                                            font_size: FontSize::Px(14.0),
                                             ..default()
                                         },
-                                        TextColor(Color::WHITE),
+                                        TextColor(TURQUOISE_ACCENT),
+                                        Node {
+                                            min_width: Val::Px(80.0),
+                                            justify_content: JustifyContent::Center,
+                                            ..default()
+                                        },
                                     ));
                                     control_button(row, control, index, true, &font);
                                 });
                         }
                         advanced
-                            .spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(8.0),
-                                ..default()
-                            })
+                            .spawn((
+                                LayoutPart::new(14, "graphics-pages"),
+                                Node {
+                                    flex_direction: FlexDirection::Row,
+                                    column_gap: Val::Px(8.0),
+                                    margin: UiRect::top(Val::Px(6.0)),
+                                    ..default()
+                                },
+                            ))
                             .with_children(|pages| {
                                 button(pages, "Page précédente", Action::PreviousPage, &font);
                                 button(pages, "Page suivante", Action::NextPage, &font);
                             });
                     });
+                if theme.show_art {
+                    panel.spawn((
+                        LayoutPart::new(14, "graphics-bottom"),
+                        Ornament,
+                        Node {
+                            height: Val::Px(1.0),
+                            width: Val::Percent(100.0),
+                            margin: UiRect::vertical(Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BRASS_DIM),
+                    ));
+                }
                 panel.spawn((
+                    LayoutPart::new(14, "graphics-status"),
                     Status,
                     Text::new("Préparation du rendu…"),
                     TextFont {
                         font: font.clone(),
-                        font_size: FontSize::Px(16.0),
+                        font_size: FontSize::Px(14.0),
                         ..default()
                     },
-                    TextColor(Color::WHITE),
+                    TextColor(IVORY_DIM),
+                    Node {
+                        min_height: Val::Px(20.0),
+                        margin: UiRect::bottom(Val::Px(4.0)),
+                        ..default()
+                    },
                 ));
-                button(panel, "Appliquer", Action::Apply, &font);
-                button(panel, "Fermer", Action::Close, &font);
+                panel
+                    .spawn((
+                        LayoutPart::new(14, "graphics-actions"),
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|actions| {
+                        button(actions, "Appliquer", Action::Apply, &font);
+                        button(actions, "Restaurer l’affichage", Action::Restore, &font);
+                        button(actions, "Fermer", Action::Close, &font);
+                    });
                 panel.spawn((
+                    LayoutPart::new(14, "graphics-help"),
                     Text::new("Tab ou flèches : naviguer · Entrée : choisir · Échap : fermer"),
                     TextFont {
                         font: font.clone(),
-                        font_size: FontSize::Px(13.0),
+                        font_size: FontSize::Px(12.0),
                         ..default()
                     },
-                    TextColor(Color::srgb(0.72, 0.78, 0.82)),
+                    TextColor(IVORY_DIM),
+                    Node {
+                        margin: UiRect::top(Val::Px(8.0)),
+                        ..default()
+                    },
                 ));
             });
         });
@@ -443,6 +621,7 @@ fn action_is_active(action: Action, ui: &GraphicsUi) -> bool {
         Action::Choose(_) => !ui.advanced,
         Action::PreviousPage | Action::NextPage => ui.advanced,
         Action::Adjust(index, _) => ui.advanced && index / CONTROLS_PER_PAGE == ui.page,
+        Action::Restore => ui.restore_available,
         _ => true,
     }
 }
@@ -502,26 +681,31 @@ fn control_button(
     increase: bool,
     font: &FontSource,
 ) {
+    let direction = if increase { "up" } else { "down" };
     let action = if increase { "Augmenter" } else { "Diminuer" };
     parent
         .spawn((
             Button,
             bevy::ui::prelude::AccessibleLabel::new(format!("{action} {}", control.label())),
+            LayoutPart::new(14, format!("adjust-{index}-{direction}")),
             Action::Adjust(index, increase),
             Node {
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.09, 0.17, 0.19)),
+            BackgroundColor(PETROLEUM_ROW),
+            BorderColor::all(BRASS_DIM),
         ))
         .with_child((
+            LayoutPart::new(14, format!("adjust-{index}-{direction}-caption")),
             Text::new(if increase { "+" } else { "−" }),
             TextFont {
                 font: font.clone(),
-                font_size: FontSize::Px(17.0),
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
-            TextColor(Color::WHITE),
+            TextColor(BRASS),
         ));
 }
 
@@ -535,15 +719,17 @@ fn button(
     parent
         .spawn((
             Button,
+            LayoutPart::new(14, format!("graphics-{}", action.index())),
             bevy::ui::prelude::AccessibleLabel::new(text),
             action,
-            if matches!(action, Action::RetryTerrain) {
+            if matches!(action, Action::RetryTerrain | Action::Restore) {
                 Visibility::Hidden
             } else {
                 Visibility::Visible
             },
             Node {
-                display: if matches!(action, Action::RetryTerrain) {
+                border_radius: BorderRadius::all(px(7.)),
+                display: if matches!(action, Action::RetryTerrain | Action::Restore) {
                     Display::None
                 } else {
                     Display::Flex
@@ -554,19 +740,27 @@ fn button(
                     Val::Percent(100.0)
                 },
                 flex_grow: if page_button { 1.0 } else { 0.0 },
-                padding: UiRect::all(Val::Px(10.0)),
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.09, 0.17, 0.19)),
+            BackgroundColor(if matches!(action, Action::Apply) {
+                TURQUOISE_SELECT
+            } else {
+                PETROLEUM_ROW
+            }),
+            BorderColor::all(BRASS_DIM),
         ))
         .with_child((
+            LayoutPart::new(14, format!("graphics-{}-caption", action.index())),
             Text::new(text),
             TextFont {
                 font: font.clone(),
-                font_size: FontSize::Px(17.0),
+                font_size: FontSize::Px(15.0),
                 ..default()
             },
-            TextColor(Color::WHITE),
+            TextColor(IVORY),
         ));
 }
 
@@ -576,6 +770,7 @@ pub(super) struct Input<'w, 's> {
     ui: ResMut<'w, GraphicsUi>,
     state: Res<'w, State>,
     game: Option<ResMut<'w, NativeGameplayUi>>,
+    local_menu: Option<Res<'w, forge_engine::native_gameplay::NativeMenuRequest>>,
     focus: ResMut<'w, PlayerInputFocus>,
     pending: ResMut<'w, PendingPlayerControlCommand>,
     requests: MessageWriter<'w, NativeGraphicsCommand>,
@@ -601,7 +796,15 @@ pub(super) fn input(mut input: Input) {
     if input.game.as_ref().is_some_and(|game| game.is_recovering()) {
         return;
     }
+    input.ui.capture_applied(&input.state);
     if input.keys.just_pressed(KeyCode::F2) {
+        if !input.ui.open
+            && input.local_menu.is_some()
+            && input.game.as_deref().is_some_and(NativeGameplayUi::is_open)
+        {
+            // The solo pause menu opens the dialog after this frame's input.
+            return;
+        }
         if !input.ui.open {
             if let Some(game) = &mut input.game {
                 game.close();
@@ -609,21 +812,10 @@ pub(super) fn input(mut input: Input) {
                     return;
                 }
             }
-            input.ui.selected = input.state.requested;
-            input.ui.draft = input
-                .state
-                .policy
-                .resolve(input.state.requested, input.state.requested_custom)
-                .ok()
-                .map(|effective| effective.settings);
-            input.ui.advanced = false;
-            input.ui.page = 0;
-            input.ui.focus = TIERS
-                .iter()
-                .position(|tier| *tier == input.ui.selected)
-                .unwrap_or(0);
+            input.ui.open_menu(&input.state);
+        } else {
+            input.ui.open = false;
         }
-        input.ui.open = !input.ui.open;
         input.ui.consumed_pointer = true;
     }
     if !input.ui.open {
@@ -658,6 +850,9 @@ pub(super) fn input(mut input: Input) {
     if input.ui.terrain == TerrainNotice::Retryable {
         focus_order.push(6);
     }
+    if input.ui.restore_available {
+        focus_order.push(18);
+    }
     if !focus_order.contains(&input.ui.focus) {
         input.ui.focus = 5;
     }
@@ -689,6 +884,7 @@ pub(super) fn input(mut input: Input) {
             7 => Action::Advanced,
             8 => Action::PreviousPage,
             9 => Action::NextPage,
+            18 => Action::Restore,
             index => Action::Adjust(
                 input.ui.page * CONTROLS_PER_PAGE + (index - 10) / 2,
                 (index - 10) % 2 == 1,
@@ -723,6 +919,7 @@ fn dispatch_action(input: &mut Input, action: Action) {
                 .map(|effective| effective.settings);
         }
         Action::Apply => {
+            input.ui.restore_available = false;
             let tier = input.ui.selected;
             let baseline = input.state.policy.resolve(tier, None).ok();
             if let (Some(settings), Some(baseline)) = (input.ui.draft, baseline)
@@ -755,6 +952,30 @@ fn dispatch_action(input: &mut Input, action: Action) {
                 }
             }
         }
+        Action::Restore if input.ui.restore_available => {
+            if let Some(applied) = input.ui.applied {
+                input.ui.selected = applied.tier;
+                input.ui.draft = Some(applied.settings);
+                input.ui.advanced = false;
+                input.ui.page = 0;
+                input.ui.focus = 4;
+                input.ui.restore_available = false;
+                let baseline = input.state.policy.resolve(applied.tier, None).ok();
+                if baseline
+                    .as_ref()
+                    .is_some_and(|effective| effective.settings == applied.settings)
+                {
+                    input.requests.write(NativeGraphicsCommand(applied.tier));
+                } else {
+                    input.commands.queue(move |world: &mut World| {
+                        world.write_message(super::CustomSettingsCommand {
+                            tier: applied.tier,
+                            settings: applied.settings,
+                        });
+                    });
+                }
+            }
+        }
         Action::RetryTerrain if input.ui.terrain == TerrainNotice::Retryable => {
             input.commands.queue(|world: &mut World| {
                 let accepted = retry_failed_terrain(world);
@@ -766,7 +987,11 @@ fn dispatch_action(input: &mut Input, action: Action) {
                 }
             });
         }
-        Action::PreviousPage | Action::NextPage | Action::Adjust(_, _) | Action::RetryTerrain => {}
+        Action::PreviousPage
+        | Action::NextPage
+        | Action::Adjust(_, _)
+        | Action::RetryTerrain
+        | Action::Restore => {}
     }
 }
 
@@ -782,29 +1007,47 @@ fn dispatch_action(input: &mut Input, action: Action) {
 pub(super) fn update(
     mut ui: ResMut<GraphicsUi>,
     state: Res<State>,
-    display: Option<Res<forge_engine::native_display::InitialDisplayStatus>>,
-    game: Option<Res<NativeGameplayUi>>,
-    mut display_reported: Local<bool>,
+    session: (
+        Option<Res<GameplayRuntime>>,
+        Option<Res<forge_engine::native_display::InitialDisplayStatus>>,
+        Option<Res<NativeGameplayUi>>,
+        Local<bool>,
+    ),
     mut commands: Commands,
     mut root: Query<
-        (&mut Node, &mut Visibility),
+        (&mut Node, &mut Visibility, &mut BackgroundColor),
         (With<Root>, Without<Action>, Without<TerrainStatus>),
+    >,
+    mut panel: Query<
+        (&mut Node, &mut BorderColor),
+        (
+            With<ScrollPanel>,
+            Without<Root>,
+            Without<Action>,
+            Without<TerrainStatus>,
+            Without<Section>,
+        ),
     >,
     mut buttons: Query<
         (
             &Action,
             Entity,
             &mut BackgroundColor,
+            &mut BorderColor,
             &Children,
             &mut Node,
             &mut Visibility,
             Option<&bevy::ui::prelude::AccessibleLabel>,
         ),
-        (Without<Root>, Without<TerrainStatus>),
+        (Without<Root>, Without<TerrainStatus>, Without<ScrollPanel>),
     >,
     mut texts: Query<&mut Text>,
-    statuses: Query<Entity, With<Status>>,
-    titles: Query<Entity, With<Title>>,
+    mut text_colors: Query<&mut TextColor>,
+    captions: (
+        Query<Entity, With<Status>>,
+        Query<Entity, With<Title>>,
+        Query<Entity, With<PageLabel>>,
+    ),
     mut terrain_statuses: Query<
         (Entity, &mut Node),
         (With<TerrainStatus>, Without<Root>, Without<Action>),
@@ -814,9 +1057,11 @@ pub(super) fn update(
         (Without<Root>, Without<Action>, Without<TerrainStatus>),
     >,
     values: Query<(Entity, &ControlValue)>,
-    pages: Query<Entity, With<PageLabel>>,
     effects: OptionalEffects,
 ) {
+    let (runtime, display, game, mut display_reported) = session;
+    let (statuses, titles, pages) = captions;
+    let theme = screen_theme(runtime.as_deref());
     let display_warning = display
         .as_deref()
         .and_then(forge_engine::native_display::InitialDisplayStatus::fallback_message);
@@ -824,8 +1069,10 @@ pub(super) fn update(
         ui.open = true;
         *display_reported = true;
     }
+    ui.capture_applied(&state);
+    ui.restore_available = state.error.is_some() && ui.applied.is_some();
     let visible_panel = ui.open && !game.as_ref().is_some_and(|game| game.is_recovering());
-    for (mut node, mut visible) in &mut root {
+    for (mut node, mut visible, mut bg) in &mut root {
         let display = if visible_panel {
             Display::Flex
         } else {
@@ -841,6 +1088,19 @@ pub(super) fn update(
         };
         if *visible != visibility {
             *visible = visibility;
+        }
+        if bg.0 != PETROLEUM_BACKDROP {
+            bg.0 = PETROLEUM_BACKDROP;
+        }
+    }
+    for (mut node, mut border) in &mut panel {
+        let panel_width = 480.0 * theme.width_percent / 100.0;
+        let wanted_width = Val::Px(panel_width);
+        if node.width != wanted_width {
+            node.width = wanted_width;
+        }
+        if *border != BorderColor::all(theme.accent) {
+            *border = BorderColor::all(theme.accent);
         }
     }
     if !visible_panel {
@@ -865,10 +1125,15 @@ pub(super) fn update(
             *visible = visibility;
         }
     }
-    for (action, entity, mut color, children, mut node, mut visibility, accessible) in &mut buttons
+    for (action, entity, mut color, mut border, children, mut node, mut visibility, accessible) in
+        &mut buttons
     {
-        if matches!(action, Action::RetryTerrain) {
-            let visible = ui.terrain == TerrainNotice::Retryable;
+        if matches!(action, Action::RetryTerrain | Action::Restore) {
+            let visible = match action {
+                Action::RetryTerrain => ui.terrain == TerrainNotice::Retryable,
+                Action::Restore => ui.restore_available,
+                _ => false,
+            };
             let display = if visible {
                 Display::Flex
             } else {
@@ -890,15 +1155,20 @@ pub(super) fn update(
             continue;
         }
         let selected = matches!(action, Action::Choose(index) if TIERS[*index] == ui.selected);
-        let wanted = if action.index() == ui.focus {
-            Color::srgb(0.18, 0.32, 0.35)
-        } else if selected {
-            Color::srgb(0.14, 0.25, 0.27)
+        let focused = action.index() == ui.focus;
+        let wanted = if focused {
+            TURQUOISE_FOCUS
+        } else if selected || matches!(action, Action::Apply) {
+            TURQUOISE_SELECTED
         } else {
-            Color::srgb(0.09, 0.17, 0.19)
+            PETROLEUM_ROW
         };
         if color.0 != wanted {
             color.0 = wanted;
+        }
+        let wanted_border = if focused { theme.accent } else { BRASS_DIM };
+        if *border != BorderColor::all(wanted_border) {
+            *border = BorderColor::all(wanted_border);
         }
         for child in children {
             if let Ok(mut text) = texts.get_mut(*child) {
@@ -934,6 +1204,12 @@ pub(super) fn update(
                         }
                     }
                     _ => {}
+                }
+            }
+            if let Ok(mut text_color) = text_colors.get_mut(*child) {
+                let wanted_color = if focused { theme.accent } else { IVORY };
+                if text_color.0 != wanted_color {
+                    text_color.0 = wanted_color;
                 }
             }
         }
@@ -987,7 +1263,14 @@ pub(super) fn update(
     }
     let mut messages = Vec::new();
     if state.error.is_some() {
-        messages.push("Impossible d'appliquer ce profil. Réessayez.".to_owned());
+        messages.push(
+            if ui.restore_available {
+                "Impossible d’appliquer ce profil. Restaurez l’affichage ou réessayez."
+            } else {
+                "Impossible d’appliquer ce profil. Réessayez."
+            }
+            .to_owned(),
+        );
     }
     if state.preference_error.is_some() {
         if state
@@ -1054,7 +1337,14 @@ pub(super) fn update(
             text.0.clone_from(&message);
         }
     }
-    update_terrain_presentation(&ui, &titles, &mut terrain_statuses, &mut texts);
+    update_terrain_presentation(
+        &ui,
+        &theme,
+        &titles,
+        &mut terrain_statuses,
+        &mut texts,
+        &mut text_colors,
+    );
 }
 
 #[allow(
@@ -1063,22 +1353,37 @@ pub(super) fn update(
 )]
 fn update_terrain_presentation(
     ui: &GraphicsUi,
+    theme: &ScreenTheme,
     titles: &Query<Entity, With<Title>>,
     terrain_statuses: &mut Query<
         (Entity, &mut Node),
         (With<TerrainStatus>, Without<Root>, Without<Action>),
     >,
     texts: &mut Query<&mut Text>,
+    text_colors: &mut Query<&mut TextColor>,
 ) {
     for entity in titles.iter() {
         if let Ok(mut text) = texts.get_mut(entity) {
             let title = if ui.terrain == TerrainNotice::None {
-                "Réglages graphiques"
+                theme
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "Réglages graphiques".into())
             } else {
-                "Chargement du terrain"
+                "Chargement du terrain".into()
             };
             if text.0 != title {
-                text.0 = title.into();
+                text.0 = title;
+            }
+        }
+        if let Ok(mut color) = text_colors.get_mut(entity) {
+            let wanted = if ui.terrain == TerrainNotice::None {
+                theme.accent
+            } else {
+                TURQUOISE_ACCENT
+            };
+            if color.0 != wanted {
+                color.0 = wanted;
             }
         }
     }
@@ -1107,4 +1412,57 @@ fn update_terrain_presentation(
             text.0 = terrain_message.into();
         }
     }
+}
+
+// Read-only panel preview. No graphics state, device changes or settings I/O.
+pub(in crate::module_game) fn preview(app: &mut App, band: usize) {
+    let advanced = band > 1;
+    let page = band.saturating_sub(2).min(CONTROL_PAGES - 1);
+    app.add_systems(Startup, spawn).add_systems(
+        PostStartup,
+        move |mut sections: Query<(Has<Root>, Option<&Section>, &mut Node, &mut Visibility)>,
+              mut texts: Query<(
+            &mut Text,
+            Option<&ControlValue>,
+            Has<Status>,
+            Has<PageLabel>,
+            Has<Title>,
+        )>,
+              runtime: Option<Res<GameplayRuntime>>| {
+            let theme = screen_theme(runtime.as_deref());
+            for (root, section, mut node, mut visible) in &mut sections {
+                let shown = match section {
+                    Some(Section::Profiles) => !advanced,
+                    Some(Section::Advanced) => advanced,
+                    Some(Section::ControlRow(index)) => {
+                        advanced && *index / CONTROLS_PER_PAGE == page
+                    }
+                    None if root => true,
+                    _ => continue,
+                };
+                node.display = if shown { Display::Flex } else { Display::None };
+                *visible = if shown {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+            let values = Settings::default();
+            for (mut text, control, status, number, title) in &mut texts {
+                if let Some(index) = control {
+                    text.0 = Control::ALL[index.0].display(values);
+                } else if number {
+                    text.0 = format!("Réglages {} / {CONTROL_PAGES}", page + 1);
+                } else if status {
+                    text.0 = "Profil élevé".to_owned();
+                } else if title {
+                    if let Some(name) = theme.title.as_ref() {
+                        text.0.clone_from(name);
+                    }
+                } else if advanced && text.0 == "Réglages avancés" {
+                    text.0 = "Retour aux profils".to_owned();
+                }
+            }
+        },
+    );
 }

@@ -618,6 +618,15 @@ fn graphics_gate(ready: bool, error: Option<&str>, timed_out: bool) -> GraphicsG
     }
 }
 
+/// Distance needed to brake from the observed horizontal speed without changing the arrival oracle.
+fn braking_distance_m(speed_mps: f32, braking_mps2: f32) -> f32 {
+    if speed_mps.is_finite() && braking_mps2.is_finite() && braking_mps2 > 0.0 {
+        speed_mps.max(0.0).powi(2) / (2.0 * braking_mps2)
+    } else {
+        0.0
+    }
+}
+
 fn drive(
     mut run: ResMut<WalkRun>,
     player: Res<PlayerRuntimeSnapshot>,
@@ -745,7 +754,13 @@ fn drive(
         Phase::ApproachWalk => {
             let position = player.player_position;
             let distance_m = (horizontal(position) - horizontal(run.approach_target())).length();
-            if distance_m <= ARRIVAL_RADIUS_M {
+            let braking = profile.as_deref().map_or(0.0, |profile| {
+                braking_distance_m(
+                    player.horizontal_velocity.length(),
+                    profile.0.controller.braking_mps2,
+                )
+            });
+            if distance_m <= ARRIVAL_RADIUS_M.max(braking) {
                 run.enter_approach_settle(position, &mut pending);
                 return;
             }
@@ -837,7 +852,17 @@ fn drive(
             }
         }
         Phase::Walk => {
-            if run.arrived {
+            let distance = run
+                .accumulator
+                .route()
+                .distance_to_bank_m(player.player_position);
+            let braking = profile.as_deref().map_or(0.0, |profile| {
+                braking_distance_m(
+                    player.horizontal_velocity.length(),
+                    profile.0.controller.braking_mps2,
+                )
+            });
+            if run.arrived || distance <= ARRIVAL_RADIUS_M.max(braking) {
                 run.enter_settle(player.player_position, &mut pending);
                 return;
             }
@@ -1485,6 +1510,7 @@ mod tests {
             forge_world::embedded_visual_valley_player_controller_profile().expect("profile");
         let capsule_half_height =
             profile.controller.capsule_radius_m + profile.controller.capsule_half_segment_m;
+        let braking_mps2 = profile.controller.braking_mps2;
         let spawn = Vec3::new(6.5, capsule_half_height + 0.02, -1.948_948_7);
 
         let mut app = integrated_support_app_facing(profile, spawn, spawn + Vec3::NEG_X);
@@ -1572,7 +1598,9 @@ mod tests {
                 {
                     break;
                 }
-            } else if accumulator.route().distance_to_bank_m(position) <= 0.12 {
+            } else if accumulator.route().distance_to_bank_m(position)
+                <= ARRIVAL_RADIUS_M.max(braking_distance_m(horizontal_speed, braking_mps2))
+            {
                 stopping = true;
             }
         }
@@ -1736,15 +1764,29 @@ mod tests {
     }
 
     #[test]
+    fn braking_distance_uses_the_profile_and_observed_speed() {
+        assert!((braking_distance_m(5.0, 32.0) - 0.390_625).abs() < f32::EPSILON);
+        assert_eq!(braking_distance_m(0.0, 32.0).to_bits(), 0);
+        assert_eq!(braking_distance_m(5.0, 0.0).to_bits(), 0);
+        assert_eq!(braking_distance_m(f32::NAN, 32.0).to_bits(), 0);
+    }
+
+    #[test]
     fn source_walkway_needs_an_authored_landing_at_the_flat_end() {
         let flat = run_source_walkway_support_walk(false);
+        let connected = run_source_walkway_support_walk(true);
         assert!(
             !flat.summary.passed,
             "flat source exit must remain a failure"
         );
         assert!(
             flat.summary.arrived,
-            "flat source exit should still reach the bank"
+            "flat source exit should still reach the bank; final={:?}, ticks={}, failures={:?}; connected final={:?}, failures={:?}",
+            flat.ticks.last(),
+            flat.ticks.len(),
+            flat.summary.failures,
+            connected.ticks.last(),
+            connected.summary.failures,
         );
         assert!(
             flat.summary.max_ungrounded_streak > MAX_UNGROUNDED_TICKS,
@@ -1761,7 +1803,6 @@ mod tests {
             flat.summary.failures
         );
 
-        let connected = run_source_walkway_support_walk(true);
         assert!(
             connected.summary.passed,
             "a scene-owned y=0.5 landing should close the source exit without changing the target collider: {:?}",

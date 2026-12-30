@@ -2,7 +2,7 @@
 
 Niveau 4 · LIV.2 Maintenance · [Index](../TRAVAUX_FORGE.md#liv) · [Action](../ACTIONS_FORGE.md#liv) · [Stratégie](../STRATEGIE_FORGE.md#liv)
 
-**[Décision du 26 décembre 2026](../ACTIONS_FORGE.md#arbitrages-32)** · Report maintenu. Aucune diffusion autorisée.
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · Report clos par décision. Candidat 063 non qualifié sur Windows vierge. Les résultats du 060 restent distincts.
 
 **Résultat à obtenir** — Le résultat du candidat 063 reste identifiable séparément de celui du 060.
 

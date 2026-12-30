@@ -355,6 +355,32 @@ impl Server {
         if !still_admitted {
             return None;
         }
+        let heights_match = self
+            .worlds
+            .areas
+            .get(&crossing.origin)
+            .zip(self.worlds.areas.get(&crossing.destination))
+            .is_some_and(|(origin, destination)| {
+                origin
+                    .zone
+                    .state()
+                    .session
+                    .document()
+                    .player_standing_height_m()
+                    .to_bits()
+                    == destination
+                        .zone
+                        .state()
+                        .session
+                        .document()
+                        .player_standing_height_m()
+                        .to_bits()
+            });
+        if !heights_match {
+            warn!("Cooperative passage refused: player heights differ");
+            self.refuse_crossing(crossing.seat, crossing.sequence);
+            return None;
+        }
         let origin = self
             .worlds
             .areas

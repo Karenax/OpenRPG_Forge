@@ -183,7 +183,9 @@ dependencies = [
 name = "forge_gameplay"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "forge_core",
+ "png",
  "serde",
  "serde_json",
  "thiserror",

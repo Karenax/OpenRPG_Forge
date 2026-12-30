@@ -404,20 +404,20 @@ pub(crate) fn GameplayEditor(
                 {move ||document().map(|d|[("friendly","PNJ et dialogue"),("enemy","Ennemi"),("pickup","Objet à ramasser"),("door","Porte"),("prop","Objet physique"),("place","Lieu")].into_iter().filter(|(kind,_)|creator_controls::kind_visible(&d,kind)).map(|(kind,label)|view!{<option value=kind>{label}</option>}).collect_view())}
             </select></label>
             <label>"Nom"<input prop:value=move ||name.get() on:input=move |e|name.set(event_target_value(&e))/></label>
-            <label>"X (m)"<input type="number" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("X (m)").to_string() prop:value=move ||x.get() on:input=move |e|x.set(event_target_value(&e))/></label>
-            <label>"Z (m)"<input type="number" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Z (m)").to_string() prop:value=move ||z.get() on:input=move |e|z.set(event_target_value(&e))/></label>
-            <label>"Hauteur du centre (m, vide = terrain)"<input type="number" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Hauteur du centre (m)").to_string() prop:value=move ||y.get() on:input=move |e|y.set(event_target_value(&e))/></label>
+            <label>"X (m)"<input type="number" step="any" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("X (m)").to_string() prop:value=move ||x.get() on:input=move |e|x.set(event_target_value(&e))/></label>
+            <label>"Z (m)"<input type="number" step="any" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Z (m)").to_string() prop:value=move ||z.get() on:input=move |e|z.set(event_target_value(&e))/></label>
+            <label>"Hauteur du centre (m, vide = terrain)"<input type="number" step="any" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Hauteur du centre (m)").to_string() prop:value=move ||y.get() on:input=move |e|y.set(event_target_value(&e))/></label>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Dialogues)><label>"Réplique"<textarea prop:value=move ||reply.get() on:input=move |e|reply.set(event_target_value(&e))/></label></Show>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Objects)><details><summary>"Propriétés physiques"</summary>
-                <label>"Masse (kg)"<input type="number" min="0" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Masse (kg)").to_string() prop:value=move ||mass.get() on:input=move |e|mass.set(event_target_value(&e))/></label>
-                <label>"Largeur (m)"<input type="number" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Largeur (m)").to_string() prop:value=move ||width.get() on:input=move |e|width.set(event_target_value(&e))/></label>
-                <label>"Hauteur (m)"<input type="number" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Hauteur (m)").to_string() prop:value=move ||height.get() on:input=move |e|height.set(event_target_value(&e))/></label>
-                <label>"Profondeur (m)"<input type="number" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Profondeur (m)").to_string() prop:value=move ||depth.get() on:input=move |e|depth.set(event_target_value(&e))/></label>
+                <label>"Masse (kg)"<input type="number" step="any" min="0" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Masse (kg)").to_string() prop:value=move ||mass.get() on:input=move |e|mass.set(event_target_value(&e))/></label>
+                <label>"Largeur (m)"<input type="number" step="any" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Largeur (m)").to_string() prop:value=move ||width.get() on:input=move |e|width.set(event_target_value(&e))/></label>
+                <label>"Hauteur (m)"<input type="number" step="any" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Hauteur (m)").to_string() prop:value=move ||height.get() on:input=move |e|height.set(event_target_value(&e))/></label>
+                <label>"Profondeur (m)"<input type="number" step="any" min="0.05" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Profondeur (m)").to_string() prop:value=move ||depth.get() on:input=move |e|depth.set(event_target_value(&e))/></label>
                 <label><input type="checkbox" prop:checked=move ||push.get() on:change=move |e|push.set(event_target_checked(&e))/>"Poussable"</label>
                 <label><input type="checkbox" prop:checked=move ||throwing.get() on:change=move |e|throwing.set(event_target_checked(&e))/>"Lançable"</label>
                 <label><input type="checkbox" prop:checked=move ||flammable.get() on:change=move |e|flammable.set(event_target_checked(&e))/>"Inflammable"</label>
                 <label>"Dégâts de chaleur par tick (0 = aucun dégât)"<input type="number" min="0" max="1000000" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Les dégâts de chaleur").to_string() prop:value=move ||heat_damage_per_tick.get() on:input=move |e|heat_damage_per_tick.set(event_target_value(&e))/></label>
-                <label>"Énergie de rupture (J, vide = solide)"<input type="number" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Énergie de rupture (J)").to_string() prop:value=move ||break_energy.get() on:input=move |e|break_energy.set(event_target_value(&e))/></label>
+                <label>"Énergie de rupture (J, vide = solide)"<input type="number" step="any" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Énergie de rupture (J)").to_string() prop:value=move ||break_energy.get() on:input=move |e|break_energy.set(event_target_value(&e))/></label>
             </details></Show>
             <button on:click=move |_|add_send.run(add(state.get_untracked(),&kind.get_untracked(),&name.get_untracked(),(&x.get_untracked(),&y.get_untracked(),&z.get_untracked()),&reply.get_untracked(),&physics_fields()))>"Examiner l’ajout"</button>
             <label>"Élément à retoucher"<select id="gameplay-instance-selection" prop:value=move ||selected.get() on:change=move |e| {
@@ -478,7 +478,7 @@ pub(crate) fn GameplayEditor(
             <button on:click=move |_|retouch_send.run(retouch(state.get_untracked(),&selected.get_untracked(),&name.get_untracked(),(&x.get_untracked(),&y.get_untracked(),&z.get_untracked()),&reply.get_untracked()))>"Examiner le nom, la position et la réplique"</button>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Objects)><button on:click=move |_|physics_send.run(retouch_physics(state.get_untracked(),&selected.get_untracked(),&physics_fields()))>"Examiner les propriétés physiques"</button></Show>
             <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Quests)
-                && document().is_some_and(|d| id(&selected.get()).ok().is_some_and(|id| d.objects.iter().any(|o| o.id == id && matches!(o.kind, forge_gameplay::ObjectKind::Door { .. }))))>
+                && document().is_some_and(|d| id(&selected.get()).is_ok_and(|id| d.objects.iter().any(|o| o.id == id && matches!(o.kind, forge_gameplay::ObjectKind::Door { .. }))))>
                 <details><summary>"Remplacer la porte dans les conditions de quêtes"</summary>
                     <p>"Seules les conditions des quêtes de cette carte seront mises à jour. La porte d’origine, les dialogues et les scripts restent inchangés."</p>
                     <label>"Porte de destination"<select prop:value=move ||quest_door_target.get() on:change=move |e|quest_door_target.set(event_target_value(&e))>
@@ -560,7 +560,13 @@ fn initialize(state: Option<AuthoringState>) -> Edit {
     let player = EntityId::deterministic(format!("gameplay/{area_id}/player"));
     let start = head.corrections.start.as_ref();
     let (x, z) = start.map_or((0.0, 0.0), |s| (s.x_m, s.z_m));
-    let position = position(&state, &x.to_string(), "", &z.to_string(), 0.85)?;
+    let position = position(
+        &state,
+        &x.to_string(),
+        "",
+        &z.to_string(),
+        forge_gameplay::DEFAULT_PLAYER_STANDING_HEIGHT_M * 0.5,
+    )?;
     let document = GameplayDocument {
         narrative: None,
         factions: None,
@@ -632,6 +638,23 @@ fn edit(
     change(&state, &mut document)?;
     if document.creator.is_some() {
         let used = document.used_capabilities();
+        if let Some(shared) = state
+            .module_creator_context
+            .as_ref()
+            .and_then(|context| context.definition.as_ref())
+        {
+            let missing = used
+                .iter()
+                .filter(|value| !shared.required_capabilities.contains(value))
+                .map(|value| format!("« {} »", value.label()))
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Dans « Surfaces et capacités du module », activez {} puis réessayez.",
+                    missing.join(", ")
+                ));
+            }
+        }
         let config = document
             .creator
             .as_mut()
@@ -832,7 +855,9 @@ fn retouch(
             xyz.0,
             xyz.1,
             xyz.2,
-            if document.actor(selected).is_some() {
+            if selected == document.player {
+                document.player_standing_height_m() * 0.5
+            } else if document.actor(selected).is_some() {
                 0.95
             } else {
                 document
@@ -994,6 +1019,7 @@ fn remove(state: Option<AuthoringState>, selected: &str) -> Edit {
 }
 
 fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
+    use crate::authoring_gameplay_links::entity_condition_uses;
     let mut references = Vec::new();
     if document.actor_blueprints().is_some_and(|library| {
         library
@@ -1015,7 +1041,6 @@ fn references_to(document: &GameplayDocument, target: EntityId) -> Vec<String> {
         }
     }
     references.extend(required_item_references(document, target));
-    use crate::authoring_gameplay_links::entity_condition_uses;
     if let Some(narrative) = &document.narrative {
         for flow in &narrative.quests {
             let name = document

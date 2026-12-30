@@ -38,6 +38,7 @@ pub(super) fn spawn(
     mut navigation: ResMut<crate::navigation::NavigationRuntime>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    visuals: Res<super::visuals::GameplayVisualPlan>,
 ) {
     let document = runtime.session.document().clone();
     let profile = super::npc_navigation_profile(&document);
@@ -89,12 +90,17 @@ pub(super) fn spawn(
         let current = &state.objects[&object.id];
         let h = engine(object.physics.body_half_extents_m);
         let body = RigidBody::Fixed;
+        let fallback_door =
+            matches!(object.kind, ObjectKind::Door { .. }) && !visuals.contains(object.id);
+        let (leaf_half_depth, _, _) = super::visuals::fallback_door_dimensions(h);
+        let visual_half_depth = if fallback_door { leaf_half_depth } else { h.z };
         let entity = commands
             .spawn((
                 Name::new(format!("Gameplay object · {}", object.name)),
                 DomainEntityId(object.id),
                 GameplayBody::default(),
-                Mesh3d(meshes.add(Cuboid::new(h.x * 2.0, h.y * 2.0, h.z * 2.0))),
+                Mesh3d(meshes.add(Cuboid::new(h.x * 2.0, h.y * 2.0, visual_half_depth * 2.0))),
+                Visibility::Inherited,
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: object_color(&object.kind, current.burning),
                     unlit: true,
@@ -111,6 +117,15 @@ pub(super) fn spawn(
                 ColliderMassProperties::Mass(object.physics.mass_kg.max(0.01)),
             ))
             .id();
+        if fallback_door {
+            super::visuals::spawn_fallback_door_handles(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                entity,
+                h,
+            );
+        }
         if current.consumed || current.destroyed || current.open {
             commands
                 .entity(entity)
@@ -395,3 +410,7 @@ fn apply_effect(
         _ => (),
     }
 }
+
+#[cfg(test)]
+#[path = "projection/door_tests.rs"]
+mod door_tests;

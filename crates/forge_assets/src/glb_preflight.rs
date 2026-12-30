@@ -46,13 +46,17 @@ pub fn governed_glb_json_length(
 /// URI keys in extensions are rejected too; extension resource loaders cannot bypass this rule.
 /// This is not a complete glTF topology/accessor validator or an artistic qualification.
 pub fn validate_governed_glb_json(bytes: &[u8]) -> Result<(), GovernedGlbError> {
+    parse_governed_glb_json(bytes).map(drop)
+}
+
+pub(crate) fn parse_governed_glb_json(bytes: &[u8]) -> Result<Value, GovernedGlbError> {
     let document: Value = serde_json::from_slice(bytes)?;
     if document.pointer("/asset/version").and_then(Value::as_str) != Some("2.0")
         || contains_uri(&document)
     {
         return Err(GovernedGlbError::ExternalOrInvalidDocument);
     }
-    Ok(())
+    Ok(document)
 }
 
 fn contains_uri(value: &Value) -> bool {

@@ -90,7 +90,7 @@ pub fn build_zone_with_origin(
     archive: &[u8],
     expected_head: ContentHash,
     metadata: ExportMetadata,
-    catalog: GovernedImportCatalog,
+    mut catalog: GovernedImportCatalog,
     payloads: BTreeMap<String, Vec<u8>>,
     origin: Option<ExportOrigin>,
 ) -> Result<ExportedModule> {
@@ -102,7 +102,7 @@ pub fn build_zone_with_origin(
         archive,
         expected_head,
         metadata,
-        &catalog,
+        &mut catalog,
         payloads,
         CompanionInput::Origin(origin),
         Vec::new(),
@@ -185,7 +185,7 @@ fn prepare(
     archive: &[u8],
     expected_head: ContentHash,
     metadata: ExportMetadata,
-    catalog: &GovernedImportCatalog,
+    catalog: &mut GovernedImportCatalog,
     mut payloads: BTreeMap<String, Vec<u8>>,
     input: CompanionInput<'_>,
     historical_models: Vec<ExportHistoricalModel>,
@@ -227,6 +227,10 @@ fn prepare(
             companions::prepare_reference(scene, &zone, &mut payloads)?,
         ),
     };
+    if let Some(source) = &origin {
+        source.restore_party_paths(catalog, &mut payloads)?;
+    }
+    let catalog = &*catalog;
     companions::supply_lights(origin.as_ref(), &zone, &mut payloads)?;
     orpmod::validate_module_catalog(catalog, publishing)?;
     validate_models(

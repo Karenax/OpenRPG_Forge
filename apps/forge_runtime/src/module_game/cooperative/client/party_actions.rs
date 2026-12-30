@@ -24,7 +24,9 @@ use super::super::party_wire::{
 use super::Client;
 use bevy::prelude::*;
 use forge_core::{CommandId, EntityId};
-use forge_gameplay::{AbilityTarget, EquipmentSlot, GameplayDocument, TradeOffer, TradeStack};
+use forge_gameplay::{
+    AbilityTarget, EquipmentSlot, GameplayDocument, RescuePhase, TradeOffer, TradeStack,
+};
 use std::fmt::Write as _;
 
 const CHOICE_WINDOW: usize = 10;
@@ -95,6 +97,7 @@ pub(super) fn spawn_panel(commands: &mut Commands, font: FontSource) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootEntry {
+    Rescue,
     Ability,
     Cancel,
     Propose,
@@ -105,6 +108,9 @@ enum RootEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Screen {
+    Rescue {
+        cursor: usize,
+    },
     Root {
         cursor: usize,
     },
@@ -175,6 +181,7 @@ enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IntentKind {
+    Rescue,
     Ability,
     Cancel,
     Propose,
@@ -186,6 +193,7 @@ enum IntentKind {
 impl IntentKind {
     fn of(intent: &PartyIntent) -> Self {
         match intent {
+            PartyIntent::Stabilize { .. } | PartyIntent::Raise { .. } => Self::Rescue,
             PartyIntent::SetEquipment { .. } => Self::Equipment,
             PartyIntent::UseAbility { .. } => Self::Ability,
             PartyIntent::CancelEffect { .. } => Self::Cancel,
@@ -197,6 +205,10 @@ impl IntentKind {
 
     fn message(self, outcome: PartyOutcome) -> &'static str {
         match (self, outcome) {
+            (Self::Rescue, PartyOutcome::Accepted) => "Secours effectué.",
+            (Self::Rescue, PartyOutcome::Refused) => {
+                "Secours impossible : vérifiez la portée et l'état de la personne."
+            }
             (Self::Ability, PartyOutcome::Accepted) => "Capacité lancée.",
             (Self::Ability, PartyOutcome::Refused) => {
                 "Capacité refusée. Vérifiez la cible, la portée et vos ressources."
@@ -261,6 +273,27 @@ impl PartyActions {
     #[must_use]
     pub(super) fn is_open(&self) -> bool {
         self.screen.is_some()
+    }
+
+    /// Derive the notice from the latest validated page, never a delayed packet.
+    #[must_use]
+    pub(super) fn exchange_notice(&self) -> Option<&'static str> {
+        let view = self.view.as_ref()?;
+        if self.is_open() || view.offers_total == 0 {
+            return None;
+        }
+        if view
+            .offers
+            .iter()
+            .any(|offer| offer.recipient == view.viewer)
+        {
+            Some("Une offre d’échange attend votre réponse.")
+        } else if view.offers.len() == 1 && view.offers_total == 1 {
+            Some("Offre envoyée. En attente de réponse.")
+        } else {
+            // Offers on other pages can be incoming or outgoing.
+            Some("Des offres d’échange sont en cours.")
+        }
     }
 
     #[must_use]
@@ -383,6 +416,7 @@ impl PartyActions {
                 step_cursor(&mut cursor, keys, entries.len());
                 if enter {
                     match entries.get(cursor).copied() {
+                        Some(RootEntry::Rescue) => return Screen::Rescue { cursor: 0 },
                         Some(RootEntry::Ability) => {
                             if self.can_act() {
                                 self.reset_page();
@@ -422,6 +456,22 @@ impl PartyActions {
                     }
                 }
                 Screen::Root { cursor }
+            }
+            Screen::Rescue { mut cursor } => {
+                let targets = self.rescue_targets();
+                step_cursor(&mut cursor, keys, targets.len());
+                if enter && self.can_act() {
+                    if let Some(&(target, raise)) = targets.get(cursor) {
+                        self.queued_intent = Some(if raise {
+                            PartyIntent::Raise { target }
+                        } else {
+                            PartyIntent::Stabilize { target }
+                        });
+                        self.status = "Secours en cours…".into();
+                        return Screen::Root { cursor: 0 };
+                    }
+                }
+                Screen::Rescue { cursor }
             }
             Screen::Abilities { mut cursor } => {
                 if self.navigate_page(keys) {
@@ -776,6 +826,7 @@ impl PartyActions {
         self.screen = match screen {
             Screen::Root { .. } => None,
             Screen::Abilities { .. }
+            | Screen::Rescue { .. }
             | Screen::Cancels { .. }
             | Screen::Recipients { .. }
             | Screen::Offers { .. }
@@ -878,6 +929,17 @@ impl PartyActions {
 
     fn root_entries(&self) -> Vec<RootEntry> {
         let mut entries = vec![RootEntry::Ability];
+        if self.can_act()
+            && self
+                .catalog
+                .source
+                .as_ref()
+                .and_then(|document| document.party_combat_rules())
+                .is_some_and(|rules| rules.rescue.is_some())
+            && !self.rescue_targets().is_empty()
+        {
+            entries.push(RootEntry::Rescue);
+        }
         if self.has_cancels() {
             entries.push(RootEntry::Cancel);
         }
@@ -968,6 +1030,25 @@ impl PartyActions {
     #[must_use]
     fn can_act(&self) -> bool {
         self.view.as_ref().is_some_and(|view| view.vitality > 0)
+    }
+
+    fn rescue_targets(&self) -> Vec<(EntityId, bool)> {
+        self.view
+            .as_ref()
+            .map(|view| {
+                view.actors
+                    .iter()
+                    .filter(|actor| {
+                        actor.actor != view.viewer && actor.online && actor.vitality == 0
+                    })
+                    .filter_map(|actor| match actor.rescue {
+                        Some(RescuePhase::Downed { .. }) => Some((actor.actor, false)),
+                        Some(RescuePhase::Stabilized) => Some((actor.actor, true)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn abilities(&self) -> Vec<EntityId> {
@@ -1274,6 +1355,7 @@ impl PartyActions {
                 body.push('\n');
                 for (index, entry) in self.root_entries().iter().enumerate() {
                     let label = match entry {
+                        RootEntry::Rescue => "Porter secours".to_owned(),
                         RootEntry::Ability => "Lancer une capacité".to_owned(),
                         RootEntry::Cancel => "Annuler une incantation ou un effet".to_owned(),
                         RootEntry::Propose => "Proposer un échange".to_owned(),
@@ -1287,6 +1369,20 @@ impl PartyActions {
                     push_choice(&mut body, *cursor == index, &label);
                 }
                 ("", "Haut/Bas Choisir · Entrée Ouvrir · Échap Fermer")
+            }
+            Screen::Rescue { cursor } => {
+                for (index, (actor, raise)) in self.rescue_targets().iter().enumerate() {
+                    let label = if *raise { "Relever" } else { "Stabiliser" };
+                    push_choice(
+                        &mut body,
+                        *cursor == index,
+                        &format!("{} {}", label, self.actor_label(*actor)),
+                    );
+                }
+                (
+                    " · Secours",
+                    "Haut/Bas Choisir · Entrée Valider · Échap Retour",
+                )
             }
             Screen::Abilities { cursor } => {
                 let abilities = self.abilities();
@@ -1902,6 +1998,40 @@ mod tests {
         ButtonInput::default()
     }
 
+    #[test]
+    fn rescue_choices_follow_confirmed_phase() {
+        let mut actions = PartyActions::from_catalog(catalog());
+        let mut state = view();
+        let fallen = state
+            .actors
+            .iter_mut()
+            .find(|actor| actor.actor == id("fallen"))
+            .unwrap();
+        fallen.rescue = Some(RescuePhase::Downed { deadline_ns: 100 });
+        actions.view = Some(state);
+        assert_eq!(actions.rescue_targets(), vec![(id("fallen"), false)]);
+        actions
+            .view
+            .as_mut()
+            .unwrap()
+            .actors
+            .iter_mut()
+            .find(|actor| actor.actor == id("fallen"))
+            .unwrap()
+            .rescue = Some(RescuePhase::Stabilized);
+        assert_eq!(actions.rescue_targets(), vec![(id("fallen"), true)]);
+        actions
+            .view
+            .as_mut()
+            .unwrap()
+            .actors
+            .iter_mut()
+            .find(|actor| actor.actor == id("fallen"))
+            .unwrap()
+            .rescue = Some(RescuePhase::Dead);
+        assert!(actions.rescue_targets().is_empty());
+    }
+
     fn catalog() -> PartyCatalog {
         let mut catalog = PartyCatalog::default();
         for name in ["viewer", "guest", "fallen"] {
@@ -1957,6 +2087,7 @@ mod tests {
                     name: "Voyageur".into(),
                     max_vitality: 10,
                     vitality: 8,
+                    rescue: None,
                 },
                 PartyActor {
                     actor: id("guest"),
@@ -1965,6 +2096,7 @@ mod tests {
                     name: "Aube".into(),
                     max_vitality: 10,
                     vitality: 5,
+                    rescue: None,
                 },
                 PartyActor {
                     actor: id("fallen"),
@@ -1973,6 +2105,7 @@ mod tests {
                     name: "Brume".into(),
                     max_vitality: 10,
                     vitality: 0,
+                    rescue: None,
                 },
             ],
             offers: Vec::new(),
@@ -1989,6 +2122,47 @@ mod tests {
         let mut actions = PartyActions::from_catalog(catalog());
         actions.view = Some(view());
         actions
+    }
+
+    #[test]
+    fn exchange_notice_distinguishes_the_recipient_and_clears_after_settlement() {
+        let mut actions = actions();
+        let reply = |view| PartyReply {
+            sequence: 0,
+            outcome: None,
+            view,
+        };
+        let mut pending = view();
+        pending.offers = vec![TradeOffer {
+            id: CommandId::deterministic("market-offer"),
+            sender: id("viewer"),
+            recipient: id("guest"),
+            offered: TradeStack::new(id("token"), 1),
+            requested: Some(TradeStack::new(id("coin"), 4)),
+        }];
+        pending.offers_total = 1;
+        pending.revision += 1;
+        actions.receive(reply(pending.clone())).unwrap();
+        assert_eq!(
+            actions.exchange_notice(),
+            Some("Offre envoyée. En attente de réponse.")
+        );
+        pending.offers[0].sender = id("guest");
+        pending.offers[0].recipient = id("viewer");
+        pending.revision += 1;
+        actions.receive(reply(pending.clone())).unwrap();
+        assert_eq!(
+            actions.exchange_notice(),
+            Some("Une offre d’échange attend votre réponse.")
+        );
+        actions.open();
+        assert_eq!(actions.exchange_notice(), None);
+        actions.screen = None;
+        let mut settled = view();
+        settled.revision = pending.revision + 1;
+        actions.receive(reply(settled)).unwrap();
+        actions.receive(reply(pending)).unwrap();
+        assert_eq!(actions.exchange_notice(), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::super::{
     NativeGameplayUi,
     observations::ObservationSink,
     presentation,
-    solo_passage::{DoorRequest, LinkedSlot, PassageIssue, PassageWindow},
+    solo_passage::{DoorRequest, PassageIssue, PassageWindow},
     storage::GameStorage,
 };
 use super::{Plan, Scenario, Step, fail, validate};
@@ -128,8 +128,8 @@ fn selected_offer(
         .resource::<GameStorage>()
         .linked()
         .ok_or("Solo replay requires a linked session")?;
-    if !matches!(&linked.slot, LinkedSlot::RoundTrip(_)) || linked.passage.blocked() {
-        return Err("Solo route needs an available round-trip slot".into());
+    if linked.passage.blocked() {
+        return Err("Solo route needs an available linked slot".into());
     }
     let ui = world.resource::<NativeGameplayUi>();
     if !ui.open || ui.recovery.is_some() {
@@ -271,7 +271,7 @@ mod tests {
         wall: bool,
     ) -> (App, EntityId, crate::native_gameplay::SoloDestination) {
         use crate::native_gameplay::{
-            PreparedNativeGameplay,
+            PreparedNativeGameplay, SoloAreaNames,
             solo_passage::tests::{app_for, rules},
         };
         use forge_gameplay::{
@@ -291,7 +291,10 @@ mod tests {
             session,
             slot,
             admitted.then_some(door),
-            "Cour".into(),
+            SoloAreaNames {
+                current: "Camp".into(),
+                destination: "Cour".into(),
+            },
             rules.forward.scope.entry_archive_sha256,
             move |slot, live, selected, facing| {
                 assert_eq!(door, selected);
@@ -318,6 +321,65 @@ mod tests {
         view.update_passage(linked, runtime);
         app.world_mut().resource_mut::<NativeGameplayUi>().last_view = Some(view);
         (app, door, signal)
+    }
+
+    #[test]
+    fn one_way_replay_requires_the_real_offer_and_respects_physical_visibility() {
+        use crate::native_gameplay::{
+            PreparedNativeGameplay,
+            solo_passage::tests::{app_for, rules},
+        };
+        use forge_gameplay::{linked_solo::Storage, native_storage::StartIntent};
+
+        for wall in [false, true] {
+            let dir = crate::native_gameplay::tests::Directory::new();
+            let rules = rules();
+            let door = rules.scope.door;
+            let (slot, session) = Storage::open(&dir.root, &rules, StartIntent::Fresh).unwrap();
+            let game = PreparedNativeGameplay::from_linked_solo(
+                session,
+                slot,
+                Some(door),
+                "Cour".into(),
+                rules.scope.entry_archive_sha256,
+                move |slot, live, selected| {
+                    assert_eq!(selected, door);
+                    let order = slot.prepare(live).unwrap();
+                    slot.commit(&order, |_, _| Ok(())).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let signal = game.linked_destination().unwrap();
+            let mut app = app_for(game, wall);
+            app.init_resource::<PendingPlayerControlCommand>();
+            let runtime = app.world().resource::<GameplayRuntime>();
+            let mut view = presentation::game_view(runtime.session());
+            let linked = app.world().resource::<GameStorage>().linked().unwrap();
+            view.update_passage(linked, runtime);
+            app.world_mut().resource_mut::<NativeGameplayUi>().last_view = Some(view);
+            let mut scenario = crossing(door, Expect::Cross);
+            assert!(drive(app.world_mut(), &mut scenario, door, Expect::QuestRequired).is_err());
+            assert!(
+                drive(
+                    app.world_mut(),
+                    &mut scenario,
+                    EntityId::deterministic("wrong-door"),
+                    Expect::Cross
+                )
+                .is_err()
+            );
+            assert!(!drive(app.world_mut(), &mut scenario, door, Expect::Cross).unwrap());
+            assert!(scenario.submitted);
+            assert!(signal.get().is_none());
+            app.update();
+            if wall {
+                assert!(signal.get().is_none());
+                assert!(drive(app.world_mut(), &mut scenario, door, Expect::Cross).is_err());
+            } else {
+                assert!(signal.get().is_some());
+            }
+        }
     }
 
     fn crossing(door: EntityId, expect: Expect) -> Scenario {

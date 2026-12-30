@@ -9,6 +9,7 @@ pub mod governed_import;
 mod imported_catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod media_validation;
+pub mod ordinary_texture_roles;
 pub mod source_collision_geometry;
 pub mod source_debris_collisions;
 pub mod source_decal_glb;

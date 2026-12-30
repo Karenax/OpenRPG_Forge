@@ -1,5 +1,13 @@
 # Gate 8 — Suivi du multijoueur autoritaire
 
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir.
+
+- LIV-13 et RES-32 attendent une installation du même jeu sur deux machines et une partie sur deux accès Internet indépendants. L’essai LAN du lot 80 ne couvre pas ce périmètre.
+- QUA-12 et QUA-13 conservent le rejeu indépendant des onze scénarios et des parcours humains puis la revue des réserves. Une partie amicale ne suffit pas à valider ces deux contrôles.
+- À la reprise, identifier la version installée, les postes et le type de liaison. Vérifier invitation, action partagée, déconnexion, retour et reprise de campagne. Consigner séparément les incidents et les scénarios non joués. La dérogation ne vaut ni diffusion publique ni validation du multijoueur public.
+
+## Historique des essais
+
 Ouverte le 18 novembre 2026 par le propriétaire. L’objectif est la
 clôture sur un jeu coopératif exporté et joué à faible latence, avec
 serveur Rust et administration graphique. [Plan et critères](../../planning/GATE8_IMPLEMENTATION_PLAN.md).

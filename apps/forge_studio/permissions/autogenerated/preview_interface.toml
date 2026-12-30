@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-interface"
+description = "Enables the preview_interface command without any pre-configured scope."
+commands.allow = ["preview_interface"]
+
+[[permission]]
+identifier = "deny-preview-interface"
+description = "Denies the preview_interface command without any pre-configured scope."
+commands.deny = ["preview_interface"]

@@ -219,3 +219,16 @@ pub fn text(language: &str, key: &str, arguments: &[(&str, &str)], count: Option
             |catalog| catalog.text(language, key, arguments, count),
         )
 }
+
+/// Explains recognized opening errors. The caller keeps all other diagnostics.
+#[must_use]
+pub fn opening_error(language: &str, reason: &str) -> Option<String> {
+    let key = match reason {
+        "document is open for editing in another session" => "open.busy",
+        "Workspace has an interrupted save; explicit recovery is required" => "open.interrupted",
+        "Workspace has no saved head" => "open.missing",
+        "Workspace authority must be a directory, not a link" => "open.invalid_directory",
+        _ => return None,
+    };
+    Some(text(language, key, &[], None))
+}

@@ -530,6 +530,9 @@ fn validate(source: &Source, publication: bool) -> Result<ModulePackageManifest>
             | forge_project::module_package::MODULE_LACKS_ITEM_API_VERSION
             | forge_project::module_package::MODULE_PASSAGE_QUEST_API_VERSION
             | forge_project::module_package::MODULE_PLAYER_VISUAL_API_VERSION
+            | forge_project::module_package::MODULE_PLAYER_BODY_API_VERSION
+            | forge_project::module_package::MODULE_PLAYER_FOLLOW_API_VERSION
+            | forge_project::module_package::MODULE_VISUAL_CONTACT_API_VERSION
     ) {
         return Err("Unsupported module API version".into());
     }

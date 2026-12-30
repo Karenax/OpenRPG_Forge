@@ -13,6 +13,7 @@ mod tests;
 use policy::Policy;
 pub use ui::GraphicsUi;
 pub(super) use ui::GraphicsUiInput;
+pub(super) use ui::preview;
 
 /// Current renderer inventories have been observed for the module frame.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]

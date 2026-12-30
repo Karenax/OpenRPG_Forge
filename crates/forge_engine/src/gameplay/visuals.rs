@@ -13,6 +13,75 @@ use forge_project::module_gameplay_visuals::{GameplayVisualBinding, VisualAssetP
 use std::collections::BTreeMap;
 
 mod animation;
+pub(crate) mod equipment;
+pub use animation::{
+    ReplicaGestureTargets, ReplicaVisualHand, VisualContactSamples, collect_visual_contacts,
+    unique_joint_owners,
+};
+
+/// Visible fallback cue only; physical shape and game state remain on the parent.
+#[derive(Component)]
+pub(super) struct FallbackDoorHandle;
+
+/// Geometry for a fallback door, confined to its authored physical bounds.
+#[must_use]
+pub fn fallback_door_dimensions(half: Vec3) -> (f32, f32, f32) {
+    let leaf_half_depth = (half.z * 0.65).min(half.x * 0.08);
+    let handle_radius = (half.x.min(half.y) * 0.14).min(half.z * 0.2).min(0.09);
+    let handle_z = leaf_half_depth + handle_radius * 0.4;
+    (leaf_half_depth, handle_radius, handle_z)
+}
+
+/// Add two inherited, non-colliding cues to an unmodelled door body.
+pub fn spawn_fallback_door_handles(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    body: Entity,
+    half: Vec3,
+) {
+    let (_, radius, z) = fallback_door_dimensions(half);
+    let mesh = meshes.add(Sphere::new(radius));
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.95, 0.95, 0.95),
+        unlit: true,
+        ..default()
+    });
+    for side in [-1.0, 1.0] {
+        commands.spawn((
+            Name::new("Fallback door handle"),
+            FallbackDoorHandle,
+            Visibility::Inherited,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(half.x * 0.55, 0.0, side * z),
+            ChildOf(body),
+        ));
+    }
+}
+
+/// Local heading only. The controller capsule and authored child pose stay unchanged.
+#[derive(Component)]
+pub struct PlayerVisualPivot;
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Bevy borrows system parameters"
+)]
+fn follow_player_heading(
+    snapshot: Option<Res<crate::player_controller::PlayerRuntimeSnapshot>>,
+    mut pivots: Query<&mut Transform, With<PlayerVisualPivot>>,
+) {
+    let Some(yaw) = snapshot
+        .map(|s| s.camera_yaw_radians)
+        .filter(|y| y.is_finite())
+    else {
+        return;
+    };
+    for mut pivot in &mut pivots {
+        pivot.rotation = Quat::from_rotation_y(yaw);
+    }
+}
 
 pub struct GameplayVisualModel {
     pub pin: VisualAssetPin,
@@ -35,14 +104,26 @@ pub struct GameplayVisualStatus {
     pub animation_issues: Vec<String>,
 }
 
+/// Confirmed visual phases supplied by a replica adapter, keyed by governed actor.
+/// This resource never changes gameplay or collision state.
+#[derive(Resource, Default)]
+pub struct ReplicaGesturePhases(pub BTreeMap<EntityId, f32>);
+
 #[derive(Resource, Default)]
 pub(super) struct GameplayVisualPlan {
     entries: BTreeMap<EntityId, ProjectedVisual>,
     player: Option<EntityId>,
 }
 
+impl GameplayVisualPlan {
+    pub(super) fn contains(&self, id: EntityId) -> bool {
+        self.entries.contains_key(&id)
+    }
+}
+
 struct ProjectedVisual {
     pin: VisualAssetPin,
+    contact_anchor: Option<forge_project::module_gameplay_visuals::VisualContactAnchor>,
     scene: Handle<WorldAsset>,
     transform: Transform,
     animation: Option<(
@@ -94,6 +175,7 @@ pub fn install(
                 binding.entity_id,
                 ProjectedVisual {
                     pin: binding.asset,
+                    contact_anchor: binding.contact_anchor.clone(),
                     scene: server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
                     transform: Transform {
                         translation: Vec3::new(
@@ -117,13 +199,17 @@ pub fn install(
             );
         }
     }
+    equipment::install(app);
     app.insert_resource(GameplayVisualStatus {
         expected: plan.entries.len(),
         ..default()
     })
     .insert_resource(plan);
     if bindings.iter().any(|binding| binding.animation.is_some()) {
-        app.add_systems(Update, (animation::bind, animation::drive).chain());
+        app.add_systems(
+            Update,
+            (follow_player_heading, animation::bind, animation::drive).chain(),
+        );
     }
     Ok(())
 }
@@ -153,6 +239,7 @@ pub(super) fn attach(
             return;
         }
     }
+    let mut local_player = None;
     if let Some(id) = plan.player.filter(|id| plan.entries.contains_key(id))
         && !targets.contains_key(&id)
     {
@@ -161,6 +248,7 @@ pub(super) fn attach(
                 Some("The player body for the governed visual is absent or ambiguous".into());
             return;
         };
+        local_player = Some(entity);
         targets.insert(id, entity);
     }
     if targets.len() != plan.entries.len() {
@@ -170,16 +258,41 @@ pub(super) fn attach(
     for (id, visual) in &plan.entries {
         let body = targets[id];
         // Keep identity, material, collider and physical pose on the authoritative body.
+        if let Some(forge_project::module_gameplay_visuals::VisualContactAnchor {
+            anchor:
+                forge_project::module_gameplay_visuals::VisualContactAnchorKind::Handle {
+                    local_offset_m,
+                },
+            ..
+        }) = &visual.contact_anchor
+        {
+            commands.entity(body).insert(animation::VisualHandle {
+                target: *id,
+                offset: Vec3::new(local_offset_m.x, local_offset_m.y, local_offset_m.z),
+            });
+        }
         commands
             .entity(body)
             .queue(crate::mesh_visibility::remove_mesh3d);
+        let pivot = if local_player == Some(body) && visual.animation.is_some() {
+            commands
+                .spawn((
+                    PlayerVisualPivot,
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(body),
+                ))
+                .id()
+        } else {
+            body
+        };
         let mut entity = commands.spawn((
             Name::new(format!("Governed gameplay visual · {id}")),
             WorldAssetRoot(visual.scene.clone()),
             // Route skinned descendants through the same native caster as animated avatars.
             crate::source_shadows::casters::scene::NativeSkinnedShadowRoot,
             visual.transform,
-            ChildOf(body),
+            ChildOf(pivot),
             GovernedGameplayVisual {
                 target: *id,
                 pin: visual.pin,
@@ -189,8 +302,9 @@ pub(super) fn attach(
             entity.insert(animation::Pending {
                 gltf: gltf.clone(),
                 profile: profile.clone(),
-                body,
+                body: pivot,
                 target: *id,
+                contact_anchor: visual.contact_anchor.clone(),
             });
         }
         status.spawned += 1;
@@ -273,6 +387,7 @@ mod tests {
                 id,
                 ProjectedVisual {
                     pin,
+                    contact_anchor: None,
                     scene: Handle::default(),
                     transform: Transform::from_xyz(0.0, -0.5, 0.0),
                     animation: None,
@@ -368,5 +483,38 @@ mod tests {
                 .error
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+    use crate::player_controller::PlayerRuntimeSnapshot;
+
+    #[test]
+    fn only_visual_pivot_turns_and_invalid_heading_keeps_last_pose() {
+        let mut app = App::new();
+        app.add_systems(Update, follow_player_heading);
+        let body = Transform::from_xyz(3., 1., 5.);
+        let root = app.world_mut().spawn(body).id();
+        let pivot = app
+            .world_mut()
+            .spawn((PlayerVisualPivot, Transform::IDENTITY, ChildOf(root)))
+            .id();
+        let authored = Transform::from_xyz(0., -0.9, 0.)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI));
+        let model = app.world_mut().spawn((authored, ChildOf(pivot))).id();
+        for yaw in [std::f32::consts::PI, f32::NAN] {
+            app.insert_resource(PlayerRuntimeSnapshot {
+                camera_yaw_radians: yaw,
+                ..default()
+            });
+            app.update();
+            assert_eq!(app.world().get::<Transform>(root), Some(&body));
+            assert_eq!(app.world().get::<Transform>(model), Some(&authored));
+            let transform = app.world().get::<Transform>(pivot).unwrap();
+            assert_eq!(transform.translation, Vec3::ZERO);
+            assert!((transform.rotation * Vec3::NEG_Z - Vec3::Z).length() < 1e-5);
+        }
     }
 }

@@ -7,8 +7,8 @@ use bevy::prelude::{Component, Vec2, Vec3};
 mod profile;
 pub use profile::{InvalidMotionProfile, MotionProfile, ValidatedMotionProfile};
 
-pub const RADIUS: f32 = 0.3;
-pub const WALK_HEIGHT: f32 = 1.75;
+pub const RADIUS: f32 = forge_gameplay::PLAYER_CAPSULE_RADIUS_M;
+pub const WALK_HEIGHT: f32 = forge_gameplay::DEFAULT_PLAYER_STANDING_HEIGHT_M;
 pub const SWIM_HEIGHT: f32 = 1.0;
 #[cfg(test)]
 const EYE: f32 = 1.62;
@@ -241,7 +241,7 @@ impl State {
     fn advance_walk(&mut self, dt: f32, input: Input) {
         let forward = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
-        let wish = (right * input.move_axis.x + forward * input.move_axis.y).normalize_or_zero();
+        let wish = crate::player_controller::movement_direction(right, forward, input.move_axis);
         let depth = if self.water_present {
             self.water_h - self.position.y
         } else {
@@ -316,7 +316,11 @@ impl State {
         if input.descend || input.control_descend {
             wish.y -= 1.0;
         }
-        wish = wish.normalize_or_zero();
+        wish = if input.ascend || input.descend || input.control_descend {
+            wish.normalize_or_zero()
+        } else {
+            crate::player_controller::movement_direction(right, forward, input.move_axis)
+        };
         let at_surface = self.floating && self.position.y > self.water_h - 0.45;
         if at_surface && wish.y > -0.25 && !input.descend {
             wish.y = wish.y.max(0.0);
@@ -384,6 +388,35 @@ mod tests {
         Input {
             move_axis: Vec2::Y,
             ..default()
+        }
+    }
+
+    #[test]
+    fn analogue_strength_survives_walking_wading_and_swimming() {
+        for mode in [None, Some(Mode::Walk), Some(Mode::Swim)] {
+            let progress = |axis| {
+                let mut state = State::new(Vec3::ZERO);
+                let input = Input {
+                    move_axis: axis,
+                    ..default()
+                };
+                state.grounded = mode != Some(Mode::Swim);
+                let position = if let Some(mode) = mode {
+                    state.mode = mode;
+                    state.advance(
+                        1.0 / 60.0,
+                        input,
+                        if mode == Mode::Swim { 5.0 } else { 0.2 },
+                    )
+                } else {
+                    state.advance_without_water(1.0 / 60.0, input)
+                };
+                position.with_y(0.0).length()
+            };
+            let full = progress(Vec2::X);
+            assert!(full > 0.0);
+            assert!((progress(Vec2::new(0.06, 0.0)) / full - 0.06).abs() < 1e-5);
+            assert!((progress(Vec2::ONE) / full - 1.0).abs() < 1e-5);
         }
     }
 

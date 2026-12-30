@@ -1,8 +1,32 @@
-# Gate 9 · Préparation technique de Tidewater
+# Gate 9 · Recréer Tidewater avec les outils communs du Studio
 
 [REF-11 · Inventaire](travaux/REF-11.md) · [REF-12 · Séparation des réglages](travaux/REF-12.md) · [Préparation REF-13 à REF-33](#préparation-des-transferts-et-des-essais-entre-deux-jeux) · [Critères R9-01 à R9-06](MIGRATION_ROADMAP.md#gate-9--tidewater-reproductible-par-les-capacités-communes)
 
-**[Préparation autorisée](ACTIONS_FORGE.md#arbitrages-32).** Gate 9 planifiée, non ouverte. Conserver les lecteurs historiques pour la référence et examiner en premier la jetée, les profils de poissons et les notices de licence. Ces trois chemins ont des contraintes observables dans le code. Toute migration, exécution de recette ou suppression exige une décision distincte. Aucune action du registre n’est clôturée ici.
+<a id="demarrage-g9"></a>
+## Démarrage du 30 décembre 2026
+
+**Gate ouverte administrativement le 30 décembre 2026. Exécution en pause à la demande de Fred.** R9-01 dispose d’un relevé initial en lecture seule. Aucun développement ni transfert de ressources engagé. Aucun des six critères qualifié. Attendre une nouvelle demande avant de reprendre. La [clôture avec réserves de la Gate 8 bis](RESPONSABILITES_TIDEWATER.md#cloture-g8b) est actée. La [préparation REF](ACTIONS_FORGE.md#arbitrages-32) fournit le point de départ. Conserver les lecteurs historiques et leurs contrôles de provenance. Aucun retrait ni diffusion publique autorisé.
+
+### Premier lot · jetée et passerelle
+
+Relevé en lecture seule sur Windows, branche Rust, base modifiée `edbcf32f`. La comparaison porte sur les entrées locales du Studio sous `.build/frontend/studio/forge-imports/` et le jeu privé Tidewater 1.2.13 installé, révision 10. Les empreintes ci-dessous identifient les entrées et permettent de déterminer quand refaire le contrôle.
+
+| Ressource et responsable | Résultat observé | Consommateur et suite |
+|---|---|---|
+| Géométrie du quai · [lecteur](../../crates/forge_tidewater_assets/src/tidewater_pier.rs) | `package.json` SHA-256 `f3d89e2a8b92d7f99044b40500d28525a223955b28c1deffe0e9f1deeb8c5e73`. Taille et SHA-256 conformes pour les 123 fichiers référencés, soit 4 053 874 octets, notice `LICENSE-Tidewater.txt` comprise. | Le [préparateur](../../crates/forge_tidewater/src/tidewater_pier.rs) impose l’identité et les effectifs de référence. Garder ces vérifications dans l’importeur. |
+| Mouvements · [lecteur](../../crates/forge_tidewater_assets/src/tidewater_pier_motion.rs) | `manifest.json` SHA-256 `2a93e08b6ae31548d76643214b1fb12de091d2c369e3f999554d2c1d2ad7ca54`. Deux fichiers conformes, soit 8 608 octets, dont `source/LICENSE`. | L’[animation](../../crates/forge_tidewater/src/tidewater_pier_animation.rs) lie les mouvements à cette géométrie. Exposer les pivots et limites dans la construction commune. |
+| Matériaux du village · [Studio](../../apps/forge_studio/src/authoring_assets/imported_buildings.rs) | Le fichier `materials.json` du paquet `a53b6987563b0b0d5bb5b9113e1c3f27142baf53658a9e1a78338854f99599e6` correspond au SHA-256 attendu `390950ef51469c5e906e4833272d7968127b1bb998629013d8b85ae7b8caebce`. | Le Studio compare la bibliothèque avant de préparer la jetée. Rattacher les matériaux nécessaires aux ressources du module. |
+| Composition · données du jeu | Lecture de `pier.json` confirmant 4 pièces fixes, 2 pièces d’enseigne, 11 lanternes de 2 pièces, 11 lumières, 122 boîtes et 93 cylindres de collision. | Conserver ces valeurs dans Tidewater. Une autre construction doit accepter des nombres différents. [Relevé de référence](../evidence/tidewater/2026-09-30-pier-source-package.md). |
+
+**Écart constaté.** Le [catalogue](../../apps/forge_studio/src/authoring_assets/imported_buildings/catalog.rs) dépend de la présence du paquet et du modèle préparé. La fonction `pier_package()` renvoie `None` quand le module possède ses ressources. Dans le module installé, aucune référence littérale aux deux empreintes de paquet ni à `pier.json` dans `module.json`, `package-manifest.json` et `_forge-export/zone.json`. Le manifeste de transport a pour SHA-256 `0ea21cedfd270a54a56d0dfe49a7594b47913e8e39f3ef2fcf96b8cdd469fd1f`. Ce constat laisse ouverte la possibilité d’une représentation transformée. La présence des notices ne suffit pas à autoriser une redistribution.
+
+### Ordre de travail à la reprise
+
+1. **R9-01 et R9-02 en premier.** Suivre le chemin de résolution des ressources propres au module jusqu’au paquet exporté. Rapprocher les formes, supports, attaches et mouvements des commandes de construction existantes. Vérifier les droits et dépendances par fichier. Refuser une pièce absente ou altérée sans chercher de secours dans le cache du Studio.
+2. **R9-03 à R9-05.** Éditer la jetée dans le Studio, enregistrer, rouvrir et exporter. Comparer à une passerelle en L à deux attaches sans enseigne dans un second jeu. Vérifier le franchissement et la reprise avec les ressources de chaque jeu. Y intégrer la réserve G8B-B sur le second export.
+3. **Suite de l’inventaire et R9-06.** Traiter les profils de poissons et les notices, puis les autres familles recensées. Rapprocher les résultats de chaque consommateur des critères de la feuille de route. Conserver les limites d’interaction et de coopération de la Gate 8 bis pour les parcours touchés.
+
+Les sections suivantes conservent le travail préparatoire des 26 et 27 décembre 2026.
 
 ## Périmètre et règles de lecture
 
@@ -119,7 +143,7 @@ Le second auteur recevrait l’intention d’ouvrir un observatoire après remis
 
 Pour chaque ligne des trois tableaux R9-01, relever le chemin historique, la commande de remplacement et les preuves séparées du moteur, de l’édition, de la réouverture, des deux exports, de la compatibilité des parties et de l’indépendance. Lier chaque essai à la version de ses entrées. Lister les utilisateurs restants et la procédure de retour à la version précédente. **Aucun retrait proposé au 27 décembre.** La décision de retrait reste individuelle et les notices restent conservées.
 
-## Recette à préparer après accord
+## Recette des deux jeux
 
 1. **Geler les entrées.** Relever les sources et écarts suivis ou non suivis, version des binaires, révisions et têtes des cartes, empreintes d’archives, profil, matériel, licences et autorisations. L’auteur fournit une copie de travail autorisée de Tidewater et un espace distinct pour le second jeu. Pour chaque famille, compter les instances du manifeste, identifier le producteur et retrouver les consommateurs réels. Ôter de la liste des fonctions revendiquées toute entrée dépourvue de parcours observable.
 2. **Suivre cinq témoins.** À partir de la carte source, suivre la jetée, l’éclairage d’une lanterne, le franchissement de l’échelle, une quête documentée et la reprise. Dans Studio, créer ou modifier, annuler, rétablir, sauvegarder et rouvrir. Rapprocher la révision, le placement, les paramètres, les dépendances et la notice du paquet, du reçu installé et du comportement en jeu. Vérifier que la retouche d’un voisin reste intacte.
@@ -135,4 +159,4 @@ Pour chaque ligne des trois tableaux R9-01, relever le chemin historique, la com
 | Généraliser par famille en conservant le lecteur historique | Moyen à élevé. Permet de vérifier chaque capacité dans les deux jeux avant bascule. | Risque d’écart de rendu ou de compatibilité. Garder le contrat et les reçus antérieurs, rétablir la voie historique pour la famille concernée. |
 | Remplacer les adaptateurs d’un seul bloc | Élevé. Réduit potentiellement les doubles chemins après qualification. | Diagnostic plus difficile, risque sur les anciennes cartes. Restaurer la version antérieure et les données isolées. Option à écarter tant que les usages restent incomplets. |
 
-**Recommandation.** Après décision d’ouverture, commencer par le contrat de jetée et l’accès à ses ressources. Traiter ensuite les politiques de poissons et les notices avec les mêmes contrôles de portabilité. Les responsables à réserver sont les composants Studio, moteur, projet et livraison concernés selon la famille. Aucun fichier produit n’est réservé par cette préparation. Le manifeste autorisé de Tidewater, ses droits par fichier, les parcours exacts du second jeu et la vérification indépendante restent nécessaires pour conclure.
+**Recommandation.** Commencer par le contrat de jetée et l’accès à ses ressources. Traiter ensuite les politiques de poissons et les notices avec les mêmes contrôles de portabilité. Les responsables à réserver sont les composants Studio, moteur, projet et livraison concernés selon la famille. Aucun fichier produit n’est réservé par cette préparation. Le manifeste autorisé de Tidewater, ses droits par fichier, les parcours exacts du second jeu et la vérification indépendante restent nécessaires pour conclure.

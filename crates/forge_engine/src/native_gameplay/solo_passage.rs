@@ -136,9 +136,17 @@ enum Phase {
     Uncertain,
 }
 
+/// The two names come from the resident and destination archives respectively.
+pub struct SoloAreaNames {
+    pub current: String,
+    pub destination: String,
+}
+
 pub(super) struct Passage {
     door: Option<EntityId>,
     target_name: String,
+    // V1 can only arrive at its unique target.
+    resident_name: Option<String>,
     phase: Phase,
 }
 
@@ -177,7 +185,7 @@ impl Passage {
                 sequence: runtime.session().state().sequence,
             },
             format!(
-                "Franchir : {name} → {} · sauvegarde automatique",
+                "Franchir « {name} » vers {} · sauvegarde automatique",
                 self.target_name
             ),
         ))
@@ -282,15 +290,21 @@ impl LinkedSolo {
         }
     }
 
-    /// The host suppresses a V2 destination that failed physical pre-admission.
-    /// Keep a reason for the player, never a request that could be queued.
+    /// The host omits a door if the destination failed physical admission.
+    /// Recover its identity for the reason only, never for a crossing request.
     pub(super) fn issue(&self, runtime: &GameplayRuntime) -> Option<(EntityId, PassageIssue)> {
         if !self.passage.available() {
             return None;
         }
         let session = runtime.session();
         let door = match &self.slot {
-            LinkedSlot::OneWay(_) => self.passage.door?,
+            LinkedSlot::OneWay(slot) => {
+                let scope = slot.scope();
+                if session.document().area_id != scope.entry {
+                    return None;
+                }
+                scope.door
+            }
             LinkedSlot::RoundTrip(slot) => {
                 let scope = self.slot.scope();
                 if session.document().area_id == scope.entry {
@@ -400,7 +414,12 @@ impl LinkedSolo {
     ) -> bool {
         if self.passage.phase == Phase::Arriving && runtime.ensure_checkpoint_ready().is_ok() {
             self.passage.phase = Phase::Idle;
-            ui.feedback = "Passage terminé.".into();
+            let current = self
+                .passage
+                .resident_name
+                .as_ref()
+                .unwrap_or(&self.passage.target_name);
+            ui.feedback = format!("Zone actuelle : {current}");
         }
         let Phase::Queued(request) = self.passage.phase else {
             return false;
@@ -522,6 +541,7 @@ impl PreparedNativeGameplay {
             passage: Passage {
                 door,
                 target_name,
+                resident_name: None,
                 phase: if arriving {
                     Phase::Arriving
                 } else {
@@ -547,7 +567,7 @@ impl PreparedNativeGameplay {
         session: GameSession,
         storage: StorageV2,
         door: Option<EntityId>,
-        target_name: String,
+        names: SoloAreaNames,
         archive_hash: ContentHash,
         transition: impl Fn(
             &mut StorageV2,
@@ -582,7 +602,8 @@ impl PreparedNativeGameplay {
         if doc.module_id != scope.module
             || session.source_hash() != head
             || archive_hash != archive
-            || target_name.trim().is_empty()
+            || names.current.trim().is_empty()
+            || names.destination.trim().is_empty()
             || door.is_some_and(|id| {
                 id != allowed_door
                     || !matches!(
@@ -608,7 +629,8 @@ impl PreparedNativeGameplay {
             slot: LinkedSlot::RoundTrip(Box::new(storage)),
             passage: Passage {
                 door,
-                target_name,
+                target_name: names.destination,
+                resident_name: Some(names.current),
                 phase: if resumed {
                     Phase::Arriving
                 } else {

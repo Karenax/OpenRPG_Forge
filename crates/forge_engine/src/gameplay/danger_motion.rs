@@ -8,7 +8,7 @@
 use super::{GameplayRuntime, engine};
 use crate::navigation::NavigationRuntime;
 use crate::{DomainEntityId, PlayerSimulationReady};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_rapier3d::{
     control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     prelude::{
@@ -30,9 +30,20 @@ const NPC_GRAVITY_MPS2: f32 = -9.81;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct DangerMotionActor;
 
+/// Current ephemeral intent of an authored follower.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FollowStatus {
+    #[default]
+    Idle,
+    Following,
+    Waiting,
+}
+
 /// Kinematic state kept outside the authored/game-save model.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct DangerMotionState {
+    /// Next permitted physical attack, measured by the authoritative clock.
+    pub next_tactical_attack_ns: u64,
     pub vertical_velocity_mps: f32,
     pub grounded: bool,
     pub effective_translation: Vec3,
@@ -45,6 +56,9 @@ pub struct DangerMotionState {
     pub escape_target: Option<Vec3>,
     /// Ephemeral last physically observed hostile position; never serialized.
     pub pursuit_memory: forge_gameplay::PursuitMemory,
+    /// Transient follower state for player-facing explanations.
+    pub follow_status: FollowStatus,
+    pub follow_blocked_seconds: f32,
 }
 
 type DangerActors<'w, 's> = Query<
@@ -59,6 +73,54 @@ type DangerActors<'w, 's> = Query<
     ),
     With<DangerMotionActor>,
 >;
+
+/// Installed only for a native observation run. The actuator populates the
+/// batch from the actual raycasts and goals, without a second physics query.
+#[derive(Resource, Default)]
+pub(crate) struct PursuitSamples {
+    pub(crate) tick: u64,
+    pub(crate) step_ns: u128,
+    pub(crate) actors: Vec<PursuitSample>,
+}
+
+impl PursuitSamples {
+    fn begin(&mut self, tick: u64, step: std::time::Duration) -> &mut Vec<PursuitSample> {
+        self.tick = tick;
+        self.step_ns = step.as_nanos();
+        self.actors.clear();
+        &mut self.actors
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NpcIntent {
+    Escape,
+    Pursue,
+    Follow,
+    Patrol,
+    Idle,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct PursuitSample {
+    pub(crate) actor: forge_core::EntityId,
+    subject: Option<forge_core::EntityId>,
+    cause: Option<forge_core::CommandId>,
+    visible: bool,
+    target: Option<forge_core::Vec3>,
+    remaining_ms: Option<u128>,
+    intent: NpcIntent,
+    goal: Option<forge_core::Vec3>,
+    position: forge_core::Vec3,
+}
+
+#[derive(SystemParam)]
+pub(super) struct FollowContext<'w> {
+    timing: Option<ResMut<'w, crate::playtest_timing::PlaytestTiming>>,
+    samples: Option<ResMut<'w, PursuitSamples>>,
+    player_motion: Option<Res<'w, crate::amphibious_player::AmphibiousPlayerState>>,
+}
 
 struct EscapeRequest {
     actor: forge_core::EntityId,
@@ -100,21 +162,43 @@ pub(crate) fn npc_controller_for(
 pub(super) fn drive(
     time: Res<Time<Fixed>>,
     ready: Option<Res<PlayerSimulationReady>>,
-    runtime: Res<GameplayRuntime>,
+    mut runtime: ResMut<GameplayRuntime>,
     mut navigation: ResMut<NavigationRuntime>,
     rapier: ReadRapierContext,
     mut actors: DangerActors,
-    mut timing: Option<ResMut<crate::playtest_timing::PlaytestTiming>>,
+    mut context_inputs: FollowContext,
 ) {
     let _timing_scope = crate::playtest_timing::TimingScope::new(
-        timing.as_deref_mut(),
+        context_inputs.timing.as_deref_mut(),
         crate::playtest_timing::TimingPhase::NpcDrive,
     );
     let valid_simulation = runtime.is_ready() && ready.is_none_or(|ready| ready.0);
     let context = valid_simulation.then(|| rapier.single().ok()).flatten();
     let delta_seconds = time.timestep().as_secs_f32();
-    let mut blocked_escape_candidates = Vec::new();
+    let follows_player = runtime
+        .session
+        .document()
+        .simulation
+        .as_ref()
+        .is_some_and(|simulation| !simulation.player_followers.is_empty());
+    let mut follow = FollowInput {
+        samples: context_inputs
+            .samples
+            .as_deref_mut()
+            .map(|batch| batch.begin(runtime.session.state().tick, time.timestep())),
+        blocked_routes: if follows_player {
+            blocked_follow_routes(&navigation)
+        } else {
+            std::collections::BTreeSet::default()
+        },
+        player_feet: follows_player
+            .then(|| following_player_feet(&runtime, context_inputs.player_motion.as_deref()))
+            .flatten(),
+        step: time.timestep(),
+        escapes: Vec::new(),
+    };
 
+    let mut tactical_attacks = Vec::new();
     for (entity, domain, transform, mut controller, mut motion) in &mut actors {
         let Some(actor) = runtime.session.state().actors.get(&domain.0) else {
             stop(&mut controller, &mut motion);
@@ -126,65 +210,47 @@ pub(super) fn drive(
             continue;
         }
 
-        let direction = context
-            .as_ref()
-            .and_then(|context| {
-                flee_direction(&runtime, context, entity, domain.0, transform.translation)
-            })
-            .unwrap_or(Vec3::ZERO);
-        let patrol = runtime
-            .session
-            .document()
-            .actor(domain.0)
-            .map(|actor| &actor.patrol);
-        let candidate = runtime.session.pursuit_candidate(domain.0);
-        let seen = candidate.as_ref().is_some_and(|candidate| {
-            pursuit_visible(
-                &runtime,
-                context.as_ref(),
-                entity,
-                transform.translation,
-                candidate,
-            )
-        });
-        let pursuit = motion
-            .pursuit_memory
-            .update(candidate, seen, time.timestep())
-            .map(engine);
-        let patrolling = direction == Vec3::ZERO && pursuit.is_none();
-        let target = if direction == Vec3::ZERO {
-            motion.escape_target = None;
-            pursuit.or_else(|| {
-                patrol
-                    .filter(|points| !points.is_empty())
-                    .map(|points| engine(points[navigation.patrol_index(domain.0) % points.len()]))
-            })
-        } else {
-            context.as_ref().and_then(|context| {
-                let distance = runtime.session.document().profile.flee_distance_m();
-                blocked_escape_candidates.push(EscapeRequest {
-                    actor: domain.0,
-                    entity,
-                    center: transform.translation,
-                    direction,
-                    distance,
-                });
-                flee_goal(
-                    context,
-                    entity,
-                    &mut motion,
-                    transform.translation,
-                    direction,
-                    distance,
-                    navigation.profile().height_m,
-                )
-            })
-        };
-        if patrolling
-            && let Some(target) = target
-            && transform.translation.distance(target) < 0.25
-        {
-            navigation.advance_patrol(domain.0, patrol.map_or(0, Vec::len));
+        if let (Some(context), Some(forge_gameplay::TacticalOrder::Attack { target }), Some(now)) = (
+            context.as_ref(),
+            runtime.session.tactical_order(domain.0),
+            runtime
+                .session
+                .state()
+                .simulation
+                .as_ref()
+                .map(|simulation| simulation.elapsed_ns),
+        ) {
+            if now >= motion.next_tactical_attack_ns {
+                if let (Some(target_entity), Some(target_state)) = (
+                    runtime.entities.get(&target),
+                    runtime.session.state().actors.get(&target),
+                ) {
+                    let observation = super::observe_character_target(
+                        context,
+                        entity,
+                        *target_entity,
+                        engine(target_state.position),
+                        &controller,
+                        None,
+                    );
+                    if observation.line_of_sight && observation.confirmed_contact {
+                        tactical_attacks.push((domain.0, target, now, observation));
+                        motion.next_tactical_attack_ns = now.saturating_add(1_000_000_000);
+                    }
+                }
+            }
+        }
+
+        let (target, advance_patrol) = actor_goal(
+            &runtime,
+            &navigation,
+            context.as_ref(),
+            (entity, domain.0, transform.translation),
+            &mut motion,
+            &mut follow,
+        );
+        if let Some(count) = advance_patrol {
+            navigation.advance_patrol(domain.0, count);
         }
         record_navigation_intent(
             &mut navigation,
@@ -196,15 +262,277 @@ pub(super) fn drive(
             delta_seconds,
         );
     }
+    for (actor, target, now, observation) in tactical_attacks {
+        let request = forge_gameplay::GameRequest {
+            command_id: forge_core::CommandId::deterministic(format!(
+                "tactical-attack/{actor}/{target}/{now}"
+            )),
+            expected_sequence: runtime.session.state().sequence,
+            actor,
+            action: forge_gameplay::GameAction::Attack { target },
+        };
+        let previous = runtime.session.state().sequence;
+        let witnesses = context
+            .as_ref()
+            .and_then(|context| {
+                runtime
+                    .entities
+                    .get(&runtime.session.document().player)
+                    .map(|&player| {
+                        super::simulation::faction_witnesses::collect(
+                            &runtime, context, player, &request,
+                        )
+                    })
+            })
+            .unwrap_or_default();
+        if let Ok(receipt) =
+            runtime
+                .session
+                .execute_with_witnesses(&request, observation, &witnesses)
+            && receipt.sequence > previous
+        {
+            runtime.effects.extend(receipt.events);
+        }
+    }
     finish_drive(
         &runtime,
         &mut navigation,
         &mut actors,
         context.as_ref(),
-        blocked_escape_candidates,
+        follow.escapes,
         valid_simulation,
         delta_seconds,
     );
+}
+
+struct FollowInput<'a> {
+    samples: Option<&'a mut Vec<PursuitSample>>,
+    blocked_routes: std::collections::BTreeSet<forge_core::EntityId>,
+    player_feet: Option<Vec3>,
+    step: std::time::Duration,
+    escapes: Vec<EscapeRequest>,
+}
+
+fn actor_goal(
+    runtime: &GameplayRuntime,
+    navigation: &NavigationRuntime,
+    context: Option<&RapierContext>,
+    actor: (Entity, forge_core::EntityId, Vec3),
+    motion: &mut DangerMotionState,
+    input: &mut FollowInput<'_>,
+) -> (Option<Vec3>, Option<usize>) {
+    let (entity, id, position) = actor;
+    let direction = context
+        .and_then(|context| flee_direction(runtime, context, entity, id, position))
+        .unwrap_or(Vec3::ZERO);
+    let patrol = runtime
+        .session
+        .document()
+        .actor(id)
+        .map(|actor| &actor.patrol);
+    let candidate = runtime.session.pursuit_candidate(id);
+    let seen = candidate
+        .as_ref()
+        .is_some_and(|candidate| pursuit_visible(runtime, context, entity, position, candidate));
+    let sighting = motion.pursuit_memory.update(candidate, seen, input.step);
+    let pursuit = sighting.map(engine);
+    let follower = runtime
+        .session
+        .document()
+        .simulation
+        .as_ref()
+        .and_then(|simulation| simulation.player_followers.get(&id))
+        .filter(|_| runtime.session.companion_recruited(id));
+    let order = runtime.session.tactical_order(id);
+    let patrolling = direction == Vec3::ZERO && pursuit.is_none() && follower.is_none();
+    motion.follow_status = if matches!(order, Some(forge_gameplay::TacticalOrder::Hold))
+        && direction == Vec3::ZERO
+        && pursuit.is_none()
+    {
+        FollowStatus::Idle
+    } else if direction == Vec3::ZERO && pursuit.is_none() && follower.is_some() {
+        FollowStatus::Following
+    } else {
+        FollowStatus::Idle
+    };
+    let follow_target = follower.and_then(|policy| {
+        if matches!(order, Some(forge_gameplay::TacticalOrder::Hold)) {
+            return None;
+        }
+        if let Some(forge_gameplay::TacticalOrder::Attack { target }) = order {
+            return runtime
+                .session
+                .state()
+                .actors
+                .get(&target)
+                .filter(|target| target.active && target.vitality > 0)
+                .map(|target| engine(target.position));
+        }
+        input.player_feet.and_then(|feet| {
+            follower_target(position, feet, navigation.profile(), policy.stop_distance_m)
+        })
+    });
+    let target = if direction == Vec3::ZERO {
+        motion.escape_target = None;
+        pursuit.or_else(|| {
+            if follower.is_some() {
+                follow_target
+            } else {
+                patrol
+                    .filter(|points| !points.is_empty())
+                    .map(|points| engine(points[navigation.patrol_index(id) % points.len()]))
+            }
+        })
+    } else {
+        context.and_then(|context| {
+            let distance = runtime.session.document().profile.flee_distance_m();
+            input.escapes.push(EscapeRequest {
+                actor: id,
+                entity,
+                center: position,
+                direction,
+                distance,
+            });
+            flee_goal(
+                context,
+                entity,
+                motion,
+                position,
+                direction,
+                distance,
+                navigation.profile().height_m,
+            )
+        })
+    };
+    if let Some(samples) = &mut input.samples {
+        samples.push(PursuitSample {
+            actor: id,
+            subject: candidate.map(|value| value.subject),
+            cause: candidate.map(|value| value.cause),
+            visible: seen,
+            target: sighting,
+            remaining_ms: motion
+                .pursuit_memory
+                .remaining()
+                .map(|time| time.as_millis()),
+            intent: npc_intent(direction, pursuit, follower.is_some(), target),
+            goal: target.map(super::neutral),
+            position: super::neutral(position),
+        });
+    }
+    update_follow_wait(
+        motion,
+        target.is_some(),
+        input.blocked_routes.contains(&id),
+        input.step.as_secs_f32(),
+    );
+    let advance = (patrolling && target.is_some_and(|target| position.distance(target) < 0.25))
+        .then(|| patrol.map_or(0, Vec::len));
+    (target, advance)
+}
+
+fn npc_intent(
+    direction: Vec3,
+    pursuit: Option<Vec3>,
+    following: bool,
+    target: Option<Vec3>,
+) -> NpcIntent {
+    if direction != Vec3::ZERO {
+        NpcIntent::Escape
+    } else if pursuit.is_some() {
+        NpcIntent::Pursue
+    } else if following {
+        NpcIntent::Follow
+    } else if target.is_some() {
+        NpcIntent::Patrol
+    } else {
+        NpcIntent::Idle
+    }
+}
+
+fn blocked_follow_routes(
+    navigation: &NavigationRuntime,
+) -> std::collections::BTreeSet<forge_core::EntityId> {
+    navigation
+        .actors()
+        .into_iter()
+        .filter(|actor| {
+            matches!(
+                actor.status,
+                crate::navigation::NavigationStatus::NoPath
+                    | crate::navigation::NavigationStatus::OutsideMesh
+            )
+        })
+        .map(|actor| actor.actor)
+        .collect()
+}
+
+fn following_player_feet(
+    runtime: &GameplayRuntime,
+    motion: Option<&crate::amphibious_player::AmphibiousPlayerState>,
+) -> Option<Vec3> {
+    let player = runtime
+        .session
+        .state()
+        .actors
+        .get(&runtime.session.document().player)?;
+    if !player.active || player.vitality == 0 {
+        return None;
+    }
+    Some(motion.map_or_else(
+        || {
+            engine(player.position)
+                - Vec3::Y * runtime.session.document().player_standing_height_m() * 0.5
+        },
+        |motion| motion.motion.position,
+    ))
+}
+
+fn follower_target(
+    actor_center: Vec3,
+    player_feet: Vec3,
+    profile: crate::navigation::AgentProfile,
+    stop_distance_m: f32,
+) -> Option<Vec3> {
+    if !actor_center.is_finite() || !player_feet.is_finite() {
+        return None;
+    }
+    let feet = actor_center - Vec3::Y * (profile.height_m * 0.5);
+    // Leave enough room for both the NPC and the historical player capsule.
+    let distance = stop_distance_m.max(profile.radius_m + 0.5);
+    let delta = player_feet - feet;
+    if delta.xz().length() <= distance && delta.y.abs() <= profile.step_m + 0.25 {
+        None
+    } else {
+        Some(player_feet + Vec3::Y * (profile.height_m * 0.5))
+    }
+}
+
+fn update_follow_wait(motion: &mut DangerMotionState, has_target: bool, no_route: bool, dt: f32) {
+    let physically_blocked = motion.feedback_current
+        && motion.collision_count > 0
+        && motion.requested_translation.is_some_and(|requested| {
+            let desired = requested.xz();
+            desired.length_squared() > 1.0e-8
+                && motion.effective_translation.xz().dot(desired) < desired.length_squared() * 0.1
+        });
+    if motion.follow_status != FollowStatus::Idle
+        && has_target
+        && (no_route || physically_blocked)
+        && dt.is_finite()
+        && dt > 0.0
+    {
+        motion.follow_blocked_seconds = (motion.follow_blocked_seconds + dt).min(60.0);
+    } else {
+        motion.follow_blocked_seconds = 0.0;
+    }
+    if motion.follow_status != FollowStatus::Idle {
+        motion.follow_status = if motion.follow_blocked_seconds >= 1.0 {
+            FollowStatus::Waiting
+        } else {
+            FollowStatus::Following
+        };
+    }
 }
 
 fn finish_drive(
@@ -419,6 +747,8 @@ fn stop(controller: &mut KinematicCharacterController, motion: &mut DangerMotion
     motion.feedback_current = false;
     motion.escape_target = None;
     motion.pursuit_memory = forge_gameplay::PursuitMemory::default();
+    motion.follow_status = FollowStatus::Idle;
+    motion.follow_blocked_seconds = 0.0;
 }
 
 /// Update grounded/collision evidence after Rapier writeback.  The next
@@ -554,4 +884,82 @@ fn visible_pursuit_target(
             QueryFilter::default().exclude_collider(observer),
         )
         .is_some_and(|(hit, _)| hit == expected)
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn pursuit_trace_keeps_escape_priority_and_drops_the_previous_step() {
+        let mut batch = PursuitSamples::default();
+        let delta = std::time::Duration::from_millis(20);
+        let target = Some(Vec3::X);
+        let destination = Some(Vec3::NEG_X);
+        batch.begin(8, delta).push(PursuitSample {
+            actor: forge_core::EntityId::deterministic("observer"),
+            subject: Some(forge_core::EntityId::deterministic("aggressor")),
+            cause: Some(forge_core::CommandId::deterministic("incident")),
+            visible: false,
+            target: target.map(super::super::neutral),
+            remaining_ms: Some(480),
+            intent: npc_intent(Vec3::NEG_X, target, true, destination),
+            goal: destination.map(super::super::neutral),
+            position: forge_core::Vec3::ZERO,
+        });
+        let sample = serde_json::to_value(&batch.actors[0]).unwrap();
+        assert_eq!(sample["intent"], "escape");
+        assert_ne!(sample["goal"], sample["target"]);
+        assert_eq!(sample["remaining_ms"], 480);
+        assert!(batch.begin(9, delta).is_empty());
+        assert_eq!((batch.tick, batch.step_ns), (9, 20_000_000));
+        assert!(matches!(
+            npc_intent(Vec3::ZERO, target, true, target),
+            NpcIntent::Pursue
+        ));
+        assert!(matches!(
+            npc_intent(Vec3::ZERO, None, false, target),
+            NpcIntent::Patrol
+        ));
+        assert!(matches!(
+            npc_intent(Vec3::ZERO, None, false, None),
+            NpcIntent::Idle
+        ));
+    }
+
+    #[test]
+    fn follower_uses_feet_height_and_respects_stop_distance() {
+        let profile = crate::navigation::AgentProfile::default();
+        let center = Vec3::new(0.0, profile.height_m * 0.5, 0.0);
+        assert!(follower_target(center, Vec3::new(1.0, 0.0, 0.0), profile, 1.5).is_none());
+        let target = follower_target(center, Vec3::new(4.0, 0.4, 0.0), profile, 1.5).unwrap();
+        assert!((target.y - (0.4 + profile.height_m * 0.5)).abs() < 1.0e-6);
+        assert!(follower_target(center, Vec3::new(1.0, 2.0, 0.0), profile, 1.5).is_some());
+        assert!(follower_target(center, Vec3::splat(f32::NAN), profile, 1.5).is_none());
+    }
+
+    #[test]
+    fn blocked_follow_waits_then_clears_after_motion_or_disabling() {
+        let mut motion = DangerMotionState {
+            follow_status: FollowStatus::Following,
+            feedback_current: true,
+            collision_count: 1,
+            requested_translation: Some(Vec3::X * 0.02),
+            ..default()
+        };
+        for _ in 0..4 {
+            update_follow_wait(&mut motion, true, false, 0.25);
+        }
+        assert_eq!(motion.follow_status, FollowStatus::Waiting);
+        motion.effective_translation = Vec3::X * 0.02;
+        update_follow_wait(&mut motion, true, false, 0.25);
+        assert_eq!(motion.follow_status, FollowStatus::Following);
+        for _ in 0..4 {
+            update_follow_wait(&mut motion, true, true, 0.25);
+        }
+        assert_eq!(motion.follow_status, FollowStatus::Waiting);
+        motion.follow_status = FollowStatus::Idle;
+        update_follow_wait(&mut motion, true, true, 0.25);
+        assert_eq!(motion.follow_status, FollowStatus::Idle);
+    }
 }

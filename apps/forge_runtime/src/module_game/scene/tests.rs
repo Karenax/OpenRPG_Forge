@@ -772,6 +772,19 @@ fn authored_start_projects_on_retouches_without_rewriting_the_rpg_player() {
     assert!(
         (spawn.y - (11.0 + profile.controller.total_capsule_height_m() * 0.5 + 0.05)).abs() < 0.001
     );
+    for height in [1.8_f32, 1.9] {
+        let mut configured = profile.clone();
+        let motion = forge_engine::amphibious_locomotion::MotionProfile {
+            standing_height_m: height,
+            ..Default::default()
+        };
+        forge_engine::amphibious_player::configure_player_profile_with_motion(
+            &mut configured,
+            motion,
+        );
+        let spawn = initial_spawn(&head, Some(&sampled), None, &configured).unwrap();
+        assert!((spawn.y - (11.0 + height * 0.5 + 0.05)).abs() < 0.001);
+    }
     assert_eq!(head.content_hash().unwrap(), before);
     assert_eq!(head.corrections.gameplay.as_deref(), Some(&document));
     head.corrections.start = None;

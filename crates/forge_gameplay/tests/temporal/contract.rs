@@ -988,3 +988,155 @@ fn solo_v2_carries_equipment_both_ways_and_rejects_missing_ability_atomically() 
     );
     assert!(target.state().actors[&id("player")].inventory.is_empty());
 }
+
+#[test]
+fn player_height_preserves_old_documents_and_rejects_incompatible_resumes() {
+    let original = fixture();
+    let old = serde_json::to_value(&original).unwrap();
+    assert!(old["simulation"].get("player_body").is_none());
+    let roundtrip: GameplayDocument = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&roundtrip).unwrap(), old);
+    assert_eq!(
+        roundtrip.player_standing_height_m().to_bits(),
+        1.75_f32.to_bits()
+    );
+    let source = ContentHash::from_bytes([71; 32]);
+    let saved = session(original.clone()).save_bytes().unwrap();
+    assert!(GameSession::resume(roundtrip, source, &saved, false).is_ok());
+    let mut altered = original.clone();
+    altered.simulation.as_mut().unwrap().player_body = Some(PlayerBodyProfile {
+        version: 1,
+        standing_height_m: 1.9,
+    });
+    assert!(altered.validate().is_ok());
+    assert!(GameSession::resume(altered, source, &saved, true).is_err());
+    for (version, height) in [(0, 1.8), (1, 1.19), (1, 2.21), (1, f32::NAN)] {
+        let mut bad = original.clone();
+        bad.simulation.as_mut().unwrap().player_body = Some(PlayerBodyProfile {
+            version,
+            standing_height_m: height,
+        });
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[test]
+fn player_follow_policy_preserves_old_saves_and_rejects_invalid_targets() {
+    let original = fixture();
+    let encoded = serde_json::to_value(&original).unwrap();
+    assert!(encoded["simulation"].get("player_followers").is_none());
+    let restored: GameplayDocument = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), encoded);
+    let saved = session(original.clone()).save_bytes().unwrap();
+    assert!(
+        GameSession::resume(restored, ContentHash::from_bytes([71; 32]), &saved, false).is_ok()
+    );
+
+    let mut friendly = original.clone();
+    friendly
+        .actors
+        .iter_mut()
+        .find(|actor| actor.id == id("enemy"))
+        .unwrap()
+        .role = ActorRole::Friendly;
+    let friendly_saved = session(friendly.clone()).save_bytes().unwrap();
+    friendly
+        .simulation
+        .as_mut()
+        .unwrap()
+        .player_followers
+        .insert(
+            id("enemy"),
+            PlayerFollowPolicy {
+                version: 1,
+                stop_distance_m: 1.5,
+            },
+        );
+    assert!(friendly.validate().is_ok());
+    assert!(
+        GameSession::resume(
+            friendly.clone(),
+            ContentHash::from_bytes([71; 32]),
+            &friendly_saved,
+            true
+        )
+        .is_err()
+    );
+    for (actor, version, distance) in [
+        (id("player"), 1, 1.5),
+        (id("participant"), 1, 1.5),
+        (id("missing"), 1, 1.5),
+        (id("enemy"), 0, 1.5),
+        (id("enemy"), 1, 0.49),
+        (id("enemy"), 1, 10.1),
+        (id("enemy"), 1, f32::NAN),
+    ] {
+        let mut bad = friendly.clone();
+        let followers = &mut bad.simulation.as_mut().unwrap().player_followers;
+        followers.clear();
+        followers.insert(
+            actor,
+            PlayerFollowPolicy {
+                version,
+                stop_distance_m: distance,
+            },
+        );
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[test]
+fn spell_preparation_is_required_free_and_persistent() {
+    let ability = id("heal");
+    let player = id("player");
+    let profile = GameInterface {
+        preparation_slots: 1,
+        spells: [ability].into(),
+        ..GameInterface::default()
+    };
+    let document = fixture().with_game_interface(Some(profile)).unwrap();
+    let mut game = prepared(document.clone());
+    act_as(
+        &mut game,
+        id("enemy"),
+        GameAction::Attack { target: player },
+    )
+    .unwrap();
+    let cast = GameAction::UseAbility {
+        ability,
+        target: player,
+    };
+    let before = game.save_bytes().unwrap();
+    assert!(act(&mut game, cast.clone()).is_err());
+    assert_eq!(game.save_bytes().unwrap(), before);
+    let inventory = game.state().actors[&player].inventory.clone();
+    let prepare = GameAction::PrepareSpell {
+        ability,
+        prepared: true,
+    };
+    act(&mut game, prepare.clone()).unwrap();
+    assert!(act(&mut game, prepare).is_err());
+    assert_eq!(game.state().actors[&player].inventory, inventory);
+    let saved = game.save_bytes().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["version"],
+        13
+    );
+    let mut preferences = document.game_interface().unwrap().clone();
+    preferences.show_hints = false;
+    let revised = document
+        .with_game_interface(Some(preferences.clone()))
+        .unwrap();
+    let changed = ContentHash::from_bytes([82; 32]);
+    assert!(GameSession::resume(revised, changed, &saved, true).is_ok());
+    preferences.preparation_slots = 2;
+    let revised = document.with_game_interface(Some(preferences)).unwrap();
+    assert!(matches!(
+        GameSession::resume(revised, changed, &saved, true),
+        Err(GameplayError::IncompatibleSave(_))
+    ));
+    let mut resumed = GameSession::resume(document, game.source_hash(), &saved, false).unwrap();
+    assert!(resumed.prepared_spells(player).contains(&ability));
+    act(&mut resumed, cast).unwrap();
+    assert_eq!(resumed.state().actors[&player].vitality, 100);
+}

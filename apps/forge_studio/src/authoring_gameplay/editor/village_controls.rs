@@ -8,6 +8,7 @@ use forge_gameplay::{
 };
 use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
+use std::fmt::Write as _;
 
 type State = RwSignal<Option<AuthoringState>>;
 type Text = RwSignal<String>;
@@ -140,8 +141,8 @@ impl Form {
         fields
     }
 
-    fn load(self, doc: Option<GameplayDocument>) {
-        let village = doc.as_ref().and_then(GameplayDocument::village);
+    fn load(self, doc: Option<&GameplayDocument>) {
+        let village = doc.and_then(GameplayDocument::village);
         let selected = id(&self.selected.get_untracked()).ok();
         let data = village
             .and_then(|v| v.residents.get(&selected?))
@@ -407,10 +408,11 @@ fn test_reaction(state: State, form: Form, direction: TransferDirection) -> Resu
         .after_days(&simulation.clock, 3)
         .and_then(|report| report.stocks.get(&selected).copied())
     {
-        result.push_str(&format!(
+        let _ = write!(
+            result,
             " Stock après trois jours · {}. Réserve de quête · {}.",
             stock.remaining, stock.reserved
-        ));
+        );
     }
     Ok(result)
 }
@@ -436,7 +438,7 @@ pub(super) fn VillageControls(state: State, send: Callback<Edit>) -> impl IntoVi
         },
         form.fields(),
         move || {
-            form.load(document(state));
+            form.load(document(state).as_ref());
             result.set(String::new());
         },
     );

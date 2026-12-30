@@ -308,6 +308,7 @@ fn stage(
                 "parameters_sha256": bytes_sha256(b"Idle/first_key/default_node_trs") }]
         }));
         bindings.push(GameplayVisualBinding {
+            contact_anchor: None,
             animation: None,
             area_id: zone.area_id,
             entity_id: id(name),
@@ -319,6 +320,7 @@ fn stage(
         });
     }
     bindings.push(GameplayVisualBinding {
+        contact_anchor: None,
         animation: None,
         area_id: zone.area_id,
         entity_id: id("pickup"),

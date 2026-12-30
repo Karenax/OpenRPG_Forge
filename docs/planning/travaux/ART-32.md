@@ -2,6 +2,8 @@
 
 Niveau 4 · ART.3 Paysage sonore · [Index](../TRAVAUX_FORGE.md#art) · [Action](../ACTIONS_FORGE.md#art) · [Stratégie](../STRATEGIE_FORGE.md#art)
 
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · Écoute sans fenêtre approuvée par Fred. Déplacement latéral et fond sonore en fondu acceptés. La transition entre deux musiques du jeu installé reste hors preuve.
+
 **Suite du projet.** Fiche préparée pour une mission ultérieure. Vérifier les prérequis, la priorité et la version confiée avant de commencer. Cette fiche ne déclenche aucun travail sur le produit.
 
 **Résultat à obtenir** — La source reste localisable en mouvement et la musique change progressivement en entrant.

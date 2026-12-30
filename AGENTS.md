@@ -36,7 +36,7 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
   Les notices de provenance/licence nécessaires ne sont pas un tel couplage.
 - Décision du 7 novembre : Tidewater doit être un jeu créé dans le Studio ; ses
   capacités réutilisables appartiennent à l'éditeur et au moteur communs et doivent
-  être reproductibles dans d'autres jeux. La Gate 9 planifiée, non ouverte, en
+  être reproductibles dans d'autres jeux. La Gate 9 ouverte le 30 décembre 2026 en
   définit l'inventaire et les preuves dans `docs/planning/MIGRATION_ROADMAP.md`.
 - Règle absolue du propriétaire du 25 novembre : toute nouvelle fonctionnalité de
   jeu passe par le moteur commun et doit être éditable dans Studio. Vérifier
@@ -45,7 +45,9 @@ de performance et d’édition définies dans `PROJECT_CONTEXT.md`.
   [transition éditeur/launcher](docs/planning/GATE7_IMPLEMENTATION_PLAN.md#transition-editeur-launcher).
   Préserver les travaux et preuves en cours ; requalifier les parcours affectés
   sans réécrire les reçus historiques ni transformer un plan en verdict PASS.
-  Gate 8 est ouverte le 18 novembre pour qualifier le multijoueur. Le bonus
+  Gate 8 est close sur dérogation du 29 décembre 2026. Gate 8 bis est close avec réserves
+  depuis le 30 décembre 2026. La Gate 9 est ouverte administrativement.
+  Fred a suspendu son exécution le 30 décembre. Attendre son feu vert pour la reprendre. Le bonus
   reste planifié. Une demande de contexte/plan ne lance pas implicitement le
   refactoring, les builds, la suppression ou la publication.
 
@@ -165,8 +167,8 @@ Gate 6 est clôturée localement le 23 octobre selon
 preuves, comparaison et archive vérifiée. Gate 7 est clôturée localement le
 18 novembre selon `docs/evidence/gate7/GATE7_CLOSURE_20261118.md`. Le propriétaire
 reporte Linux et le rejeu du candidat 063 sur Windows propre.
-Gate 8 est ouverte le 18 novembre avec objectif de clôture sur un jeu multijoueur
-à faible latence. Suivre `docs/planning/GATE8_IMPLEMENTATION_PLAN.md` et
+Gate 8 est close sur dérogation de Fred le 29 décembre 2026. Les essais entre amis sont
+reportés jusqu’à ce que le jeu soit prêt. Pour les quatre réserves réseau, consulter `docs/planning/GATE8_IMPLEMENTATION_PLAN.md` et
 `docs/evidence/gate8/GATE8_PROGRESS_20261118.md`. La perspective bonus reste planifiée.
 Aucune publication Git n'est implicite.
 Le run historique du 11 octobre 2026 `38123749165` sur

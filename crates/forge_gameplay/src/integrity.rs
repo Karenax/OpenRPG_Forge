@@ -10,6 +10,92 @@ fn invalid(message: &str) -> GameplayError {
 impl GameSession {
     pub(crate) fn validate_saved_action(&self, request: &GameRequest) -> Result<(), GameplayError> {
         let valid = match request.action {
+            GameAction::RecruitCompanion { companion }
+            | GameAction::DismissCompanion { companion } => {
+                request.actor == self.document.player
+                    && self
+                        .document
+                        .party_combat_rules()
+                        .is_some_and(|rules| rules.recruitable.contains(&companion))
+            }
+            GameAction::PrepareSpell { ability, .. } => {
+                self.requires_preparation(request.actor, ability)
+            }
+            GameAction::BeginLongRest { duration_minutes } => {
+                self.document
+                    .party_combat_rules()
+                    .is_some_and(|rules| rules.camp.is_some())
+                    && self
+                        .document
+                        .actor(request.actor)
+                        .is_some_and(|actor| actor.role == crate::ActorRole::Player)
+                    && (360..=1440).contains(&duration_minutes)
+            }
+            GameAction::FinishLongRest | GameAction::InterruptLongRest => {
+                self.document
+                    .party_combat_rules()
+                    .is_some_and(|rules| rules.camp.is_some())
+                    && self
+                        .document
+                        .actor(request.actor)
+                        .is_some_and(|actor| actor.role == crate::ActorRole::Player)
+            }
+            GameAction::CreatePlayerCharacter { ref draft } => {
+                request.actor == self.document.player
+                    && self
+                        .document
+                        .creator
+                        .as_ref()
+                        .and_then(|c| c.character_creation.as_ref())
+                        .is_some_and(|profile| draft.validate(profile).is_ok())
+            }
+            GameAction::ConsolidatePractice { ref skill } => {
+                request.actor == self.document.player
+                    && self
+                        .document
+                        .creator
+                        .as_ref()
+                        .and_then(|c| c.character_creation.as_ref())
+                        .is_some_and(|profile| profile.skills.contains_key(skill))
+            }
+            GameAction::BuyCharacterTalent { ref talent } => {
+                request.actor == self.document.player
+                    && self
+                        .document
+                        .creator
+                        .as_ref()
+                        .and_then(|c| c.character_creation.as_ref())
+                        .is_some_and(|profile| profile.talents.contains_key(talent))
+            }
+            GameAction::RaiseCharacterAttribute { ref attribute } => {
+                request.actor == self.document.player
+                    && self
+                        .document
+                        .creator
+                        .as_ref()
+                        .and_then(|c| c.character_creation.as_ref())
+                        .is_some_and(|profile| profile.attributes.contains_key(attribute))
+            }
+            GameAction::Stabilize { target } | GameAction::Raise { target } => {
+                self.document
+                    .party_combat_rules()
+                    .is_some_and(|rules| rules.rescue.is_some())
+                    && request.actor != target
+                    && self.document.actor(target).is_some()
+            }
+            GameAction::SetTacticalOrder { companion, order } => {
+                request.actor == self.document.player
+                    && self.document.simulation.as_ref().is_some_and(|simulation| {
+                        simulation.player_followers.contains_key(&companion)
+                    })
+                    && match order {
+                        Some(crate::TacticalOrder::Attack { target }) => self
+                            .document
+                            .actor(target)
+                            .is_some_and(|actor| actor.role == crate::ActorRole::Enemy),
+                        _ => true,
+                    }
+            }
             GameAction::RunScript { script } => self.document.script_definition(script).is_some(),
             GameAction::StartCinematic { sequence } => {
                 request.actor == self.document.player
@@ -34,15 +120,55 @@ impl GameSession {
             }),
             GameAction::CancelEffect { .. } => self.document.simulation.is_some(),
             GameAction::RecoverDefeated => {
-                self.document.party_combat_rules().is_some()
-                    && self
-                        .document
-                        .actor(request.actor)
-                        .is_some_and(|actor| actor.role == crate::ActorRole::Player)
+                self.document.party_combat_rules().is_some_and(|rules| {
+                    self.document.actor(request.actor).is_some_and(|actor| {
+                        actor.role == crate::ActorRole::Player
+                            || rules.rescue.is_some()
+                                && self.state.receipts.iter().any(|r| {
+                                    r.request == *request
+                                        && crate::party_combat::environmental_receipt(
+                                            r,
+                                            request.actor,
+                                        )
+                                })
+                    })
+                })
             }
             GameAction::ProposeTrade { .. }
             | GameAction::AcceptTrade { .. }
             | GameAction::CancelTrade { .. } => self.validate_trade_action(request),
+            GameAction::BuyFromShop { vendor, quote } => self
+                .document
+                .simulation
+                .as_ref()
+                .and_then(|simulation| simulation.workshop.as_ref())
+                .is_some_and(|catalog| {
+                    catalog.shops.iter().any(|shop| {
+                        shop.vendor == vendor
+                            && shop.offers.iter().any(|offer| {
+                                offer.item == quote.item && offer.currency == quote.currency
+                            })
+                            && quote.quantity > 0
+                            && quote.total > 0
+                    })
+                }),
+            GameAction::StartWorkshop { recipe, station } => self
+                .document
+                .simulation
+                .as_ref()
+                .and_then(|s| s.workshop.as_ref())
+                .is_some_and(|catalog| {
+                    catalog
+                        .workshop
+                        .recipes
+                        .iter()
+                        .any(|entry| entry.id == recipe && entry.station == station)
+                }),
+            GameAction::CancelWorkshop | GameAction::FinishWorkshop => self
+                .document
+                .simulation
+                .as_ref()
+                .is_some_and(|s| s.workshop.is_some()),
             GameAction::TransferItem {
                 object,
                 item,
@@ -140,94 +266,211 @@ impl GameSession {
     }
 
     pub(crate) fn validate_event(&self, event: &GameplayEvent) -> Result<(), GameplayError> {
-        let valid = match *event {
-            GameplayEvent::EquipmentChanged { .. } | GameplayEvent::FactionReaction { .. } => {
-                self.equipment_or_faction_event_valid(event)
-            }
-            GameplayEvent::VariableChanged {
-                variable,
-                ref value,
-            } => self
-                .document
-                .validate_variable_value(variable, value)
-                .is_ok(),
-            GameplayEvent::ItemTransferred {
-                object,
-                actor,
-                item,
-                quantity,
-                ..
-            } => {
-                self.document.container_definition(object).is_some()
-                    && self.document.actor(actor).is_some()
-                    && self
+        let valid =
+            match *event {
+                GameplayEvent::CompanionRelationChanged {
+                    observer,
+                    subject,
+                    previous,
+                    current,
+                } => {
+                    self.document.actor(observer).is_some()
+                        && self.document.actor(subject).is_some()
+                        && observer != subject
+                        && previous.is_none_or(|value| {
+                            (crate::MIN_RELATION..=crate::MAX_RELATION).contains(&value)
+                        })
+                        && (crate::MIN_RELATION..=crate::MAX_RELATION).contains(&current)
+                }
+                GameplayEvent::CompanionJoined { companion }
+                | GameplayEvent::CompanionLeft { companion } => self
+                    .document
+                    .party_combat_rules()
+                    .is_some_and(|rules| rules.recruitable.contains(&companion)),
+                GameplayEvent::LongRestStarted {
+                    actor,
+                    duration_minutes,
+                    position,
+                    ref guards,
+                } => {
+                    self.document.actor(actor).is_some()
+                        && (360..=1440).contains(&duration_minutes)
+                        && crate::validation::position(position).is_ok()
+                        && guards.len() <= crate::MAX_COOPERATIVE_PLAYERS
+                        && guards
+                            .iter()
+                            .all(|guard| self.document.actor(*guard).is_some())
+                        && guards.iter().copied().collect::<BTreeSet<_>>().len() == guards.len()
+                }
+                GameplayEvent::LongRestInterrupted { actor }
+                | GameplayEvent::LongRestFinished { actor, .. } => {
+                    self.document.actor(actor).is_some()
+                }
+                GameplayEvent::LongRestRecovered {
+                    actor,
+                    before,
+                    after,
+                } => self.document.actor(actor).is_some_and(|definition| {
+                    before > 0 && before < after && after <= definition.max_vitality
+                }),
+                GameplayEvent::RescueDowned { actor, .. } | GameplayEvent::RescueDied { actor } => {
+                    self.document.actor(actor).is_some()
+                        && self
+                            .document
+                            .party_combat_rules()
+                            .is_some_and(|rules| rules.rescue.is_some())
+                }
+                GameplayEvent::RescueStabilized { actor } => {
+                    self.document.actor(actor).is_some()
+                        && self
+                            .document
+                            .party_combat_rules()
+                            .is_some_and(|rules| rules.rescue.is_some())
+                }
+                GameplayEvent::RescueRaised { actor, vitality } => {
+                    self.document.actor(actor).is_some_and(|definition| {
+                        vitality > 0 && vitality <= definition.max_vitality
+                    }) && self
                         .document
-                        .item(item)
-                        .is_some_and(|definition| quantity > 0 && quantity <= definition.max_stack)
-            }
-            GameplayEvent::ContainerLocked { object, .. } => self
-                .document
-                .container_definition(object)
-                .is_some_and(|definition| definition.key.is_some()),
-            GameplayEvent::PickedUp {
-                object,
-                item,
-                quantity,
-            } => self
-                .document
-                .object(object)
-                .is_some_and(|o| o.kind == ObjectKind::Pickup { item, quantity }),
-            GameplayEvent::QuestChanged { quest, .. } => self.document.quest(quest).is_some(),
-            GameplayEvent::TradeProposed { .. }
-            | GameplayEvent::TradeAccepted { .. }
-            | GameplayEvent::TradeCancelled { .. } => self.validate_trade_event(event),
-            GameplayEvent::PartyCombat { ref event } => self.party_combat_event_valid(event),
-            GameplayEvent::Damage { target, amount, .. } => self
-                .document
-                .actor(target)
-                .is_some_and(|a| amount <= a.max_vitality),
-            GameplayEvent::Impact {
-                source,
-                target,
-                initiator,
-                energy_j,
-            } => {
-                self.document.object(source).is_some()
-                    && (self.document.object(target).is_some()
-                        || self.document.actor(target).is_some())
-                    && initiator.is_none_or(|id| self.document.actor(id).is_some())
-                    && energy_j.is_finite()
-                    && energy_j >= 0.0
-            }
-            GameplayEvent::DoorChanged { object, .. } => self
-                .document
-                .object(object)
-                .is_some_and(|o| matches!(o.kind, ObjectKind::Door { .. })),
-            GameplayEvent::Impulse { object, impulse } => {
-                crate::validation::position(impulse)?;
-                self.document
+                        .party_combat_rules()
+                        .is_some_and(|rules| rules.rescue.is_some())
+                }
+                GameplayEvent::TacticalTargetLost { companion, target } => {
+                    self.document.simulation.as_ref().is_some_and(|simulation| {
+                        simulation.player_followers.contains_key(&companion)
+                    }) && self
+                        .document
+                        .actor(target)
+                        .is_some_and(|actor| actor.role == crate::ActorRole::Enemy)
+                }
+                GameplayEvent::EquipmentChanged { .. } | GameplayEvent::FactionReaction { .. } => {
+                    self.equipment_or_faction_event_valid(event)
+                }
+                GameplayEvent::VariableChanged {
+                    variable,
+                    ref value,
+                } => self
+                    .document
+                    .validate_variable_value(variable, value)
+                    .is_ok(),
+                GameplayEvent::ItemTransferred {
+                    object,
+                    actor,
+                    item,
+                    quantity,
+                    ..
+                } => {
+                    self.document.container_definition(object).is_some()
+                        && self.document.actor(actor).is_some()
+                        && self.document.item(item).is_some_and(|definition| {
+                            quantity > 0 && quantity <= definition.max_stack
+                        })
+                }
+                GameplayEvent::ShopPurchased { vendor, quote } => self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|simulation| simulation.workshop.as_ref())
+                    .is_some_and(|catalog| {
+                        catalog.shops.iter().any(|shop| {
+                            shop.vendor == vendor
+                                && shop.offers.iter().any(|offer| {
+                                    offer.item == quote.item && offer.currency == quote.currency
+                                })
+                                && quote.quantity > 0
+                                && quote.total > 0
+                        })
+                    }),
+                GameplayEvent::WorkshopStarted {
+                    recipe, station, ..
+                } => self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|s| s.workshop.as_ref())
+                    .is_some_and(|catalog| {
+                        catalog
+                            .workshop
+                            .recipes
+                            .iter()
+                            .any(|entry| entry.id == recipe && entry.station == station)
+                    }),
+                GameplayEvent::WorkshopCancelled { recipe }
+                | GameplayEvent::WorkshopFinished { recipe, .. } => self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|s| s.workshop.as_ref())
+                    .is_some_and(|catalog| {
+                        catalog
+                            .workshop
+                            .recipes
+                            .iter()
+                            .any(|entry| entry.id == recipe)
+                    }),
+                GameplayEvent::ContainerLocked { object, .. } => self
+                    .document
+                    .container_definition(object)
+                    .is_some_and(|definition| definition.key.is_some()),
+                GameplayEvent::PickedUp {
+                    object,
+                    item,
+                    quantity,
+                } => self
+                    .document
                     .object(object)
-                    .is_some_and(|o| o.physics.pushable || o.physics.throwable)
-                    && impulse != forge_core::Vec3::ZERO
-            }
-            GameplayEvent::Destroyed { object } => self
-                .document
-                .object(object)
-                .is_some_and(|o| o.physics.break_energy_j.is_some()),
-            GameplayEvent::Released { object } => self
-                .document
-                .objects
-                .iter()
-                .any(|o| o.physics.supports.contains(&object)),
-            GameplayEvent::Burning { object, active } => self
-                .document
-                .object(object)
-                .is_some_and(|o| !active || o.physics.flammable),
-            GameplayEvent::Fleeing { actor } => {
-                self.document.actor(actor).is_some_and(|a| a.flees_danger)
-            }
-            _ => self.temporal_event_valid(event) || self.presentation_event_valid(event),
-        };
+                    .is_some_and(|o| o.kind == ObjectKind::Pickup { item, quantity }),
+                GameplayEvent::QuestChanged { quest, .. } => self.document.quest(quest).is_some(),
+                GameplayEvent::TradeProposed { .. }
+                | GameplayEvent::TradeAccepted { .. }
+                | GameplayEvent::TradeCancelled { .. } => self.validate_trade_event(event),
+                GameplayEvent::PartyCombat { ref event } => self.party_combat_event_valid(event),
+                GameplayEvent::Damage { target, amount, .. } => self
+                    .document
+                    .actor(target)
+                    .is_some_and(|a| amount <= a.max_vitality),
+                GameplayEvent::Impact {
+                    source,
+                    target,
+                    initiator,
+                    energy_j,
+                } => {
+                    self.document.object(source).is_some()
+                        && (self.document.object(target).is_some()
+                            || self.document.actor(target).is_some())
+                        && initiator.is_none_or(|id| self.document.actor(id).is_some())
+                        && energy_j.is_finite()
+                        && energy_j >= 0.0
+                }
+                GameplayEvent::DoorChanged { object, .. } => self
+                    .document
+                    .object(object)
+                    .is_some_and(|o| matches!(o.kind, ObjectKind::Door { .. })),
+                GameplayEvent::Impulse { object, impulse } => {
+                    crate::validation::position(impulse)?;
+                    self.document
+                        .object(object)
+                        .is_some_and(|o| o.physics.pushable || o.physics.throwable)
+                        && impulse != forge_core::Vec3::ZERO
+                }
+                GameplayEvent::Destroyed { object } => self
+                    .document
+                    .object(object)
+                    .is_some_and(|o| o.physics.break_energy_j.is_some()),
+                GameplayEvent::Released { object } => self
+                    .document
+                    .objects
+                    .iter()
+                    .any(|o| o.physics.supports.contains(&object)),
+                GameplayEvent::Burning { object, active } => self
+                    .document
+                    .object(object)
+                    .is_some_and(|o| !active || o.physics.flammable),
+                GameplayEvent::Fleeing { actor } => {
+                    self.document.actor(actor).is_some_and(|a| a.flees_danger)
+                }
+                _ => self.temporal_event_valid(event) || self.presentation_event_valid(event),
+            };
         if valid {
             Ok(())
         } else {

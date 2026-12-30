@@ -19,6 +19,9 @@ pub use manual_readiness::{
 pub use manual_readiness::{static_collider_ready, static_sensor_ready};
 mod motion_bounds;
 pub(crate) mod scene_queries;
+pub use scene_queries::{
+    PlayerSegmentObservation, cast_player_segment, cast_player_segment_observation,
+};
 mod terrain;
 pub(crate) use motion_bounds::{BodyEnvelope, ReservedBodyMotion, body_envelopes};
 pub mod imported_vegetation;

@@ -1,7 +1,7 @@
 //! Temporal authoring through the common preview/apply/history boundary.
 use super::{Edit, edit, id};
 use forge_core::{EntityId, canonical_json_sha256};
-use forge_gameplay::{CreatorSurface, GameplayDocument};
+use forge_gameplay::{CreatorSurface, GameplayCapability, GameplayDocument};
 use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
 
@@ -11,9 +11,12 @@ mod condition;
 mod door_gestures;
 mod effects;
 mod encounters;
+mod follow;
 mod navigation;
 mod party_combat;
+mod player_body;
 mod progression;
+mod workshop;
 
 fn document(state: RwSignal<Option<AuthoringState>>) -> Option<GameplayDocument> {
     state
@@ -59,32 +62,53 @@ pub(super) fn TemporalControls(
                 .get()
                 .is_none_or(|state| state.zone_head.is_none() || state.playtest_hash.is_some())
     };
+    let needs_clock = Memo::new(move |_| {
+        document(state).is_some_and(|source| {
+            source.creator.as_ref().is_some_and(|config| {
+                !config
+                    .required_capabilities
+                    .contains(&GameplayCapability::Calendar)
+            })
+        })
+    });
+    let temporal_disabled = move || disabled() || needs_clock.get();
     view! {
-        <details><summary>"Contact des portes"</summary><fieldset disabled=disabled>
+        <Show when=move || needs_clock.get()>
+            <p>"Le calendrier du jeu est nécessaire pour les déplacements, les contacts et les effets temporaires. Vérifiez les cartes concernées avant d’appliquer."</p>
+            <button type="button" disabled=disabled on:click=move |_| {
+                send.run(super::creator_controls::preview_clock(state.get_untracked()));
+            }>"Examiner l’activation du calendrier"</button>
+        </Show>
+        <details><summary>"Contact des portes"</summary><fieldset disabled=temporal_disabled>
             <door_gestures::DoorGestureControls state=state send=send/>
         </fieldset></details>
-        <details><summary>"Déplacement des personnages"</summary><fieldset disabled=disabled>
+        <details><summary>"Commerce et artisanat"</summary><fieldset disabled=temporal_disabled>
+            <workshop::WorkshopControls state=state send=send/>
+        </fieldset></details>
+        <details><summary>"Déplacement des personnages"</summary><fieldset disabled=temporal_disabled>
             <navigation::NavigationControls state=state send=send/>
+            <player_body::PlayerBodyControls state=state send=send/>
+            <follow::FollowControls state=state send=send/>
         </fieldset></details>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Calendar))>
-            <details><summary>"Horloge et calendrier"</summary><fieldset disabled=disabled>
+            <details><summary>"Horloge et calendrier"</summary><fieldset disabled=temporal_disabled>
                 <calendar::CalendarControls state=state send=send/>
             </fieldset></details>
         </Show>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::AbilitiesAndEffects))>
-            <details><summary>"Effets temporaires"</summary><fieldset disabled=disabled>
+            <details><summary>"Effets temporaires"</summary><fieldset disabled=temporal_disabled>
                 <effects::EffectControls state=state send=send/>
                 <abilities::AbilityControls state=state send=send/>
             </fieldset></details>
         </Show>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Encounters))>
-            <details><summary>"Rencontres planifiées"</summary><fieldset disabled=disabled>
+            <details><summary>"Rencontres planifiées"</summary><fieldset disabled=temporal_disabled>
                 <encounters::EncounterControls state=state send=send/>
             </fieldset></details>
-            <details><summary>"Progression et expérience"</summary><fieldset disabled=disabled>
+            <details><summary>"Progression et expérience"</summary><fieldset disabled=temporal_disabled>
                 <progression::ProgressionControls state=state send=send/>
             </fieldset></details>
-            <details><summary>"Combat d’équipe"</summary><fieldset disabled=disabled>
+            <details><summary>"Combat d’équipe"</summary><fieldset disabled=temporal_disabled>
                 <party_combat::PartyCombatControls state=state send=send/>
             </fieldset></details>
         </Show>

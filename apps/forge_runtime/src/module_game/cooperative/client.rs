@@ -36,7 +36,9 @@ use std::{
 };
 
 mod avatars;
+mod commerce;
 mod party_actions;
+mod pause;
 mod story;
 mod timing;
 
@@ -169,6 +171,17 @@ struct Door {
     position: Vec3,
     half_extents: Vec3,
     passage: bool,
+    authored_visual: bool,
+}
+
+fn has_governed_door(
+    bindings: &[forge_project::module_gameplay_visuals::GameplayVisualBinding],
+    area: forge_core::AreaId,
+    door: EntityId,
+) -> bool {
+    bindings
+        .iter()
+        .any(|binding| binding.area_id == area && binding.entity_id == door)
 }
 
 struct Npc {
@@ -209,13 +222,26 @@ pub(in crate::module_game) struct Client {
     destination: Option<Destination>,
     replay_in_area: bool,
     npcs: Vec<Npc>,
-    avatar_models: Vec<String>,
+    avatar_models: Vec<Option<super::gesture_profile::AvatarModel>>,
+    avatar_gestures: Vec<Option<forge_project::module_gameplay_visuals::GameplayAnimationProfile>>,
+    avatar_hands: Vec<
+        Option<(
+            EntityId,
+            forge_project::module_gameplay_visuals::VisualContactAnchor,
+        )>,
+    >,
+    visual_contacts: Option<forge_engine::gameplay::visuals::VisualContactSamples>,
+    gestures: Vec<super::gesture_phase::Tracker<EntityId>>,
+    gesture_rules: std::collections::BTreeMap<EntityId, forge_gameplay::DoorGestureDefinition>,
+    governed_player: Option<EntityId>,
     enemy_count: usize,
     attack_range_squared: f32,
     combat: Option<CombatView>,
     progression: Option<ProgressionView>,
     story: story::Story,
     party: party_actions::PartyActions,
+    commerce: commerce::Commerce,
+    pause: pause::Pause,
     own_max_vitality: u32,
     status: String,
     session_end: Option<SessionEnd>,
@@ -794,6 +820,11 @@ impl Client {
                     name: object.name.clone(),
                     position: vec3(object.position),
                     half_extents: vec3(object.physics.body_half_extents_m),
+                    authored_visual: has_governed_door(
+                        &module.manifest.gameplay_visuals,
+                        identity.area,
+                        object.id,
+                    ),
                     passage: module.manifest.passages.iter().any(|passage| {
                         passage.source == identity.area && passage.door == object.id
                     }),
@@ -821,6 +852,74 @@ impl Client {
                 }
             })
             .collect();
+        let avatar_models = super::gesture_profile::models(
+            &module.manifest.assets,
+            &module.manifest.gameplay_visuals,
+            identity.area,
+            document.player,
+            config.player_count,
+        );
+        let mut checked = std::collections::BTreeSet::new();
+        for model in avatar_models.iter().flatten() {
+            let path = &model.path;
+            if !checked.insert(path) {
+                continue;
+            }
+            let mut matching = module
+                .manifest
+                .assets
+                .iter()
+                .filter(|asset| asset.file_path == *path);
+            let asset = matching
+                .next()
+                .ok_or("Cooperative avatar is absent from module inventory")?;
+            if matching.next().is_some() {
+                return Err("Cooperative avatar inventory is ambiguous".into());
+            }
+            super::super::scene::validate_gameplay_visual_model(module, asset)?;
+        }
+        let avatar_gestures = avatar_models
+            .iter()
+            .map(|model| {
+                let model = model.as_ref()?;
+                super::gesture_profile::select(
+                    &module.manifest.assets,
+                    &model.path,
+                    &module.manifest.gameplay_visuals,
+                    identity.area,
+                    document.player,
+                )
+                .cloned()
+            })
+            .collect();
+        let avatar_hands = avatar_models
+            .iter()
+            .map(|model| {
+                let model = model.as_ref()?;
+                super::gesture_profile::hand(
+                    &module.manifest.assets,
+                    &model.path,
+                    &module.manifest.gameplay_visuals,
+                    identity.area,
+                    document.player,
+                )
+            })
+            .collect();
+        let gestures = (0..config.player_count)
+            .map(|_| super::gesture_phase::Tracker::default())
+            .collect();
+        let gesture_rules = document
+            .simulation
+            .as_ref()
+            .map_or_else(Default::default, |simulation| {
+                simulation.door_gestures.clone()
+            });
+        let governed_player = module
+            .manifest
+            .gameplay_visuals
+            .iter()
+            .any(|binding| binding.area_id == identity.area && binding.entity_id == document.player)
+            .then_some(document.player);
         Ok(Self {
             config,
             identity,
@@ -844,13 +943,21 @@ impl Client {
             destination,
             replay_in_area,
             npcs,
-            avatar_models: avatars::models(module),
+            avatar_models,
+            avatar_gestures,
+            avatar_hands,
+            visual_contacts: None,
+            gestures,
+            gesture_rules,
+            governed_player,
             enemy_count,
             attack_range_squared: document.profile.attack_range_m.powi(2),
             combat: None,
             progression: None,
             story: story::Story::new(document),
             party: party_actions::PartyActions::new(document),
+            commerce: commerce::Commerce::new(document),
+            pause: pause::Pause::default(),
             own_max_vitality: document
                 .actor(document.player)
                 .map_or(0, |actor| actor.max_vitality),
@@ -882,14 +989,35 @@ impl Client {
     pub(in crate::module_game) fn install(mut self, app: &mut App) {
         self.presentation_times = timing::install(app, self.config.replay.is_some());
         forge_engine::gameplay::visuals::project_replicas(app);
-        if !self.avatar_models.is_empty() {
+        if cfg!(feature = "qualification")
+            && self.config.replay.is_some()
+            && std::env::var_os("FORGE_GAME_VISUAL_CONTACTS").is_some_and(|value| value == "1")
+        {
+            let trace = forge_engine::gameplay::visuals::VisualContactSamples::default();
+            self.visual_contacts = Some(trace.clone());
+            app.insert_resource(trace)
+                .init_resource::<forge_engine::gameplay::visuals::ReplicaGestureTargets>()
+                .add_systems(
+                    PostUpdate,
+                    forge_engine::gameplay::visuals::collect_visual_contacts
+                        .after(bevy::transform::TransformSystems::Propagate),
+                );
+        }
+        if self.avatar_models.iter().any(Option::is_some) {
             avatars::install(app);
         }
+        app.insert_resource(forge_engine::gameplay::visuals::ReplicaGesturePhases::default());
         app.insert_resource(self)
             .add_systems(Startup, spawn)
             .add_systems(
                 PreUpdate,
-                (receive_state, project_combat, project_doors).chain(),
+                (
+                    receive_state,
+                    project_combat,
+                    project_doors,
+                    publish_local_gesture,
+                )
+                    .chain(),
             )
             .add_systems(
                 Update,
@@ -898,6 +1026,8 @@ impl Client {
                     show_status,
                     story::render_story,
                     party_actions::render_party,
+                    commerce::render_commerce,
+                    pause::render,
                 )
                     .chain(),
             )
@@ -924,11 +1054,20 @@ impl Client {
             && std::env::var_os("FORGE_COOP_QUALIFY_LATE_CONTROLS").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
         {
-            app.add_systems(Update, controls.before(project_remote));
+            app.add_systems(
+                Update,
+                (pause::input, commerce::pointer, controls)
+                    .chain()
+                    .before(project_remote),
+            );
         } else {
             app.add_systems(
                 PreUpdate,
-                controls.after(InputSystems).after(project_combat),
+                (pause::input, commerce::pointer, controls)
+                    .chain()
+                    .after(InputSystems)
+                    .after(project_combat)
+                    .after(bevy::ui::UiSystems::Focus),
             );
         }
     }
@@ -1169,7 +1308,13 @@ impl Client {
 
 impl Client {
     pub(in crate::module_game) fn is_admitted(&self) -> bool {
-        self.snapshot.is_some()
+        // The scene input capture uses this predicate to release the cursor for
+        // local overlays. The transport snapshot and server remain live.
+        self.snapshot.is_some() && !self.pause.open
+    }
+
+    pub(in crate::module_game) fn local_menu_open(&self) -> bool {
+        self.pause.open || self.commerce.is_open()
     }
 
     pub(in crate::module_game) fn blocks_player_movement(
@@ -1179,9 +1324,35 @@ impl Client {
         !self.is_admitted()
             || self.story.blocks_movement()
             || self.party.blocks_movement()
+            || self.commerce.blocks_movement()
             || (keys.just_pressed(KeyCode::KeyT) && self.has_speakers())
             || (keys.just_pressed(KeyCode::KeyJ) && self.story.quest_count() > 0)
             || (keys.just_pressed(KeyCode::KeyK) && !self.party.is_open())
+            || (keys.just_pressed(KeyCode::KeyC) && !self.commerce.is_open())
+    }
+
+    fn commerce_input(&mut self, keys: &ButtonInput<KeyCode>) -> bool {
+        if self.commerce.is_open() {
+            if keys.just_pressed(KeyCode::KeyC) {
+                self.commerce.close();
+            } else {
+                let _ = self.commerce.input(keys);
+            }
+            return true;
+        }
+        if !keys.just_pressed(KeyCode::KeyC) {
+            return false;
+        }
+        if self.story.blocks_movement() {
+            return true;
+        }
+        if self.pending_action.is_none() && self.awaiting_action.is_none() {
+            self.party.close();
+            self.commerce.open();
+        } else {
+            self.status = "Terminez l’action en cours avant d’ouvrir le commerce.".into();
+        }
+        true
     }
 
     fn party_input(&mut self, keys: &ButtonInput<KeyCode>) -> bool {
@@ -1243,12 +1414,24 @@ fn validate_replay(replay: &Replay) -> Result<(), &'static str> {
 fn spawn(
     mut commands: Commands,
     client: Res<Client>,
+    profile: Res<PlayerRuntimeProfile>,
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut fonts: ResMut<Assets<Font>>,
 ) {
     let capsule = meshes.add(Capsule3d::new(0.35, 1.10));
+    let player_height =
+        2.0 * (profile.0.controller.capsule_radius_m + profile.0.controller.capsule_half_segment_m);
+    let remote_capsule =
+        if player_height.to_bits() == forge_engine::amphibious_locomotion::WALK_HEIGHT.to_bits() {
+            capsule.clone()
+        } else {
+            meshes.add(Capsule3d::new(
+                profile.0.controller.capsule_radius_m,
+                2.0 * profile.0.controller.capsule_half_segment_m,
+            ))
+        };
     let material = |materials: &mut Assets<StandardMaterial>, color| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -1266,13 +1449,21 @@ fn spawn(
                     anchor: Vec3::ZERO,
                     measured: true,
                 },
-                Mesh3d(capsule.clone()),
+                Mesh3d(remote_capsule.clone()),
                 MeshMaterial3d(remote.clone()),
                 Visibility::Hidden,
             ))
             .id();
-        if let Some(model) = client.avatar_models.get(seat) {
-            avatars::spawn(&mut commands, body, &asset_server, model);
+        if let Some(Some(model)) = client.avatar_models.get(seat) {
+            avatars::spawn(
+                &mut commands,
+                body,
+                &asset_server,
+                model,
+                seat,
+                client.avatar_gestures.get(seat).cloned().flatten(),
+                client.avatar_hands.get(seat).cloned().flatten(),
+            );
         }
     }
     let friendly = material(&mut materials, Color::srgb(0.31, 0.57, 0.90));
@@ -1311,25 +1502,39 @@ fn spawn(
         ));
     }
     if !client.doors.is_empty() {
-        let timber = material(&mut materials, Color::srgb(0.48, 0.32, 0.17));
+        let timber = material(&mut materials, Color::srgb(0.35, 0.20, 0.10));
         for (index, door) in client.doors.iter().enumerate() {
             let open = client.door_states.get(index).copied().unwrap_or(false);
-            let mut body = commands.spawn((
-                SharedDoor(index),
-                forge_engine::DomainEntityId(door.id),
-                forge_engine::gameplay::GameplayBody::default(),
-                Mesh3d(meshes.add(Cuboid::from_size(door.half_extents * 2.0))),
-                MeshMaterial3d(timber.clone()),
-                Transform::from_translation(door.position),
-                Collider::cuboid(
-                    door.half_extents.x,
-                    door.half_extents.y,
-                    door.half_extents.z,
-                ),
-                Visibility::Visible,
-            ));
-            if open {
-                body.insert((Visibility::Hidden, ColliderDisabled));
+            let half = door.half_extents;
+            let visual_depth = if door.authored_visual {
+                half.z
+            } else {
+                forge_engine::gameplay::visuals::fallback_door_dimensions(half).0
+            };
+            let entity = {
+                let mut body = commands.spawn((
+                    SharedDoor(index),
+                    forge_engine::DomainEntityId(door.id),
+                    forge_engine::gameplay::GameplayBody::default(),
+                    Mesh3d(meshes.add(Cuboid::new(half.x * 2.0, half.y * 2.0, visual_depth * 2.0))),
+                    MeshMaterial3d(timber.clone()),
+                    Transform::from_translation(door.position),
+                    Collider::cuboid(half.x, half.y, half.z),
+                    Visibility::Visible,
+                ));
+                if open {
+                    body.insert((Visibility::Hidden, ColliderDisabled));
+                }
+                body.id()
+            };
+            if !door.authored_visual {
+                forge_engine::gameplay::visuals::spawn_fallback_door_handles(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    entity,
+                    half,
+                );
             }
         }
     }
@@ -1352,7 +1557,9 @@ fn spawn(
         BackgroundColor(Color::srgba(0.025, 0.035, 0.043, 0.92)),
     ));
     story::spawn_panel(&mut commands, font.clone());
-    party_actions::spawn_panel(&mut commands, font);
+    party_actions::spawn_panel(&mut commands, font.clone());
+    commerce::spawn_panel(&mut commands, font.clone());
+    pause::spawn_panel(&mut commands, font);
 }
 
 fn controls(
@@ -1361,18 +1568,33 @@ fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     player: Res<PlayerRuntimeSnapshot>,
     graphics: Option<Res<super::super::graphics::GraphicsUi>>,
-    preferences: Option<Res<super::super::player_preferences::Settings>>,
+    (preferences, gameplay): (
+        Option<Res<super::super::player_preferences::Settings>>,
+        Option<Res<forge_engine::native_gameplay::NativeGameplayUi>>,
+    ),
     mut exit: MessageWriter<AppExit>,
 ) {
-    if preferences.as_ref().is_some_and(|settings| settings.open) {
+    if client.pause.open {
+        replay_controls(&mut client, &player, &mut commands, &mut exit);
+        return;
+    }
+    if preferences.as_ref().is_some_and(|settings| settings.open)
+        || gameplay.as_ref().is_some_and(|panel| panel.is_open())
+    {
         client.story.close();
         client.party.close();
+        client.commerce.close();
         return;
     }
     if keys.just_pressed(KeyCode::F2) || graphics.as_ref().is_some_and(|graphics| graphics.open) {
         client.story.close();
         client.party.close();
-    } else if client.is_admitted() && !client.party_input(&keys) && !client.story_input(&keys) {
+        client.commerce.close();
+    } else if client.is_admitted()
+        && !client.commerce_input(&keys)
+        && !client.party_input(&keys)
+        && !client.story_input(&keys)
+    {
         if keys.just_pressed(KeyCode::KeyE) {
             client.pickup_nearest();
         }
@@ -1507,12 +1729,17 @@ fn reconnect(client: &mut Client) {
     client.link = None;
     client.attempt = None;
     client.snapshot = None;
+    for gesture in &mut client.gestures {
+        gesture.reset();
+    }
     client.next_connect = Instant::now() + Duration::from_millis(400);
     client.status = "Reconnexion…".into();
     client.combat = None;
     client.progression = None;
     client.story.reset_connection();
     client.party.reset_connection();
+    client.commerce.reset_connection();
+    client.pause.close();
     client.door_revision = None;
     client.pending_action = None;
     client.awaiting_action = None;
@@ -1528,7 +1755,12 @@ fn replay_input(
     snapshot: Res<PlayerRuntimeSnapshot>,
     mut pending: ResMut<PendingPlayerControlCommand>,
 ) {
-    if client.config.replay.is_none() || client.snapshot.is_none() || client.story.blocks_movement()
+    if client.config.replay.is_none()
+        || client.snapshot.is_none()
+        || client.pause.open
+        || client.story.blocks_movement()
+        || client.party.blocks_movement()
+        || client.commerce.blocks_movement()
     {
         return;
     }
@@ -1635,6 +1867,8 @@ fn receive_state(
                     && [
                         super::feature_wire_version(client.config.player_count, false),
                         super::feature_wire_version(client.config.player_count, true),
+                        super::feature_wire_version(client.config.player_count, false) + 256,
+                        super::feature_wire_version(client.config.player_count, true) + 256,
                     ]
                     .contains(&destination.version)
                     && let Some(change) = client.destination.clone()
@@ -1713,6 +1947,11 @@ fn receive_state(
     if let Some(mut snapshot) = last {
         if !snapshot.players[client.config.seat].online {
             reconnect(client);
+            return;
+        }
+        if apply_gesture_snapshot(client, &snapshot).is_err() {
+            reconnect(client);
+            client.status = "État du geste incompatible avec cette zone.".into();
             return;
         }
         if combat.as_ref().is_some_and(|view| {
@@ -1796,15 +2035,17 @@ fn receive_state(
             client.status = "Équipe incompatible avec votre place.".into();
             return;
         }
-        let announce = !client.party.is_open() && reply.view.offers_total > 0;
+        if let Err(error) = client.commerce.receive(reply.clone()) {
+            warn!(%error, "Cooperative commerce reply refused");
+            reconnect(client);
+            client.status = "État d’échange incompatible avec cette zone.".into();
+            return;
+        }
         if let Err(error) = client.party.receive(reply) {
             warn!(%error, "Cooperative party reply refused");
             reconnect(client);
             client.status = "État d’équipe incompatible avec cette zone.".into();
             return;
-        }
-        if announce {
-            client.status = "Une offre d’échange attend votre réponse · K Coopération".into();
         }
     }
     if client.last_snapshot_at.elapsed() > Duration::from_secs(3) {
@@ -1812,6 +2053,72 @@ fn receive_state(
         return;
     }
     client.link = Some(link);
+}
+
+fn publish_local_gesture(
+    mut client: ResMut<Client>,
+    mut phases: ResMut<forge_engine::gameplay::visuals::ReplicaGesturePhases>,
+    mut targets: Option<ResMut<forge_engine::gameplay::visuals::ReplicaGestureTargets>>,
+) {
+    phases.0.clear();
+    if let Some(targets) = targets.as_deref_mut() {
+        targets.0.clear();
+    }
+    let Some(player) = client.governed_player else {
+        return;
+    };
+    if !client.identity.gesture {
+        return;
+    }
+    let seat = client.config.seat;
+    let now = client.started.elapsed();
+    if let Some(projection) = client
+        .gestures
+        .get_mut(seat)
+        .and_then(|tracker| tracker.project(now))
+    {
+        phases.0.insert(player, projection.fraction);
+        if let Some(targets) = targets.as_deref_mut() {
+            targets.0.insert(player, projection.target);
+        }
+    }
+}
+
+fn apply_gesture_snapshot(client: &mut Client, snapshot: &Snapshot) -> Result<(), ()> {
+    let Some(revision) = snapshot.gesture_revision else {
+        return if client.identity.gesture
+            || snapshot
+                .players
+                .iter()
+                .any(|player| player.gesture.is_some())
+        {
+            Err(())
+        } else {
+            Ok(())
+        };
+    };
+    if !client.identity.gesture || snapshot.players.len() != client.gestures.len() {
+        return Err(());
+    }
+    let now = client.started.elapsed();
+    let mut next = client.gestures.clone();
+    for (tracker, player) in next.iter_mut().zip(&snapshot.players) {
+        if let Some(sample) = player.gesture {
+            let rule = client.gesture_rules.get(&sample.target).ok_or(())?;
+            if !player.online
+                || sample.revision != revision
+                || sample.duration_ms != rule.duration_ms
+                || sample.contact_ms != rule.contact_ms
+            {
+                return Err(());
+            }
+            tracker.accept(sample, now).map_err(|_| ())?;
+        } else {
+            tracker.clear(revision);
+        }
+    }
+    client.gestures = next;
+    Ok(())
 }
 
 fn send_input(
@@ -1838,14 +2145,25 @@ fn send_input(
         return;
     }
     let next_party = client.sequence.saturating_add(1);
-    if let Some(request) = client.party.take_request(next_party) {
+    let party_request = if let Some(request) = client.commerce.take_request(next_party) {
+        Some(request)
+    } else {
+        client.party.take_request(next_party)
+    };
+    if let Some(request) = party_request {
         if link.queue(&Request::Party(request)).is_err() {
             reconnect(client);
             return;
         }
         client.sequence = next_party;
     }
-    let command = player.applied_command;
+    let command = if client.pause.open {
+        // A local menu must not move the authoritative avatar. Other seats
+        // continue to receive and apply their own inputs.
+        PlayerControlCommand::default()
+    } else {
+        player.applied_command
+    };
     client.sequence += 1;
     if client.config.replay.is_some() {
         track_local(client, &player);
@@ -2619,7 +2937,11 @@ fn reconcile_local_motion(
         client.reconciliation.pending = None;
         return;
     }
-    if !ready.0 || client.story.blocks_movement() || client.party.blocks_movement() {
+    if !ready.0
+        || client.story.blocks_movement()
+        || client.party.blocks_movement()
+        || client.commerce.blocks_movement()
+    {
         return;
     }
     let Ok(mut controller) = players.single_mut() else {
@@ -2944,6 +3266,9 @@ fn show_status(client: Res<Client>, mut label: Query<&mut Text, With<Status>>) {
         value.push_str(" · J Journal");
     }
     value.push_str(" · K Coopération · R Reconnecter");
+    if let Some(notice) = client.party.exchange_notice() {
+        let _ = write!(value, "\n{notice}");
+    }
     if label.0 != value {
         label.0 = value;
     }
@@ -2968,26 +3293,27 @@ fn write_report(client: &mut Client) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&replay.report)?;
-    serde_json::to_writer_pretty(
-        &mut stream,
-        &serde_json::json!({
-            "schema": "forge.cooperative-client-replay.v1",
-            "pid": std::process::id(),
-            "seat": client.config.seat,
-            "identity": client.identity,
-            "wire_version": client.identity.on_wire(client.config.player_count).version,
-            "joins": client.joined,
-            "events": client.events,
-            "samples": samples,
-            "motion_confirmations": client.motion_confirmations,
-            "remote_projections": client.remote_projections,
-            "remote_projections_truncated": client.remote_projections_truncated,
-            "network_samples": client.network_samples,
-            "network_samples_truncated": client.network_samples_truncated,
-            "replay_elapsed_ms": client.replay_started.map(|started| started.elapsed().as_secs_f64() * 1_000.0),
-            "local_corrections": client.corrections,
-        }),
-    )?;
+    let mut report = serde_json::json!({
+        "schema": "forge.cooperative-client-replay.v1",
+        "pid": std::process::id(),
+        "seat": client.config.seat,
+        "identity": client.identity,
+        "wire_version": client.identity.on_wire(client.config.player_count).version,
+        "joins": client.joined,
+        "events": client.events,
+        "samples": samples,
+        "motion_confirmations": client.motion_confirmations,
+        "remote_projections": client.remote_projections,
+        "remote_projections_truncated": client.remote_projections_truncated,
+        "network_samples": client.network_samples,
+        "network_samples_truncated": client.network_samples_truncated,
+        "replay_elapsed_ms": client.replay_started.map(|started| started.elapsed().as_secs_f64() * 1_000.0),
+        "local_corrections": client.corrections,
+    });
+    if let Some(trace) = &client.visual_contacts {
+        report["visual_contacts"] = trace.take();
+    }
+    serde_json::to_writer_pretty(&mut stream, &report)?;
     stream.write_all(b"\n")
 }
 
@@ -3002,6 +3328,41 @@ mod tests {
         implausible_authority_jump, reanchor_reconciliation, reconciliation_step,
     };
     use bevy::prelude::Vec3;
+
+    #[test]
+    fn fallback_only_yields_to_a_governed_model_for_the_same_area_and_door() {
+        use forge_core::{AreaId, AssetId, ContentHash, EntityId};
+        use forge_project::module_gameplay_visuals::{GameplayVisualBinding, VisualAssetPin};
+        let area = AreaId::deterministic("art13/area");
+        let door = EntityId::deterministic("art13/door");
+        let binding = GameplayVisualBinding {
+            contact_anchor: None,
+            area_id: area,
+            entity_id: door,
+            asset: VisualAssetPin {
+                asset_id: AssetId::deterministic("art13/asset"),
+                sha256: ContentHash::from_bytes([7; 32]),
+            },
+            local_transform: forge_core::Transform::IDENTITY,
+            animation: None,
+        };
+        assert!(super::has_governed_door(
+            std::slice::from_ref(&binding),
+            area,
+            door
+        ));
+        assert!(!super::has_governed_door(
+            std::slice::from_ref(&binding),
+            AreaId::deterministic("other"),
+            door
+        ));
+        assert!(!super::has_governed_door(
+            std::slice::from_ref(&binding),
+            area,
+            EntityId::deterministic("other")
+        ));
+        assert!(!super::has_governed_door(&[], area, door));
+    }
 
     #[test]
     fn remote_projection_with_ahead_source_clock_does_not_report_zero_latency() {

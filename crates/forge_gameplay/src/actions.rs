@@ -62,6 +62,68 @@ impl GameSession {
             (self.snapshot_faction_witnesses(request, witnesses)?, vec![])
         };
         let mut events = self.apply_action(&mut next, request, observation)?;
+        // A defeated target permanently releases every matching temporary
+        // order, including if that enemy is later activated again.
+        if let GameAction::Attack { target } = request.action
+            && self
+                .state
+                .actors
+                .get(&target)
+                .is_some_and(|actor| actor.active && actor.vitality > 0)
+            && next
+                .actors
+                .get(&target)
+                .is_some_and(|actor| actor.vitality == 0)
+            && let Some(simulation) = &self.document.simulation
+        {
+            if self
+                .document
+                .actor(target)
+                .is_some_and(|definition| definition.role != ActorRole::Player)
+                && let Some(policy) = self
+                    .document
+                    .party_combat_rules()
+                    .and_then(|rules| rules.rescue)
+                && let Some(simulation) = next.simulation.as_mut()
+                && let Some(combat) = simulation.party_combat.as_mut()
+            {
+                let record = if self
+                    .document
+                    .actor(target)
+                    .is_some_and(|definition| definition.role == ActorRole::Friendly)
+                {
+                    crate::RescueRecord::downed(
+                        target,
+                        simulation.elapsed_ns,
+                        u64::from(policy.duration_ms) * 1_000_000,
+                    )?
+                } else {
+                    crate::RescueRecord {
+                        version: 1,
+                        actor: target,
+                        phase: crate::RescuePhase::Dead,
+                    }
+                };
+                match record.phase {
+                    crate::RescuePhase::Downed { deadline_ns } => {
+                        events.push(GameplayEvent::RescueDowned {
+                            actor: target,
+                            deadline_ns,
+                        })
+                    }
+                    crate::RescuePhase::Dead => {
+                        events.push(GameplayEvent::RescueDied { actor: target })
+                    }
+                    _ => (),
+                }
+                combat.rescues.insert(target, record);
+            }
+            for companion in simulation.player_followers.keys().copied() {
+                if self.tactical_order(companion) == Some(crate::TacticalOrder::Attack { target }) {
+                    events.push(GameplayEvent::TacticalTargetLost { companion, target });
+                }
+            }
+        }
         // A transfer, trade, quest or ability can spend the final owned unit.
         // Settle all debits and credits before updating slots.
         for owner in next.actors.values_mut() {
@@ -71,6 +133,9 @@ impl GameSession {
         }
         events.extend(self.apply_faction_reactions(&mut next, request, &faction_witnesses)?);
         self.settle_encounter_experience(&mut next, &mut events)?;
+        // Learning is derived from the same authoritative events as the receipt,
+        // and committed atomically with the action and its quest reward.
+        self.apply_quest_practice(&mut next, request.actor, &events)?;
         if next.tick_events_used.saturating_add(events.len())
             > self.document.profile.max_events_per_tick
         {
@@ -119,11 +184,17 @@ impl GameSession {
             .actors
             .get(&request.actor)
             .ok_or_else(|| GameplayError::MissingReference(request.actor.to_string()))?;
-        if (!actor.active && !matches!(request.action, GameAction::InterruptDoorGesture))
+        if (!actor.active
+            && !matches!(
+                request.action,
+                GameAction::InterruptDoorGesture | GameAction::InterruptLongRest
+            ))
             || (actor.vitality == 0
                 && !matches!(
                     request.action,
-                    GameAction::RecoverDefeated | GameAction::InterruptDoorGesture
+                    GameAction::RecoverDefeated
+                        | GameAction::InterruptDoorGesture
+                        | GameAction::InterruptLongRest
                 ))
         {
             return Err(refused("actor is absent or defeated"));
@@ -135,6 +206,7 @@ impl GameSession {
                 GameAction::SkipCinematic
                     | GameAction::InterruptCinematic
                     | GameAction::InterruptDoorGesture
+                    | GameAction::InterruptLongRest
                     | GameAction::RecoverDefeated
             )
             && !self.is_pending_cast_completion(request)
@@ -145,7 +217,10 @@ impl GameSession {
         }
         if !line_of_sight
             && !self.is_pending_cast_completion(request)
-            && !matches!(request.action, GameAction::InterruptDoorGesture)
+            && !matches!(
+                request.action,
+                GameAction::InterruptDoorGesture | GameAction::InterruptLongRest
+            )
         {
             return Err(refused("target is occluded"));
         }
@@ -159,6 +234,37 @@ impl GameSession {
         observation: ActionObservation,
     ) -> Result<Vec<GameplayEvent>, GameplayError> {
         match request.action {
+            GameAction::RecruitCompanion { companion } => {
+                self.apply_companion_membership(state, request.actor, companion, true)
+            }
+            GameAction::DismissCompanion { companion } => {
+                self.apply_companion_membership(state, request.actor, companion, false)
+            }
+            GameAction::BeginLongRest { duration_minutes } => {
+                self.begin_long_rest(state, request.actor, duration_minutes)
+            }
+            GameAction::FinishLongRest => self.finish_long_rest(state, request.actor),
+            GameAction::InterruptLongRest => self.interrupt_long_rest(request.actor),
+            GameAction::Stabilize { target } => {
+                self.apply_rescue(state, request.actor, target, false)
+            }
+            GameAction::Raise { target } => self.apply_rescue(state, request.actor, target, true),
+            GameAction::CreatePlayerCharacter { ref draft } => {
+                self.apply_create_player_character(state, request.actor, draft)
+            }
+            GameAction::ConsolidatePractice { ref skill } => {
+                self.apply_consolidate_practice(state, request, skill)
+            }
+            GameAction::BuyCharacterTalent { ref talent } => {
+                self.apply_buy_character_talent(state, request.actor, talent)
+            }
+            GameAction::RaiseCharacterAttribute { ref attribute } => {
+                self.apply_raise_character_attribute(state, request.actor, attribute)
+            }
+            GameAction::SetTacticalOrder { companion, order } => {
+                self.apply_tactical_order(request.actor, companion, order)?;
+                Ok(Vec::new())
+            }
             GameAction::RunScript { script } => self.apply_script_or_finale(state, request, script),
             GameAction::StartCinematic { sequence } => {
                 self.apply_start_cinematic(state, request, sequence)
@@ -171,16 +277,50 @@ impl GameSession {
                 request.actor,
                 crate::CinematicEndReason::Interrupted,
             ),
+            GameAction::PrepareSpell { ability, prepared } => {
+                if self
+                    .pending_casts()
+                    .iter()
+                    .any(|cast| cast.actor == request.actor)
+                {
+                    return Err(refused("An incantation is in progress"));
+                }
+                self.check_preparation(
+                    request.actor,
+                    ability,
+                    prepared,
+                    &self.prepared_spells(request.actor),
+                )?;
+                Ok(Vec::new())
+            }
             GameAction::UseAbility { ability, target } => {
+                if self.requires_preparation(request.actor, ability)
+                    && !self.prepared_spells(request.actor).contains(&ability)
+                {
+                    return Err(refused("Spell is not prepared"));
+                }
                 self.apply_use_ability(state, request, ability, target, observation.line_of_sight)
             }
             GameAction::CancelEffect { instance } => {
+                if self.is_toxic_effect(instance) {
+                    return Err(refused("toxicity dissipates over time"));
+                }
                 Self::apply_cancel_or_cast(state, request.actor, instance)
             }
             GameAction::SetEquipment { slot, item } => {
                 self.apply_equipment(state, request.actor, slot, item)
             }
-            GameAction::RecoverDefeated => self.apply_defeat_recovery(state, request.actor),
+            GameAction::RecoverDefeated => {
+                if self
+                    .document
+                    .actor(request.actor)
+                    .is_some_and(|a| a.role != ActorRole::Player)
+                    && request.command_id != self.defeat_recovery_request(request.actor).command_id
+                {
+                    return Err(refused("invalid environmental settlement"));
+                }
+                self.apply_defeat_recovery(state, request.actor)
+            }
             GameAction::ProposeTrade {
                 recipient,
                 offered,
@@ -198,6 +338,14 @@ impl GameSession {
             }
             GameAction::CancelTrade { offer } => {
                 self.apply_trade_cancellation(state, request.actor, offer)
+            }
+            GameAction::BuyFromShop { vendor, quote } => {
+                self.apply_shop_purchase(state, request.actor, vendor, quote)
+            }
+            GameAction::StartWorkshop { .. }
+            | GameAction::CancelWorkshop
+            | GameAction::FinishWorkshop => {
+                self.apply_workshop(state, request.actor, &request.action)
             }
             GameAction::TransferItem {
                 object,

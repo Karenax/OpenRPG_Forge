@@ -159,6 +159,7 @@ pub fn prepare(
             .as_deref()
             .unwrap_or_default()
             .len(),
+        player_id: Some(document.player),
         visuals: loaded
             .zone
             .head()

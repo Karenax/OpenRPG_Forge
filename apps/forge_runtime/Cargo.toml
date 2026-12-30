@@ -38,6 +38,7 @@ module-game = [
     "dep:windows",
     "dep:quinn",
     "dep:rcgen",
+    "dep:reqwest",
     "dep:serde",
     "dep:tokio",
 ]
@@ -62,6 +63,7 @@ serde_json.workspace = true
 forge_delivery = { path = "../../tools/forge_delivery", optional = true }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 rcgen = { version = "=0.14.8", default-features = false, features = ["ring"], optional = true }
+reqwest = { version = "=0.13.4", default-features = false, features = ["blocking"], optional = true }
 serde = { workspace = true, optional = true }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "rt", "sync", "time"], optional = true }
 

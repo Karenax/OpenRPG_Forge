@@ -1,7 +1,6 @@
 // Opt-in amphibious locomotion on the existing Forge player/Rapier projection.
 use crate::amphibious_locomotion::{
     ClimbableLadder, Input, LadderStep, Mode, RADIUS, SWIM_HEIGHT, State, ValidatedMotionProfile,
-    WALK_HEIGHT,
 };
 use bevy::{input::InputSystems, prelude::*};
 use bevy_rapier3d::prelude::{
@@ -56,6 +55,10 @@ pub struct AmphibiousPlayerState {
     climb_held: bool,
     rapier_contact: RapierContact,
     wall_candidates: Vec<Entity>,
+    /// Movement before the grounded wall guard projects it onto a tangent.
+    drive_requested: Vec3,
+    /// Only constraints confirmed by the sweep and a second cast in this tick.
+    drive_blocks: Vec<(Entity, Vec3)>,
     kcc_feedback_tick: u64,
     kcc_feedback_translation: [Vec3; 2],
     kcc_contacts: Vec<(Entity, Option<Vec3>)>,
@@ -79,6 +82,13 @@ impl AmphibiousPlayerState {
     #[must_use]
     pub fn kcc_contacts(&self) -> &[(Entity, Option<Vec3>)] {
         &self.kcc_contacts
+    }
+
+    /// Intent and wall projections are kept separate from actual Rapier output.
+    /// Their lifetime is one movement step. Observers must check the feedback tick.
+    #[must_use]
+    pub fn walk_drive_evidence(&self) -> (Vec3, &[(Entity, Vec3)]) {
+        (self.drive_requested, &self.drive_blocks)
     }
 
     /// Tick and requested/resolved translations belonging to these witnesses.
@@ -253,6 +263,8 @@ impl Plugin for AmphibiousPlayerPlugin {
             ground_height: 0.0,
             rapier_contact: RapierContact::default(),
             wall_candidates: Vec::new(),
+            drive_requested: Vec3::ZERO,
+            drive_blocks: Vec::new(),
             kcc_feedback_tick: 0,
             kcc_feedback_translation: [Vec3::ZERO; 2],
             kcc_contacts: Vec::new(),
@@ -310,7 +322,7 @@ pub fn configure_player_profile_with_motion(
     motion: crate::amphibious_locomotion::MotionProfile,
 ) {
     profile.controller.capsule_radius_m = RADIUS;
-    profile.controller.capsule_half_segment_m = WALK_HEIGHT * 0.5 - RADIUS;
+    profile.controller.capsule_half_segment_m = motion.standing_height_m * 0.5 - RADIUS;
     profile.controller.walk_speed_mps = motion.walk_speed_mps;
     profile.controller.sprint_multiplier = motion.sprint_speed_mps / motion.walk_speed_mps;
     profile.controller.jump_speed_mps = motion.jump_impulse_mps;
@@ -366,7 +378,8 @@ fn initialize(
 ) {
     if let Ok(transform) = player.single() {
         let profile = state.motion.profile();
-        state.motion = State::new(transform.translation - Vec3::Y * (WALK_HEIGHT * 0.5));
+        state.motion =
+            State::new(transform.translation - Vec3::Y * (profile.standing_height_m() * 0.5));
         state.motion.set_profile(profile);
         if let Some(water) = &surface.water {
             water
@@ -421,6 +434,8 @@ fn drive(
     >,
     mut camera: Query<&mut PlayerCameraRig, With<ForgePlayerCamera>>,
 ) {
+    state.drive_requested = Vec3::ZERO;
+    state.drive_blocks.clear();
     let Ok((transform, mut controller, mut motion)) = player.single_mut() else {
         return;
     };
@@ -440,15 +455,7 @@ fn drive(
         camera.toggle_mode(&profile.0.camera);
     }
     camera.apply_look(command.look_delta, &profile.0.camera);
-    if let Some(water) = &surface.water
-        && let Some(batch) = water.queries.latest()
-        && let Some(sample) = batch.values.get(water.slot as usize)
-    {
-        state.motion.water_h = sample.height;
-        state.water_query_step = batch.step;
-        state.water_query_time = batch.time;
-        state.water_query_position = batch.points[water.slot as usize];
-    }
+    update_water_query(&surface, &mut state);
     if state.backend_sync_pending() {
         state.wall_candidates.clear();
         freeze_player_controller(&mut controller, &mut motion, &mut snapshot);
@@ -487,8 +494,13 @@ fn drive(
                 .advance_without_water(time.timestep().as_secs_f32(), input)
         }
     };
-    let mut desired =
-        desired_anchor + Vec3::Y * half_height(state.collider_mode) - transform.translation;
+    let mut desired = desired_anchor
+        + Vec3::Y
+            * half_height(
+                state.collider_mode,
+                state.motion.profile().standing_height_m(),
+            )
+        - transform.translation;
     motion.horizontal_velocity = state.motion.velocity.with_y(0.0);
     motion.vertical_velocity_mps = state.motion.velocity.y;
     motion.grounded = state.motion.mode == Mode::Walk && state.motion.grounded;
@@ -496,12 +508,15 @@ fn drive(
         || motion.horizontal_velocity != Vec3::ZERO
         || motion.vertical_velocity_mps > 0.0
         || snapshot.sliding_down_slope;
+    let standing_height = state.motion.profile().standing_height_m();
+    state.drive_requested = desired;
     desired = supported_walk_drive(
         &mut state,
         &mut controller,
         &rapier,
         bindings.player_entity(),
         desired,
+        standing_height,
     );
     controller.translation = Some(desired);
     motion.fixed_tick = motion.fixed_tick.saturating_add(1);
@@ -516,6 +531,18 @@ fn drive(
     snapshot.camera_mode = camera.mode;
     snapshot.camera_yaw_radians = camera.yaw_radians;
     snapshot.camera_pitch_radians = camera.pitch_radians;
+}
+
+fn update_water_query(surface: &Surface, state: &mut AmphibiousPlayerState) {
+    if let Some(water) = &surface.water
+        && let Some(batch) = water.queries.latest()
+        && let Some(sample) = batch.values.get(water.slot as usize)
+    {
+        state.motion.water_h = sample.height;
+        state.water_query_step = batch.step;
+        state.water_query_time = batch.time;
+        state.water_query_position = batch.points[water.slot as usize];
+    }
 }
 
 #[allow(
@@ -554,17 +581,24 @@ fn resolve(
     };
     if finish_backend_sync(&mut state, &transform, &mut motion, &mut snapshot) {
         state.kcc_contacts.clear();
+        state.drive_blocks.clear();
+        state.drive_requested = Vec3::ZERO;
         return;
     }
     observe_kcc_contacts(&mut state, motion.fixed_tick, output);
     state.rapier_contact.grounded = motion.grounded;
     state.rapier_contact.sliding_down_slope = snapshot.sliding_down_slope;
-    let anchor = transform.translation - Vec3::Y * half_height(state.collider_mode);
+    let anchor = transform.translation
+        - Vec3::Y
+            * half_height(
+                state.collider_mode,
+                state.motion.profile().standing_height_m(),
+            );
     let Ok(terrain_ground) = surface.terrain.height_at(anchor.x, anchor.z) else {
         error!("Player left the canonical terrain bounds");
         return;
     };
-    let (ground, capsule_support) = resolve_ground_support(
+    let (ground, capsule_support, on_slope) = resolve_ground_support(
         &rapier,
         bindings.player_entity(),
         anchor,
@@ -582,39 +616,23 @@ fn resolve(
         anchor,
         ground,
         capsule_support,
-        collision_rise,
+        collision_rise || on_slope,
     );
     let before = state.motion.mode;
     state.motion.resolve(anchor, support);
     remember_grounded_wall_candidates(&mut state, &controller, output);
     state.ground_height = ground;
-    state.ladder_nearby = false;
-    state.ladder_climbing = false;
-    if before == Mode::Swim {
-        let climb_held = state.climb_held;
-        for ladder in &ladders {
-            let step =
-                state
-                    .motion
-                    .climb_ladder(time.timestep().as_secs_f32(), climb_held, *ladder);
-            if step != LadderStep::OutOfRange {
-                state.ladder_nearby = true;
-                state.ladder_climbing = step == LadderStep::Climbing;
-                if step == LadderStep::Completed {
-                    state.ladder_climbs += 1;
-                    state.ground_height = ladder.exit_anchor.y;
-                }
-                break;
-            }
-        }
-    }
+    resolve_ladder(&mut state, before, time.timestep().as_secs_f32(), &ladders);
     let after = state.motion.mode;
     if before != after {
         match after {
             Mode::Swim => state.swim_entries += 1,
             Mode::Walk => state.walk_returns += 1,
         }
-        *collider = Collider::capsule_y(half_height(after) - RADIUS, RADIUS);
+        *collider = Collider::capsule_y(
+            half_height(after, state.motion.profile().standing_height_m()) - RADIUS,
+            RADIUS,
+        );
         controller.autostep = (after == Mode::Walk).then_some(CharacterAutostep {
             max_height: CharacterLength::Absolute(0.4),
             min_width: CharacterLength::Absolute(profile.0.controller.min_step_width_m),
@@ -627,7 +645,11 @@ fn resolve(
             && let Some(handle) = bindings.mesh_handle()
             && let Some(mut mesh) = assets.get_mut(handle)
         {
-            *mesh = Capsule3d::new(RADIUS, 2.0 * (half_height(after) - RADIUS)).into();
+            *mesh = Capsule3d::new(
+                RADIUS,
+                2.0 * (half_height(after, state.motion.profile().standing_height_m()) - RADIUS),
+            )
+            .into();
         }
         state.collider_mode = after;
         // Rapier runs its KCC before copying changed Bevy transforms and collider
@@ -635,7 +657,8 @@ fn resolve(
         // before another sweep starts from the teleported/resized capsule.
         state.backend_sync = BackendSync::Pending;
     }
-    transform.translation = state.motion.position + Vec3::Y * half_height(after);
+    transform.translation = state.motion.position
+        + Vec3::Y * half_height(after, state.motion.profile().standing_height_m());
     motion.grounded = after == Mode::Walk && state.motion.grounded;
     motion.vertical_velocity_mps = state.motion.velocity.y;
     motion.horizontal_velocity = state.motion.velocity.with_y(0.0);
@@ -645,6 +668,31 @@ fn resolve(
     snapshot.horizontal_velocity = motion.horizontal_velocity;
 }
 
+fn resolve_ladder(
+    state: &mut AmphibiousPlayerState,
+    before: Mode,
+    timestep: f32,
+    ladders: &Query<&ClimbableLadder>,
+) {
+    state.ladder_nearby = false;
+    state.ladder_climbing = false;
+    if before == Mode::Swim {
+        let climb_held = state.climb_held;
+        for ladder in ladders {
+            let step = state.motion.climb_ladder(timestep, climb_held, *ladder);
+            if step != LadderStep::OutOfRange {
+                state.ladder_nearby = true;
+                state.ladder_climbing = step == LadderStep::Climbing;
+                if step == LadderStep::Completed {
+                    state.ladder_climbs += 1;
+                    state.ground_height = ladder.exit_anchor.y;
+                }
+                break;
+            }
+        }
+    }
+}
+
 fn resolve_ground_support(
     rapier: &ReadRapierContext,
     player_entity: Option<Entity>,
@@ -652,8 +700,9 @@ fn resolve_ground_support(
     terrain_ground: f32,
     mode: Mode,
     min_slope_slide_angle: f32,
-) -> (f32, bool) {
+) -> (f32, bool, bool) {
     let mut ground = terrain_ground;
+    let mut on_slope = false;
     let mut capsule_support = false;
     if let (Ok(context), Some(entity)) = (rapier.single(), player_entity) {
         let margin = if mode == Mode::Walk { 0.45 } else { 0.3 };
@@ -670,6 +719,9 @@ fn resolve_ground_support(
             ground = ground.max(hit.point.y);
             capsule_support = hit.time_of_impact > 0.0
                 && nearby_walkable_support(anchor, hit.point, hit.normal, min_slope_slide_angle);
+            // The centre ray measures point feet. Snapping a sphere to that
+            // height on an incline pushes it into the very face supporting it.
+            on_slope = capsule_support && hit.normal.y < 1.0 - 1e-6;
         }
         if mode == Mode::Walk && !capsule_support {
             // A vertical centre ray can miss a tread supporting the lower
@@ -681,7 +733,7 @@ fn resolve_ground_support(
                 nearby_lower_capsule_support(&context, entity, anchor, min_slope_slide_angle);
         }
     }
-    (ground, capsule_support)
+    (ground, capsule_support, on_slope)
 }
 
 fn nearby_lower_capsule_support(
@@ -749,12 +801,12 @@ fn walking_support(
     mut anchor: Vec3,
     ground: f32,
     capsule_support: bool,
-    collision_rise: bool,
+    preserve_contact_height: bool,
 ) -> (Vec3, f32) {
     // Normalize the flat contact skin to source feet. On slopes a capsule needs
     // more vertical clearance, so keep its collision-resolved anchor instead.
     let grounded_walk = source.mode == Mode::Walk && motion.grounded && source.velocity.y <= 0.0;
-    if grounded_walk && !collision_rise && (anchor.y - ground).abs() < 0.06 {
+    if grounded_walk && !preserve_contact_height && (anchor.y - ground).abs() < 0.06 {
         anchor.y = ground;
     }
     // Rapier's slide flag also includes intentional movement on walkable slopes.
@@ -829,6 +881,7 @@ fn supported_walk_drive(
     rapier: &ReadRapierContext,
     entity: Option<Entity>,
     desired: Vec3,
+    standing_height: f32,
 ) -> Vec3 {
     if state.motion.mode == Mode::Walk
         && state.motion.grounded
@@ -844,6 +897,8 @@ fn supported_walk_drive(
             controller,
             desired,
             &mut state.wall_candidates,
+            standing_height,
+            &mut state.drive_blocks,
         );
         if constrained.with_y(0.0).length_squared() <= 1.0e-10 {
             // Once every horizontal component is physically blocked, this is
@@ -900,6 +955,8 @@ fn constrain_wall_drive(
     controller: &KinematicCharacterController,
     desired: Vec3,
     candidates: &mut Vec<Entity>,
+    standing_height: f32,
+    confirmed: &mut Vec<(Entity, Vec3)>,
 ) -> Vec3 {
     if candidates.is_empty() {
         return desired;
@@ -908,28 +965,19 @@ fn constrain_wall_drive(
         return desired;
     };
     let horizontal = desired.with_y(0.0);
-    let mut normals = Vec::new();
     let base_filter = player_query_filter(context, controller, collider, entity);
     #[cfg(test)]
     let mut timer = WallGuardTimer::new();
-    candidates.retain(|target| {
+    let normals = retain_wall_normals(
+        context,
+        controller,
+        base_filter,
+        collider,
+        candidates,
+        horizontal,
         #[cfg(test)]
-        timer.cast();
-        if let Some(normal) = cast_wall_normal(
-            context,
-            controller,
-            base_filter,
-            collider,
-            *target,
-            Vec3::ZERO,
-            horizontal,
-        ) {
-            normals.push((*target, normal));
-            true
-        } else {
-            false
-        }
-    });
+        &mut timer,
+    );
     if normals.is_empty() {
         return desired;
     }
@@ -960,7 +1008,7 @@ fn constrain_wall_drive(
         }
         #[cfg(test)]
         timer.cast();
-        if cast_wall_normal(
+        if !wall_still_blocks(
             context,
             controller,
             base_filter,
@@ -968,9 +1016,7 @@ fn constrain_wall_drive(
             target,
             translation,
             horizontal,
-        )
-        .is_none()
-        {
+        ) {
             continue;
         }
         if controller.autostep.is_some() {
@@ -996,16 +1042,77 @@ fn constrain_wall_drive(
         }
         let entering = constrained.with_y(0.0).dot(normal);
         if entering < 0.0 {
+            // The same collider obstructed the sweep with stairs enabled, remained
+            // in the way after resolution and was not a recoverable step.
+            confirmed.push((target, normal));
             constrained -= normal * entering;
         }
     }
     if constrained.with_y(0.0).length_squared() > 1.0e-10 && constrained != desired {
         #[cfg(test)]
         timer.cast();
-        constrained =
-            supported_tangent_drive(context, controller, base_filter, collider, constrained);
+        constrained = supported_tangent_drive(
+            context,
+            controller,
+            base_filter,
+            collider,
+            constrained,
+            standing_height,
+        );
     }
     constrained
+}
+
+fn retain_wall_normals(
+    context: &RapierContext<'_>,
+    controller: &KinematicCharacterController,
+    filter: QueryFilter,
+    collider: &bevy_rapier3d::rapier::prelude::Collider,
+    candidates: &mut Vec<Entity>,
+    horizontal: Vec3,
+    #[cfg(test)] timer: &mut WallGuardTimer,
+) -> Vec<(Entity, Vec3)> {
+    let mut normals = Vec::new();
+    candidates.retain(|target| {
+        #[cfg(test)]
+        timer.cast();
+        if let Some(normal) = cast_wall_normal(
+            context,
+            controller,
+            filter,
+            collider,
+            *target,
+            Vec3::ZERO,
+            horizontal,
+        ) {
+            normals.push((*target, normal));
+            true
+        } else {
+            false
+        }
+    });
+    normals
+}
+
+fn wall_still_blocks(
+    context: &RapierContext<'_>,
+    controller: &KinematicCharacterController,
+    filter: QueryFilter,
+    collider: &bevy_rapier3d::rapier::prelude::Collider,
+    target: Entity,
+    translation: Vec3,
+    horizontal: Vec3,
+) -> bool {
+    cast_wall_normal(
+        context,
+        controller,
+        filter,
+        collider,
+        target,
+        translation,
+        horizontal,
+    )
+    .is_some()
 }
 
 #[cfg(test)]
@@ -1065,8 +1172,10 @@ fn supported_tangent_drive(
     filter: QueryFilter,
     collider: &bevy_rapier3d::rapier::prelude::Collider,
     desired: Vec3,
+    standing_height: f32,
 ) -> Vec3 {
-    let anchor = collider.position().translation - Vec3::Y * half_height(Mode::Walk);
+    let anchor =
+        collider.position().translation - Vec3::Y * half_height(Mode::Walk, standing_height);
     let Some((_, hit)) = context.cast_ray_and_get_normal(
         anchor + Vec3::Y * 0.45,
         Vec3::NEG_Y,
@@ -1228,9 +1337,9 @@ fn finish_backend_sync(
     true
 }
 
-const fn half_height(mode: Mode) -> f32 {
+const fn half_height(mode: Mode, standing_height: f32) -> f32 {
     match mode {
-        Mode::Walk => WALK_HEIGHT * 0.5,
+        Mode::Walk => standing_height * 0.5,
         Mode::Swim => SWIM_HEIGHT * 0.5,
     }
 }

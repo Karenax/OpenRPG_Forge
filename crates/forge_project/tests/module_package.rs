@@ -1185,6 +1185,7 @@ fn visual_binding(
     manifest: &ModulePackageManifest,
 ) -> forge_project::module_gameplay_visuals::GameplayVisualBinding {
     forge_project::module_gameplay_visuals::GameplayVisualBinding {
+        contact_anchor: None,
         animation: None,
         area_id: manifest.zones[0].area_id,
         entity_id: forge_core::EntityId::deterministic("manifest-visual-target"),
@@ -1660,4 +1661,71 @@ fn solar_clock_is_explicit_versioned_bounded_and_requires_live_programs() {
         value["environments"][0]["solar_clock"] = serde_json::Value::Null;
         assert!(ModulePackageManifest::from_bytes(&serde_json::to_vec(&value).unwrap()).is_err());
     }
+}
+
+#[test]
+fn optional_visual_contact_requires_api_29_including_null() {
+    use forge_project::module_gameplay_visuals::{VisualContactAnchor, VisualContactAnchorKind};
+    let (mut manifest, _) = visual_zone();
+    let mut binding = visual_binding(&manifest);
+    binding.contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Handle {
+            local_offset_m: forge_core::Vec3::ZERO,
+        },
+    });
+    manifest.gameplay_visuals.push(binding);
+    manifest.compatibility.module_api_version = 28;
+    assert!(matches!(
+        manifest.validate(),
+        Err(ModulePackageError::Compatibility)
+    ));
+    manifest.compatibility.module_api_version = 29;
+    let bytes = manifest.to_bytes().unwrap();
+    assert_eq!(ModulePackageManifest::from_bytes(&bytes).unwrap(), manifest);
+    let mut raw = serde_json::to_value(&manifest).unwrap();
+    raw["compatibility"]["module_api_version"] = serde_json::json!(28);
+    raw["gameplay_visuals"][0]["contact_anchor"] = serde_json::Value::Null;
+    assert!(matches!(
+        ModulePackageManifest::from_bytes(&serde_json::to_vec(&raw).unwrap()),
+        Err(ModulePackageError::Compatibility)
+    ));
+}
+
+#[test]
+fn old_module_rejects_null_contact_field_hidden_in_a_zone_archive() {
+    use forge_project::zone_authoring::session::{ZoneAction, ZoneRequest};
+    let (mut manifest, mut zone) = visual_zone();
+    let binding = visual_binding(&manifest);
+    let mut corrections = zone.head().corrections.clone();
+    corrections.gameplay_visuals = Some(vec![binding.clone()]);
+    zone.execute(&ZoneRequest {
+        command_id: forge_core::CommandId::deterministic("contact-null/set"),
+        expected_revision: zone.head().revision,
+        expected_hash: zone.head().content_hash().unwrap(),
+        action: ZoneAction::edit(corrections),
+    })
+    .unwrap();
+    manifest.gameplay_visuals = vec![binding];
+    manifest.compatibility.module_api_version = 28;
+    let archive = repin_archive(&mut manifest, &zone);
+    manifest
+        .validate_zone_archive(manifest.zones[0].area_id, &archive)
+        .unwrap();
+    let mut raw: serde_json::Value = serde_json::from_slice(&archive).unwrap();
+    raw["head"]["corrections"]["gameplay_visuals"][0]["contact_anchor"] = serde_json::Value::Null;
+    let bytes = serde_json::to_vec(&raw).unwrap();
+    let hash = bytes_sha256(&bytes);
+    manifest.zones[0].archive_sha256 = hash;
+    let file = manifest
+        .files
+        .iter_mut()
+        .find(|file| file.role == ModuleFileRole::ZoneArchive)
+        .unwrap();
+    file.bytes = u64::try_from(bytes.len()).unwrap();
+    file.sha256 = hash;
+    assert!(matches!(
+        manifest.validate_zone_archive(manifest.zones[0].area_id, &bytes),
+        Err(ModulePackageError::Compatibility)
+    ));
 }

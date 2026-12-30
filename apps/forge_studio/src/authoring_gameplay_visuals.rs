@@ -10,6 +10,7 @@ use forge_project::{
 use leptos::prelude::*;
 
 mod animation;
+mod contact;
 
 type Edit = Result<AuthoringRequest, String>;
 
@@ -120,6 +121,7 @@ pub(crate) fn GameplayVisualControls(
                     <VisualTransformControls draft=transform_draft on_preview=Callback::new(move |()|
                         send.run(prepare_transform(state.get_untracked(),&selected.get_untracked(),&transform_draft.get_untracked()))) />
                     <animation::AnimationControls state=state selected=selected current=current_binding send=send/>
+                    <contact::ContactControls state=state selected=selected current=current_binding send=send/>
                 </Show>
             </fieldset>
             <output aria-live="polite">{move ||status.get()}</output>
@@ -360,6 +362,7 @@ fn prepare(
         bindings.retain(|binding| binding.entity_id != entity);
         if let Some(asset) = asset {
             bindings.push(GameplayVisualBinding {
+                contact_anchor: None,
                 animation: None,
                 area_id: head.base.terrain.area_id,
                 entity_id: entity,

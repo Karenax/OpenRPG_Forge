@@ -464,7 +464,18 @@ fn story_content(
                 })
                 .and_then(|binding| binding.subtitle.as_deref())
                 .unwrap_or(&node.text);
-            let body = dialogue_body(text, &responses, *choice);
+            let mut body = dialogue_body(text, &responses, *choice);
+            if preferences.is_some_and(|prefs| {
+                prefs.get().narrative.mode != forge_core::player_preferences::NarrativeMode::Local
+            }) {
+                body.push('\n');
+                body.push_str(&forge_core::localization::text(
+                    language,
+                    "village.service.coop",
+                    &[],
+                    None,
+                ));
+            }
             let keys = if offer.choices.is_empty() {
                 "Entrée ou Échap pour fermer"
             } else {

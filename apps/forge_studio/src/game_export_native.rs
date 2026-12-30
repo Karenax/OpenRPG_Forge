@@ -63,15 +63,8 @@ where
     request.validate()?;
     let plan = host.game_export_plan(request.project_id, request.expected_workspace_hash)?;
     let (kit, kit_hash) = load_kit()?;
-    let capacity = plan
-        .game
-        .configuration()
-        .max_cooperative_places
-        .map(usize::from)
-        .or_else(|| request.local_cooperative.then_some(2));
-    if capacity.is_some() && !kit.supports_local_cooperation() {
-        return Err("Cette version du Studio ne peut pas exporter la coopération locale.".into());
-    }
+    let capacity =
+        cooperative_capacity(plan.game.configuration(), request.local_cooperative, &kit)?;
     let (scope, module_rights) = export_rights(&kit, request.redistributable)?;
     let presentation = load_presentation(plan.game.configuration())?;
     manifest::safe_chain(output_root)?;
@@ -92,6 +85,9 @@ where
                 request.expected_workspace_hash,
             )?;
             choose_primary(&mut snapshot)?;
+            if capacity.is_some() {
+                reject_cooperative_followers(&snapshot)?;
+            }
             if let Some(places) = capacity.filter(|_| selection.module_id == entry.module_id) {
                 validate_cooperative_entry(&snapshot, entry.area_id, places)?;
             }
@@ -160,6 +156,21 @@ where
     }
 }
 
+fn cooperative_capacity(
+    configuration: &forge_project::workspace::launcher::GameConfiguration,
+    local_cooperative: bool,
+    kit: &VerifiedGameKit,
+) -> Result<Option<usize>, String> {
+    let capacity = configuration
+        .max_cooperative_places
+        .map(usize::from)
+        .or_else(|| local_cooperative.then_some(2));
+    if capacity.is_some() && !kit.supports_local_cooperation() {
+        return Err("Cette version du Studio ne peut pas exporter la coopération locale.".into());
+    }
+    Ok(capacity)
+}
+
 fn export_rights(
     kit: &VerifiedGameKit,
     redistributable: bool,
@@ -172,6 +183,23 @@ fn export_rights(
     } else {
         Ok((Rights::PrivateLocalOnly, ModuleRights::PrivateLocalOnly))
     }
+}
+
+fn reject_cooperative_followers(snapshot: &ModuleExportSnapshot) -> Result<(), String> {
+    for zone in &snapshot.zones {
+        let archive = ZoneEditSession::from_archive_bytes(&zone.bytes)?;
+        if archive
+            .head()
+            .corrections
+            .gameplay
+            .as_deref()
+            .and_then(|document| document.simulation.as_ref())
+            .is_some_and(|simulation| !simulation.player_followers.is_empty())
+        {
+            return Err("Le suivi du joueur est disponible en solo. Désactivez-le pour exporter en coopération.".into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_cooperative_entry(
@@ -504,5 +532,42 @@ mod tests {
 
         snapshot.zones[0].head_hash = bytes_sha256(b"changed zone head");
         assert!(revalidate_snapshot(&mut snapshot, normalized_hash).is_err());
+
+        assert!(reject_cooperative_followers(&snapshot).is_ok());
+        let mut document = second
+            .head()
+            .corrections
+            .gameplay
+            .as_deref()
+            .unwrap()
+            .clone();
+        let mut companion = document.actor(document.player).unwrap().clone();
+        companion.id = EntityId::deterministic("native-game-export-follower");
+        companion.name = "Compagnon".into();
+        companion.role = forge_gameplay::ActorRole::Friendly;
+        let companion_id = companion.id;
+        document.actors.push(companion);
+        let mut simulation = forge_gameplay::SimulationDefinition::default();
+        simulation.player_followers.insert(
+            companion_id,
+            forge_gameplay::PlayerFollowPolicy {
+                version: 1,
+                stop_distance_m: 1.5,
+            },
+        );
+        document = document
+            .with_simulation_definition(Some(simulation))
+            .unwrap();
+        let edit = second
+            .head()
+            .prepare_gameplay(
+                Some(document),
+                CommandId::deterministic("native-game-export-follow"),
+            )
+            .unwrap();
+        second.execute(&edit).unwrap();
+        snapshot.zones[1] = archive(&second);
+        let error = reject_cooperative_followers(&snapshot).unwrap_err();
+        assert!(error.contains("suivi du joueur") && error.contains("coopération"));
     }
 }

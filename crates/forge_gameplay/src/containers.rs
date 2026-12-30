@@ -27,6 +27,26 @@ pub struct ContainerState {
     pub locked: bool,
 }
 
+/// A current, access-checked snapshot for a loot or container presentation.
+/// A snapshot does not reserve anything: each command still checks the live state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerContentView {
+    pub object: EntityId,
+    pub name: String,
+    pub carried_units: u64,
+    pub capacity_units: u32,
+    pub items: Vec<ContainerContentItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerContentItem {
+    pub item: EntityId,
+    pub name: String,
+    pub quantity: u32,
+    /// The largest quantity currently fitting in both the bag and the stack.
+    pub transferable: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferDirection {
@@ -147,6 +167,16 @@ pub(crate) fn transfer_units(
 }
 
 impl GameplayDocument {
+    /// Explicit source of a corpse container, never inferred from its name or mesh.
+    #[must_use]
+    pub fn corpse_source(&self, object: EntityId) -> Option<EntityId> {
+        self.simulation
+            .as_ref()?
+            .corpse_sources
+            .get(&object)
+            .copied()
+    }
+
     /// Catalog edits preserve stable IDs and validate every authored reference and stack.
     pub fn with_item_definition(
         &self,
@@ -233,12 +263,85 @@ impl GameplayDocument {
 }
 
 impl GameSession {
+    /// Refuses to disclose contents when the source is inaccessible or locked.
+    pub fn container_content_view(
+        &self,
+        actor: EntityId,
+        object: EntityId,
+    ) -> Result<ContainerContentView, GameplayError> {
+        let definition = self
+            .document
+            .container_definition(object)
+            .ok_or_else(|| refused("object is not a container"))?;
+        let container = self.available_container(&self.state, actor, object)?;
+        if container.locked {
+            return Err(refused("container is locked"));
+        }
+        let owner = self
+            .state
+            .actors
+            .get(&actor)
+            .ok_or_else(|| GameplayError::MissingReference(actor.to_string()))?;
+        if definition
+            .key
+            .is_some_and(|key| owner.inventory.get(&key).copied().unwrap_or(0) == 0)
+        {
+            return Err(refused("container key is missing"));
+        }
+        let capacity = self
+            .document
+            .actor(actor)
+            .ok_or_else(|| GameplayError::MissingReference(actor.to_string()))?
+            .inventory_capacity;
+        let carried_units: u64 = owner
+            .inventory
+            .values()
+            .map(|&quantity| u64::from(quantity))
+            .sum();
+        let free = u64::from(capacity).saturating_sub(carried_units);
+        let mut items = Vec::with_capacity(container.items.len());
+        for (&item, &quantity) in &container.items {
+            let entry = self
+                .document
+                .item(item)
+                .ok_or_else(|| GameplayError::MissingReference(item.to_string()))?;
+            let stack_free = entry
+                .max_stack
+                .saturating_sub(owner.inventory.get(&item).copied().unwrap_or(0));
+            let transferable = u32::try_from(u64::from(quantity.min(stack_free)).min(free))
+                .map_err(|_| refused("container capacity overflow"))?;
+            items.push(ContainerContentItem {
+                item,
+                name: entry.name.clone(),
+                quantity,
+                transferable,
+            });
+        }
+        Ok(ContainerContentView {
+            object,
+            name: self
+                .document
+                .object(object)
+                .ok_or_else(|| GameplayError::MissingReference(object.to_string()))?
+                .name
+                .clone(),
+            carried_units,
+            capacity_units: capacity,
+            items,
+        })
+    }
+
     fn available_container<'a>(
         &self,
         state: &'a GameState,
         actor: EntityId,
         object: EntityId,
     ) -> Result<&'a ContainerState, GameplayError> {
+        if let Some(source) = self.document.corpse_source(object)
+            && self.rescue_phase(source) != Some(crate::RescuePhase::Dead)
+        {
+            return Err(refused("corpse is not available"));
+        }
         let current = state
             .objects
             .get(&object)
@@ -273,6 +376,19 @@ impl GameSession {
             .ok_or_else(|| refused("object is not a container"))?;
         if self.available_container(state, actor, object)?.locked {
             return Err(refused("container is locked"));
+        }
+        // The key is an access credential, not just an unlock token. Recheck it
+        // at commit time because the actor may have lost it while the view was open.
+        if definition.key.is_some_and(|key| {
+            state
+                .actors
+                .get(&actor)
+                .and_then(|owner| owner.inventory.get(&key))
+                .copied()
+                .unwrap_or(0)
+                == 0
+        }) {
+            return Err(refused("container key is missing"));
         }
         if direction == TransferDirection::Put && !definition.accepts(item) {
             return Err(refused("item excluded by container filter"));
@@ -388,6 +504,12 @@ impl GameSession {
         if container.locked {
             return actions;
         }
+        if definition
+            .key
+            .is_some_and(|key| actor_state.inventory.get(&key).copied().unwrap_or(0) == 0)
+        {
+            return actions;
+        }
         for (source, destination, capacity, direction) in [
             (
                 &container.items,
@@ -460,7 +582,13 @@ impl GameSession {
         let Some(actor_state) = self.state.actors.get(&actor) else {
             return actions;
         };
-        if container.locked {
+        if container.locked
+            || self
+                .document
+                .container_definition(object)
+                .and_then(|definition| definition.key)
+                .is_some_and(|key| actor_state.inventory.get(&key).copied().unwrap_or(0) == 0)
+        {
             return actions;
         }
         let mut offered: BTreeSet<_> = actions
@@ -535,6 +663,11 @@ impl GameSession {
         let definition = self.document.container_definition(object)?;
         let state = self.state.objects.get(&object)?.container.as_ref()?;
         let name = &self.document.object(object)?.name;
+        if let Some(source) = self.document.corpse_source(object)
+            && self.rescue_phase(source) != Some(crate::RescuePhase::Dead)
+        {
+            return Some(format!("{name} · indisponible"));
+        }
         if state.locked {
             return Some(format!("{name} · verrouillé, clé requise"));
         }

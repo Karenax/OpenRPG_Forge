@@ -68,6 +68,11 @@ enum Step {
         action: GameAction,
         timeout_s: u32,
     },
+    /// A qualification-only out-of-range request; never changes the game rules.
+    RefusedDoorOutOfRange {
+        door: forge_core::EntityId,
+        timeout_s: u32,
+    },
     Save {
         timeout_s: u32,
     },
@@ -127,6 +132,7 @@ impl Step {
             | Self::MoveTo { timeout_s, .. }
             | Self::Passage { timeout_s, .. }
             | Self::Action { timeout_s, .. }
+            | Self::RefusedDoorOutOfRange { timeout_s, .. }
             | Self::Save { timeout_s }
             | Self::ResumeNextLaunch { timeout_s, .. }
             | Self::Capture { timeout_s, .. }
@@ -147,6 +153,11 @@ struct Scenario {
     step_started: Instant,
     step: usize,
     step_ticks: u32,
+    motion_start_frame: Option<u32>,
+    motion_start_tick: Option<u64>,
+    motion_waiting_fixed_ticks: u32,
+    motion_submitted_fixed_ticks: u32,
+    motion_last_submitted_sequence: Option<u64>,
     submitted: bool,
     command_sequence: u64,
     expected_command: Option<NativeGameplayCommand>,
@@ -193,6 +204,9 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
         return Err("Scenario archive differs from native launch".into());
     }
     if markers_only {
+        if std::env::var_os("FORGE_GAME_VISUAL_CONTACTS").is_some_and(|value| value == "1") {
+            return Err("Visual contact qualification requires frame observations".into());
+        }
         sink.use_scenario_markers_only();
     }
     let output = PathBuf::from(
@@ -220,6 +234,11 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
         step_started: now,
         step: 0,
         step_ticks: 0,
+        motion_start_frame: None,
+        motion_start_tick: None,
+        motion_waiting_fixed_ticks: 0,
+        motion_submitted_fixed_ticks: 0,
+        motion_last_submitted_sequence: None,
         submitted: false,
         command_sequence: 0,
         expected_command: None,
@@ -362,11 +381,13 @@ fn drive(world: &mut World) {
             Ok(true) => {
                 let step = serde_json::to_value(&scenario.plan.steps[scenario.step])
                     .unwrap_or(serde_json::Value::Null);
-                if let Err(error) = world.resource_mut::<ObservationSink>().scenario(
+                let timing = scenario_timing(world, &scenario);
+                if let Err(error) = world.resource_mut::<ObservationSink>().scenario_timed(
                     scenario.hash,
                     scenario.step,
                     "completed",
                     &step,
+                    Some(&timing),
                 ) {
                     fail(world, &mut scenario, &error);
                     return;
@@ -378,6 +399,11 @@ fn drive(world: &mut World) {
                 scenario.expected_camera_sequence = None;
                 scenario.expected_graphics_sequence = None;
                 scenario.step_ticks = 0;
+                scenario.motion_start_frame = None;
+                scenario.motion_start_tick = None;
+                scenario.motion_waiting_fixed_ticks = 0;
+                scenario.motion_submitted_fixed_ticks = 0;
+                scenario.motion_last_submitted_sequence = None;
                 scenario.captured = false;
                 scenario.step_started = Instant::now();
                 if scenario.step == scenario.plan.steps.len() {
@@ -543,7 +569,10 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
             ticks,
             ..
         } => {
+            observe_motion_start(world, scenario);
             if !world.resource::<GameplayRuntime>().is_ready() {
+                scenario.motion_waiting_fixed_ticks =
+                    scenario.motion_waiting_fixed_ticks.saturating_add(1);
                 return Ok(false);
             }
             if scenario.step_ticks >= ticks {
@@ -563,7 +592,10 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                 jump: jump && scenario.step_ticks == 0,
                 toggle_camera: false,
             };
-            submit_input(world, scenario, command)?;
+            let sequence = submit_input(world, scenario, command)?;
+            scenario.motion_submitted_fixed_ticks =
+                scenario.motion_submitted_fixed_ticks.saturating_add(1);
+            scenario.motion_last_submitted_sequence = Some(sequence);
             scenario.step_ticks += 1;
             Ok(false)
         }
@@ -628,7 +660,10 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
             sprint,
             ..
         } => {
+            observe_motion_start(world, scenario);
             if !world.resource::<GameplayRuntime>().is_ready() {
+                scenario.motion_waiting_fixed_ticks =
+                    scenario.motion_waiting_fixed_ticks.saturating_add(1);
                 return Ok(false);
             }
             let player = world.resource::<PlayerRuntimeSnapshot>();
@@ -651,7 +686,7 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
             // The real controller normalizes non-zero axes. Near the target,
             // use one fixed-tick pulse then brake fully before the next pulse.
             let axis = move_to_axis(near, player.horizontal_velocity.length());
-            submit_input(
+            let sequence = submit_input(
                 world,
                 scenario,
                 PlayerControlCommand {
@@ -661,9 +696,36 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                     ..default()
                 },
             )?;
+            scenario.motion_submitted_fixed_ticks =
+                scenario.motion_submitted_fixed_ticks.saturating_add(1);
+            scenario.motion_last_submitted_sequence = Some(sequence);
             Ok(false)
         }
         Step::Passage { door, expect, .. } => route::drive(world, scenario, door, expect),
+        Step::RefusedDoorOutOfRange { door, .. } => {
+            let action = GameAction::SetDoor {
+                object: door,
+                open: true,
+            };
+            if !scenario.submitted {
+                let runtime = world.resource::<GameplayRuntime>();
+                if !runtime.is_ready() {
+                    return Ok(false);
+                }
+                let state = runtime.session().state();
+                let current = state
+                    .objects
+                    .get(&door)
+                    .ok_or("Qualification door absent")?;
+                if current.open || current.destroyed || current.in_motion {
+                    return Err("Qualification requires a closed, intact stationary door".into());
+                }
+                scenario.action_sequence = state.sequence;
+                send_command(world, scenario, NativeGameplayCommand::Action(action))?;
+                return Ok(false);
+            }
+            check_refused_door(world, scenario, door)
+        }
         Step::Action { action, .. } => {
             if !scenario.submitted {
                 if !world.resource::<GameplayRuntime>().is_ready() {
@@ -688,7 +750,9 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                 .resource_mut::<PendingPlayerControlCommand>()
                 .cancel_input();
             if !scenario.submitted {
-                if world.resource::<GameplayRuntime>().save_bytes().is_err() {
+                let runtime = world.resource::<GameplayRuntime>();
+                let storage = world.resource::<super::storage::GameStorage>();
+                if !checkpoint_ready(runtime, storage.linked().is_some(), storage.blocked()) {
                     return Ok(false);
                 }
                 send_command(world, scenario, NativeGameplayCommand::Save)?;
@@ -870,6 +934,21 @@ fn move_to_axis(near: bool, speed: f32) -> Vec2 {
         Vec2::Y
     }
 }
+// A linked resident with transferred inventory is deliberately not a valid
+// standalone save. The real linked Save still performs all ledger validation.
+fn checkpoint_ready(runtime: &GameplayRuntime, linked: bool, blocked: bool) -> bool {
+    if blocked {
+        return false;
+    }
+    if !linked {
+        return runtime.save_bytes().is_ok();
+    }
+    let state = runtime.session().state();
+    runtime.ensure_checkpoint_ready().is_ok()
+        && !state.requires_physics_revalidation
+        && !state.objects.values().any(|object| object.in_motion)
+}
+
 fn send_command(
     world: &mut World,
     scenario: &mut Scenario,
@@ -920,14 +999,75 @@ fn check_action(world: &World, scenario: &Scenario, action: &GameAction) -> Resu
     {
         completion.as_ref().map_err(Clone::clone)?;
     }
-    Ok(runtime
-        .session()
-        .state()
-        .receipts
-        .last()
-        .is_some_and(|receipt| {
-            receipt.sequence > scenario.action_sequence && matches(&receipt.request)
-        }))
+    Ok(action_receipt_matches(
+        runtime.session(),
+        scenario.action_sequence,
+        matches,
+    ))
+}
+
+fn check_refused_door(
+    world: &World,
+    scenario: &Scenario,
+    door: forge_core::EntityId,
+) -> Result<bool, String> {
+    if !check_command(world, scenario)? {
+        return Ok(false);
+    }
+    let runtime = world.resource::<GameplayRuntime>();
+    let Some((request, result)) = world.resource::<CommandResult>().completed_action.as_ref()
+    else {
+        return Ok(false);
+    };
+    if Some(request.command_id) != scenario.expected_action
+        || request.expected_sequence != scenario.action_sequence
+        || request.actor != runtime.session().document().player
+        || request.action
+            != (GameAction::SetDoor {
+                object: door,
+                open: true,
+            })
+    {
+        return Err("Qualification refusal belongs to another request".into());
+    }
+    if result.as_ref().err().map(String::as_str) != Some("action refused: target out of range") {
+        return Err("Qualification expected the actual out-of-range refusal".into());
+    }
+    let state = runtime.session().state();
+    let current = state
+        .objects
+        .get(&door)
+        .ok_or("Qualification door absent")?;
+    if state.sequence != scenario.action_sequence
+        || current.open
+        || current.destroyed
+        || current.in_motion
+    {
+        return Err("Qualification refusal changed the door or action sequence".into());
+    }
+    Ok(true)
+}
+
+fn action_receipt_matches(
+    session: &forge_gameplay::GameSession,
+    base: u64,
+    matches: impl Fn(&GameRequest) -> bool,
+) -> bool {
+    let Some((last, previous)) = session.state().receipts.split_last() else {
+        return false;
+    };
+    let expected = |receipt: &forge_gameplay::GameReceipt| {
+        receipt.sequence.checked_sub(1) == Some(base) && matches(&receipt.request)
+    };
+    // Skipping can synchronously commit a second receipt. Only look one
+    // entry back, and only for the exact finale caused by that termination.
+    expected(last)
+        || previous.last().is_some_and(|skip| {
+            expected(skip)
+                && matches!(skip.request.action, GameAction::SkipCinematic)
+                && last.sequence.checked_sub(1) == Some(skip.sequence)
+                && !session.finale_events(&skip.events).is_empty()
+        })
 }
 fn set_camera(
     world: &mut World,
@@ -965,6 +1105,29 @@ fn set_camera(
     Ok(false)
 }
 
+fn observe_motion_start(world: &World, scenario: &mut Scenario) {
+    if scenario.motion_start_tick.is_none() {
+        scenario.motion_start_frame = world
+            .get_resource::<bevy::diagnostic::FrameCount>()
+            .map(|frame| frame.0);
+        scenario.motion_start_tick =
+            Some(world.resource::<GameplayRuntime>().session().state().tick);
+    }
+}
+
+fn scenario_timing(world: &World, scenario: &Scenario) -> serde_json::Value {
+    serde_json::json!({
+        "frame": world.get_resource::<bevy::diagnostic::FrameCount>().map(|frame| frame.0),
+        "game_tick": world.resource::<GameplayRuntime>().session().state().tick,
+        "motion_start_frame": scenario.motion_start_frame,
+        "motion_start_tick": scenario.motion_start_tick,
+        "motion_waiting_fixed_ticks": scenario.motion_waiting_fixed_ticks,
+        "motion_submitted_fixed_ticks": scenario.motion_submitted_fixed_ticks,
+        "motion_last_submitted_sequence": scenario.motion_last_submitted_sequence,
+        "last_applied_sequence": world.get_resource::<PlayerRuntimeSnapshot>().and_then(|snapshot| snapshot.last_applied_sequence),
+    })
+}
+
 fn submit_input(
     world: &mut World,
     scenario: &mut Scenario,
@@ -975,7 +1138,8 @@ fn submit_input(
         .submit(command)
         .map_err(|e| e.to_string())?;
     if !scenario.submitted {
-        world.resource_mut::<ObservationSink>().scenario(scenario.hash, scenario.step, "input_submitted", &serde_json::json!({"submitted_sequence":submitted,"move_axis":command.move_axis.to_array(),"look_delta":command.look_delta.to_array()}))?;
+        let timing = scenario_timing(world, scenario);
+        world.resource_mut::<ObservationSink>().scenario_timed(scenario.hash, scenario.step, "input_submitted", &serde_json::json!({"submitted_sequence":submitted,"move_axis":command.move_axis.to_array(),"look_delta":command.look_delta.to_array()}), Some(&timing))?;
         scenario.submitted = true;
     }
     Ok(submitted)
@@ -1213,6 +1377,11 @@ mod tests {
             step_started: now,
             step: 0,
             step_ticks: 0,
+            motion_start_frame: None,
+            motion_start_tick: None,
+            motion_waiting_fixed_ticks: 0,
+            motion_submitted_fixed_ticks: 0,
+            motion_last_submitted_sequence: None,
             submitted: false,
             command_sequence: 0,
             expected_command: None,
@@ -1283,10 +1452,10 @@ mod tests {
                 water_contact: false,
             },
         );
-        runtime.feedback = match &result {
-            Ok(receipt) => format!("Action acceptée · étape {}", receipt.sequence),
-            Err(error) => error.to_string(),
-        };
+        match &result {
+            Ok(receipt) => runtime.acknowledge_action(receipt.sequence, true),
+            Err(error) => runtime.report_interaction_error(error.to_string()),
+        }
         if result.is_err() {
             assert_eq!(runtime.session.state(), &before);
         }
@@ -1295,6 +1464,77 @@ mod tests {
             request,
             result.map(|_| ()).map_err(|error| error.to_string()),
         )
+    }
+
+    #[test]
+    fn distant_door_refusal_is_real_and_bound_to_the_exact_request() {
+        let directory = super::super::tests::Directory::new();
+        let (_, mut document) = super::super::tests::fixture();
+        document.actors[0].position.z = -9.0;
+        let door = document.objects[0].id;
+        let storage = super::super::storage::GameStorage::open(&directory.root, &document).unwrap();
+        let mut runtime =
+            GameplayRuntime::new(document, ContentHash::from_bytes([4; 32]), None, false).unwrap();
+        runtime.set_enabled(true);
+        let mut app = App::new();
+        app.insert_resource(runtime)
+            .insert_resource(storage)
+            .insert_resource(super::super::NativeGameplayUi {
+                open: false,
+                feedback: String::new(),
+                last_view: None,
+                recovery: None,
+            })
+            .init_resource::<CommandResult>()
+            .add_message::<NativeGameplayCommand>()
+            .add_message::<bevy::app::AppExit>()
+            .add_systems(Update, super::super::process_commands);
+        let action = GameAction::SetDoor {
+            object: door,
+            open: true,
+        };
+        let mut scenario = action_scenario(&action);
+        send_command(
+            app.world_mut(),
+            &mut scenario,
+            NativeGameplayCommand::Action(action.clone()),
+        )
+        .unwrap();
+        app.update();
+        assert_eq!(check_refused_door(app.world(), &scenario, door), Ok(false));
+        let (_, refusal) = resolve_queued_action(&mut app, false);
+        assert_eq!(refusal.unwrap_err(), "action refused: target out of range");
+        app.update();
+        assert_eq!(check_refused_door(app.world(), &scenario, door), Ok(true));
+        let other = forge_core::EntityId::deterministic("different-door");
+        assert!(check_refused_door(app.world(), &scenario, other).is_err());
+        {
+            let mut command_result = app.world_mut().resource_mut::<CommandResult>();
+            command_result.completed_action.as_mut().unwrap().1 = Ok(());
+        }
+        assert!(check_refused_door(app.world(), &scenario, door).is_err());
+    }
+
+    #[test]
+    fn door_occlusion_is_not_misreported_as_range_refusal() {
+        let (_, document) = super::super::tests::fixture();
+        let source = ContentHash::from_bytes([4; 32]);
+        let mut game = forge_gameplay::GameSession::new(document.clone(), source).unwrap();
+        let before = game.state().clone();
+        let request = GameRequest {
+            command_id: CommandId::deterministic("qualification/occlusion"),
+            expected_sequence: before.sequence,
+            actor: document.player,
+            action: GameAction::SetDoor {
+                object: document.objects[0].id,
+                open: true,
+            },
+        };
+        let error = game
+            .execute(&request, ActionObservation::default())
+            .unwrap_err();
+        assert_eq!(error.to_string(), "action refused: target is occluded");
+        assert_eq!(&before, game.state());
     }
 
     #[test]
@@ -1415,6 +1655,74 @@ mod tests {
     }
 
     #[test]
+    fn native_scenario_skip_acknowledges_only_its_immediate_finale() {
+        use forge_core::EntityId;
+        use forge_gameplay::{
+            CinematicCue, CinematicDefinition, GameSession, ScriptDefinition, ScriptInstruction,
+            ScriptOperation, ScriptPermissions,
+        };
+        let (_, document) = super::super::tests::fixture();
+        let sequence = EntityId::deterministic("scenario/sequence");
+        let script = EntityId::deterministic("scenario/finale");
+        let document = document
+            .with_script_definition(ScriptDefinition {
+                id: script,
+                name: "Ouverture".into(),
+                permissions: ScriptPermissions {
+                    read_variables: default(),
+                    write_variables: default(),
+                    doors: default(),
+                },
+                steps: vec![ScriptInstruction {
+                    id: EntityId::deterministic("scenario/message"),
+                    operation: ScriptOperation::Message {
+                        text: "Le marché est ouvert.".into(),
+                    },
+                }],
+            })
+            .unwrap()
+            .with_cinematic_definition(CinematicDefinition {
+                id: sequence,
+                name: "Arrivée".into(),
+                finish_script: Some(script),
+                cues: vec![CinematicCue {
+                    id: EntityId::deterministic("scenario/cue"),
+                    duration_ms: 1000,
+                    speaker: None,
+                    text: Some("Le marché".into()),
+                    camera: None,
+                }],
+            })
+            .unwrap();
+        let mut game = GameSession::new(document, ContentHash::from_bytes([4; 32])).unwrap();
+        let execute = |game: &mut GameSession, action| {
+            let request = GameRequest {
+                command_id: CommandId::deterministic(format!("scenario/{}", game.state().sequence)),
+                actor: game.document().player,
+                action,
+                expected_sequence: game.state().sequence,
+            };
+            game.execute(
+                &request,
+                ActionObservation {
+                    line_of_sight: true,
+                    ..default()
+                },
+            )
+            .unwrap();
+            request
+        };
+        let start = execute(&mut game, GameAction::StartCinematic { sequence });
+        let skip = execute(&mut game, GameAction::SkipCinematic);
+        assert_eq!(game.state().sequence, 3);
+        assert!(action_receipt_matches(&game, 1, |r| r == &skip));
+        assert!(!action_receipt_matches(&game, 0, |r| r == &start));
+        assert!(!action_receipt_matches(&game, 2, |r| r == &skip));
+        execute(&mut game, GameAction::StartCinematic { sequence });
+        assert!(!action_receipt_matches(&game, 1, |r| r == &skip));
+    }
+
+    #[test]
     fn native_scenario_action_refuses_concurrent_identical_or_different_commands() {
         for identical in [false, true] {
             let directory = super::super::tests::Directory::new();
@@ -1510,6 +1818,87 @@ mod tests {
             set_camera(world, &mut scenario, PlayerCameraMode::FirstPerson),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn movement_observation_counts_waits_and_keeps_historical_detail() {
+        let directory = super::super::tests::Directory::new();
+        let (mut app, mut scenario, _) = action_app(&directory);
+        let path = directory.root.join("movement-observations.jsonl");
+        let hash = ContentHash::from_bytes([4; 32]);
+        app.insert_resource(ObservationSink::new(&path, hash, hash, hash).unwrap())
+            .insert_resource(bevy::diagnostic::FrameCount(55))
+            .init_resource::<crate::PlayerInputFocus>()
+            .init_resource::<PendingPlayerControlCommand>();
+        scenario.plan.steps = vec![
+            Step::Move {
+                axis: [0.06, 0.0],
+                look_delta: [0.0, 0.0],
+                sprint: false,
+                jump: false,
+                ticks: 2,
+                timeout_s: 10,
+            },
+            Step::Exit,
+        ];
+        scenario.submitted = false;
+        app.insert_resource(scenario);
+        app.world_mut()
+            .resource_mut::<GameplayRuntime>()
+            .set_enabled(false);
+        drive(app.world_mut());
+        drive(app.world_mut());
+        assert_eq!(
+            app.world()
+                .resource::<Scenario>()
+                .motion_waiting_fixed_ticks,
+            2
+        );
+        assert_eq!(app.world().resource::<Scenario>().step_ticks, 0);
+        app.world_mut()
+            .resource_mut::<GameplayRuntime>()
+            .set_enabled(true);
+        app.world_mut()
+            .resource_mut::<bevy::diagnostic::FrameCount>()
+            .0 = 56;
+        drive(app.world_mut());
+        app.world_mut()
+            .resource_mut::<PendingPlayerControlCommand>()
+            .drain_tick();
+        drive(app.world_mut());
+        app.world_mut()
+            .resource_mut::<PendingPlayerControlCommand>()
+            .drain_tick();
+        app.world_mut()
+            .resource_mut::<bevy::diagnostic::FrameCount>()
+            .0 = 57;
+        drive(app.world_mut());
+        assert_eq!(app.world().resource::<Scenario>().step, 1);
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["status"], "input_submitted");
+        assert_eq!(rows[0]["qualification_timing"]["frame"], 56);
+        assert_eq!(rows[0]["qualification_timing"]["motion_start_frame"], 55);
+        assert_eq!(rows[1]["status"], "completed");
+        assert_eq!(rows[1]["qualification_timing"]["frame"], 57);
+        assert_eq!(
+            rows[1]["qualification_timing"]["motion_waiting_fixed_ticks"],
+            2
+        );
+        assert_eq!(
+            rows[1]["qualification_timing"]["motion_submitted_fixed_ticks"],
+            2
+        );
+        assert_eq!(
+            rows[1]["qualification_timing"]["motion_last_submitted_sequence"],
+            2
+        );
+        assert!(serde_json::from_value::<Step>(rows[1]["detail"].clone()).is_ok());
+        assert_eq!(rows[1]["version"], 1);
     }
 
     #[test]
@@ -1688,6 +2077,70 @@ mod tests {
     }
 
     #[test]
+    fn linked_transferred_inventory_can_reach_real_checkpoint_validation() {
+        use crate::native_gameplay::solo_passage::tests::rules;
+        use forge_core::EntityId;
+        use forge_gameplay::{
+            ActionObservation, GameAction, GameRequest, GameSession, ItemDefinition,
+            ObjectDefinition, ObjectKind, ObjectPhysics, linked_solo::Decision,
+        };
+        let mut rules = rules();
+        let item = EntityId::deterministic("scenario/linked-proof");
+        let pickup = EntityId::deterministic("scenario/linked-pickup");
+        let definition = ItemDefinition {
+            id: item,
+            name: "Preuve".into(),
+            max_stack: 1,
+            rules: None,
+        };
+        rules.from.items.push(definition.clone());
+        rules.to.items.push(definition);
+        rules.from.objects.push(ObjectDefinition {
+            id: pickup,
+            name: "Preuve".into(),
+            position: rules.from.actors[0].position,
+            kind: ObjectKind::Pickup { item, quantity: 1 },
+            physics: ObjectPhysics::default(),
+        });
+        let mut entry = GameSession::new(rules.from.clone(), rules.scope.entry_head).unwrap();
+        entry
+            .execute(
+                &GameRequest {
+                    command_id: CommandId::deterministic("scenario/pickup"),
+                    expected_sequence: 0,
+                    actor: rules.from.player,
+                    action: GameAction::Pickup { object: pickup },
+                },
+                ActionObservation {
+                    line_of_sight: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let saved = rules.checkpoint(entry).unwrap();
+        let crossing = rules.prepare(&saved).unwrap();
+        let Decision::Commit(committed) = rules.plan(&saved, &crossing, |_, _| Ok(())).unwrap()
+        else {
+            panic!("expected a new crossing")
+        };
+        let resident = rules.read(&committed).unwrap().resident().clone();
+        let mut runtime = GameplayRuntime::from_session(resident);
+        runtime.set_enabled(true);
+        runtime.player_settled = true;
+        assert!(runtime.save_bytes().is_err());
+        assert!(!checkpoint_ready(&runtime, false, false));
+        assert!(!checkpoint_ready(&runtime, true, true));
+        assert!(checkpoint_ready(&runtime, true, false));
+        assert!(
+            rules
+                .checkpoint_live(&committed, runtime.session().clone())
+                .is_ok()
+        );
+        runtime.player_settled = false;
+        assert!(!checkpoint_ready(&runtime, true, false));
+    }
+
+    #[test]
     fn native_scenario_ack_refuses_a_concurrent_different_command() {
         let mut app = App::new();
         app.insert_resource(CommandResult {
@@ -1718,6 +2171,11 @@ mod tests {
             step_started: now,
             step: 0,
             step_ticks: 0,
+            motion_start_frame: None,
+            motion_start_tick: None,
+            motion_waiting_fixed_ticks: 0,
+            motion_submitted_fixed_ticks: 0,
+            motion_last_submitted_sequence: None,
             submitted: true,
             command_sequence: 0,
             expected_command: Some(NativeGameplayCommand::Save),

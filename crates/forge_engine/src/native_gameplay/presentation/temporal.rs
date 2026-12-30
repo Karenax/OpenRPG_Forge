@@ -78,7 +78,7 @@ pub(super) fn append(session: &GameSession, view: &mut GameView) {
     for effect in current
         .effects
         .values()
-        .filter(|effect| effect.target == document.player)
+        .filter(|effect| effect.target == document.player && !session.is_toxic_effect(effect.id))
     {
         let name = definitions
             .effect(effect.effect)

@@ -99,7 +99,14 @@ pub fn run(
         .transpose()?;
     let mut profile = forge_world::embedded_visual_valley_player_controller_profile()
         .map_err(|error| error.to_string())?;
-    let motion = super::motion_profile()?;
+    let mut motion = super::motion_profile()?;
+    if let Some(document) = loaded.zone.head().corrections.gameplay.as_deref() {
+        motion.standing_height_m = document.player_standing_height_m();
+        motion.eye_height_m *=
+            motion.standing_height_m / forge_engine::amphibious_locomotion::WALK_HEIGHT;
+        profile.camera.pivot_height_m *=
+            motion.standing_height_m / forge_engine::amphibious_locomotion::WALK_HEIGHT;
+    }
     forge_engine::amphibious_player::configure_player_profile_with_motion(&mut profile, motion);
     forge_engine::player_controller::configure_source_camera_look(&mut profile);
     if is_cooperative {
@@ -228,6 +235,11 @@ pub fn run(
         synchronous_cooperative_render,
     );
     super::player_preferences::install(&mut app, &options.save_root)?;
+    if !is_cooperative {
+        super::character_creation::install_progress(&mut app);
+        super::character_creation::install(&mut app, &options.save_root);
+        super::narrative::install(&mut app);
+    }
     if is_cooperative {
         configure_cooperative_frame_pacing(&mut app)?;
     }
@@ -331,6 +343,9 @@ pub fn run(
             );
         }
         prepared.install(&mut app)?;
+        forge_engine::native_gameplay::attach_player_bookmarks(&mut app, &options.save_root);
+        app.init_resource::<forge_engine::native_gameplay::NativeMenuRequest>()
+            .add_systems(Last, open_solo_settings);
     }
     install_gameplay_visuals(&mut app, &loaded)?;
     super::audio::install(&mut app, &loaded)?;
@@ -749,7 +764,7 @@ fn module_app(
     app
 }
 
-fn initial_spawn(
+pub(super) fn initial_spawn(
     head: &forge_project::zone_authoring::ZoneAuthoringHead,
     sampled: Option<&super::streamed::Prepared>,
     procedural: Option<&forge_world::TerrainGenerationPlan>,
@@ -806,6 +821,7 @@ fn install_player_input(app: &mut App) {
             Update,
             pointer_capture
                 .after(NativeGameplayUiSet::Input)
+                .after(super::character_creation::CharacterUiInput)
                 .after(super::player_preferences::SettingsInput)
                 .after(super::graphics::GraphicsUiInput),
         )
@@ -837,6 +853,7 @@ fn allow_module_window_toggle(
 
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
 fn toggle_module_window(
+    overlay: Option<Res<forge_engine::native_gameplay::NativeOverlayFocus>>,
     keys: Res<ButtonInput<KeyCode>>,
     ui: Option<Res<NativeGameplayUi>>,
     graphics: Option<Res<super::graphics::GraphicsUi>>,
@@ -844,7 +861,7 @@ fn toggle_module_window(
     mut initial: Option<ResMut<forge_engine::native_display::InitialDisplayStatus>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
-    if !keys.just_pressed(KeyCode::F11) {
+    if overlay.is_some_and(|o| o.0) || !keys.just_pressed(KeyCode::F11) {
         return;
     }
     let Ok(mut window) = windows.single_mut() else {
@@ -872,6 +889,8 @@ fn toggle_module_window(
 
 #[derive(SystemParam)]
 pub(super) struct InputMenus<'w> {
+    creation: Option<Res<'w, super::character_creation::Creation>>,
+    progress: Option<Res<'w, super::character_creation::ProgressPanelState>>,
     ui: Option<Res<'w, NativeGameplayUi>>,
     graphics: Option<Res<'w, super::graphics::GraphicsUi>>,
     preferences: Option<Res<'w, super::player_preferences::Settings>>,
@@ -891,7 +910,9 @@ pub(super) fn cancel_blocked_player_input(
 ) {
     // Main samples keyboard before fixed ticks and toggles G's panel in Update.
     // Cancel that frame's queued input before Drive, including the G edge.
-    if !windows.single().is_ok_and(|window| window.focused)
+    if menus.creation.as_ref().is_some_and(|panel| panel.is_open())
+        || menus.progress.as_ref().is_some_and(|panel| panel.is_open())
+        || !windows.single().is_ok_and(|window| window.focused)
         || keys.just_pressed(KeyCode::Escape)
         || keys.just_pressed(KeyCode::F2)
         || keys.just_pressed(KeyCode::F3)
@@ -915,6 +936,28 @@ pub(super) fn cancel_blocked_player_input(
         focus.0 = false;
         pending.cancel_input();
     }
+}
+
+/// Validate the pinned GLB consumed directly by Bevy for a gameplay visual.
+pub(super) fn validate_gameplay_visual_model(
+    loaded: &LoadedModuleZone,
+    asset: &forge_project::module_package::ModuleAsset,
+) -> Result<(), String> {
+    let mut matching = loaded
+        .manifest
+        .files
+        .iter()
+        .filter(|file| file.path == asset.file_path && file.sha256 == asset.sha256);
+    let file = matching
+        .next()
+        .ok_or("Gameplay visual differs from module inventory")?;
+    if matching.next().is_some() {
+        return Err("Gameplay visual inventory is ambiguous".into());
+    }
+    let length = usize::try_from(file.bytes).map_err(|error| error.to_string())?;
+    forge_engine::source_graph_route::carrier_budget().validate_byte_length(length)?;
+    let bytes = loaded.read_payload(&asset.file_path, length)?;
+    forge_assets::ordinary_texture_roles::validate_bevy_ordinary_glb(&bytes)
 }
 
 fn install_gameplay_visuals(app: &mut App, loaded: &LoadedModuleZone) -> Result<(), String> {
@@ -942,6 +985,32 @@ fn install_gameplay_visuals(app: &mut App, loaded: &LoadedModuleZone) -> Result<
         .filter(|binding| binding.area_id == document.area_id)
         .cloned()
         .collect::<Vec<_>>();
+    if !bindings.iter().any(|b| b.entity_id == document.player)
+        && let Some(asset) = loaded
+            .manifest
+            .assets
+            .iter()
+            .find(|a| a.file_path == "avatars/party-01.glb")
+    {
+        validate_gameplay_visual_model(loaded, asset)?;
+        forge_engine::native_gameplay::install_party_portrait(app);
+    }
+    for pin in bindings
+        .iter()
+        .map(|binding| binding.asset)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let mut matches = loaded
+            .manifest
+            .assets
+            .iter()
+            .filter(|asset| asset.asset_id == pin.asset_id && asset.sha256 == pin.sha256);
+        let asset = matches.next().ok_or("Gameplay visual pin is absent")?;
+        if matches.next().is_some() {
+            return Err("Gameplay visual pin is ambiguous".into());
+        }
+        validate_gameplay_visual_model(loaded, asset)?;
+    }
     forge_engine::gameplay::visuals::install(app, document, &bindings, &models)
 }
 
@@ -960,14 +1029,26 @@ fn pointer_capture(
     graphics: Option<Res<super::graphics::GraphicsUi>>,
     preferences: Option<Res<super::player_preferences::Settings>>,
     cooperative: Option<Res<super::cooperative::client::Client>>,
+    character_creation: Option<Res<super::character_creation::Creation>>,
+    character_progress: Option<Res<super::character_creation::ProgressPanelState>>,
     mut focus: ResMut<PlayerInputFocus>,
     mut control_requested: Local<bool>,
+    mut menu_return: Local<Option<bool>>,
     mut pending: ResMut<PendingPlayerControlCommand>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut trace: PlayerInputTrace,
 ) {
     let focus_before_capture = focus.0;
-    let ui_open = preferences.as_ref().is_some_and(|settings| settings.open)
+    let ui_open = cooperative
+        .as_ref()
+        .is_some_and(|client| client.local_menu_open())
+        || preferences.as_ref().is_some_and(|settings| settings.open)
+        || character_creation
+            .as_ref()
+            .is_some_and(|state| state.is_open())
+        || character_progress
+            .as_ref()
+            .is_some_and(|state| state.is_open())
         || ui.as_ref().is_some_and(|ui| ui.is_open())
         || graphics
             .as_ref()
@@ -997,7 +1078,15 @@ fn pointer_capture(
             .is_some_and(|client| !client.is_admitted())
         || keys.just_pressed(KeyCode::F2);
     let blocked = blocked || keys.just_pressed(KeyCode::F3);
-    let clicked = mouse.just_pressed(MouseButton::Left);
+    // Never capture the click that closed a panel. Only restore capture that
+    // this focused window actually owned before a local menu opened.
+    if !window.focused {
+        *menu_return = None;
+    } else if ui_open && menu_return.is_none() {
+        *menu_return = Some(*control_requested);
+    }
+    let returning = if !blocked { menu_return.take() } else { None };
+    let clicked = returning.unwrap_or_else(|| mouse.just_pressed(MouseButton::Left));
     if blocked {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
@@ -1245,4 +1334,28 @@ mod source_graph_contact_wiring_tests {
         assert!(configure_source_graph_contacts(&mut app, true, Some(&invalid)).is_err());
         assert!(!app.world().contains_resource::<SceneContactSettings>());
     }
+}
+
+/// Hand off only after the activating click or key has left the input schedule.
+fn open_solo_settings(
+    mut request: ResMut<forge_engine::native_gameplay::NativeMenuRequest>,
+    mut preferences: Option<ResMut<super::player_preferences::Settings>>,
+    mut graphics: Option<ResMut<super::graphics::GraphicsUi>>,
+    state: Option<Res<super::graphics::State>>,
+    mut overlay: Option<ResMut<forge_engine::player_controller::PlayerSettingsOverlay>>,
+) {
+    if let Some(display) = request.display.take() {
+        if display {
+            if let Some((menu, state)) = graphics.as_deref_mut().zip(state.as_deref()) {
+                menu.open_menu(state);
+            }
+        } else if let Some(settings) = preferences.as_deref_mut() {
+            settings.open_menu();
+            if let Some(active) = overlay.as_deref_mut() {
+                active.0 = true;
+            }
+        }
+    }
+    request.active = preferences.as_deref().is_some_and(|p| p.open)
+        || graphics.as_deref().is_some_and(|g| g.open);
 }

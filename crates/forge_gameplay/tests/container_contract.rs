@@ -2,6 +2,348 @@ use forge_core::{AreaId, CommandId, EntityId, ModuleId, Vec3, canonical_json_sha
 use forge_gameplay::*;
 use std::collections::BTreeMap;
 
+#[test]
+fn studio_layers_validate_embedded_images_groups_and_portrait_controls() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (doc, _) = fixture();
+    let mut data = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut data, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut w = encoder.write_header().unwrap();
+        w.write_image_data(&[210, 180, 112, 255, 1, 2, 3, 255])
+            .unwrap();
+    }
+    let image = ScreenPart {
+        version: 3,
+        custom: 2,
+        picture: Some(format!("data:image/png;base64,{}", STANDARD.encode(&data))),
+        source_name: Some("Navire.png".into()),
+        group: 1,
+        ..Default::default()
+    };
+    assert!(image.valid_picture());
+    let mut profile = GameInterface::default();
+    for screen in 1..=34 {
+        let d = profile.screens.entry(screen).or_default();
+        d.parts.insert("custom-1".into(), image.clone());
+        d.parts.insert(
+            "custom-2".into(),
+            ScreenPart {
+                version: 3,
+                custom: 1,
+                caption: Some("Port".into()),
+                font: 2,
+                motion: 1,
+                amplitude: 2,
+                group: 1,
+                ..Default::default()
+            },
+        );
+    }
+    profile.screens.entry(2).or_default().parts.insert(
+        "avatar".into(),
+        ScreenPart {
+            version: 3,
+            yaw: -36,
+            pitch: 9,
+            zoom: 115,
+            light: 90,
+            spin: 14,
+            ..Default::default()
+        },
+    );
+    let saved = doc.with_game_interface(Some(profile.clone())).unwrap();
+    let read: GameplayDocument =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    read.validate().unwrap();
+    assert_eq!(read.game_interface(), Some(&profile));
+    for (key, bad) in [
+        (
+            "custom-1",
+            ScreenPart {
+                picture: Some("https://example.invalid/x.png".into()),
+                ..image.clone()
+            },
+        ),
+        (
+            "custom-1",
+            ScreenPart {
+                picture: Some(format!(
+                    "data:image/png;base64,{}",
+                    STANDARD.encode(&data[..30])
+                )),
+                ..image.clone()
+            },
+        ),
+        (
+            "custom-1",
+            ScreenPart {
+                source_name: Some("../illustration".into()),
+                ..image.clone()
+            },
+        ),
+        ("custom-65", image),
+        (
+            "new",
+            ScreenPart {
+                hidden: true,
+                version: 3,
+                ..Default::default()
+            },
+        ),
+        (
+            "panel",
+            ScreenPart {
+                corners: [0, 101, 0, 0],
+                version: 3,
+                ..Default::default()
+            },
+        ),
+        (
+            "avatar",
+            ScreenPart {
+                zoom: 201,
+                version: 3,
+                ..Default::default()
+            },
+        ),
+        (
+            "custom-3",
+            ScreenPart {
+                custom: 1,
+                version: 3,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let mut next = profile.clone();
+        next.screens
+            .entry(15)
+            .or_default()
+            .parts
+            .insert(key.into(), bad);
+        assert!(doc.with_game_interface(Some(next)).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn individual_style_is_versioned_and_keeps_dynamic_data() {
+    let (doc, _) = fixture();
+    let legacy =
+        serde_json::json!({"version":1,"offset":[0,0],"size":[100,100],"layer":0,"tint":null});
+    let part: ScreenPart = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&part).unwrap(), legacy);
+    let mut profile = GameInterface::default();
+    for screen in 1..=34 {
+        profile.screens.entry(screen).or_default().parts.insert(
+            "panel".into(),
+            ScreenPart {
+                version: 2,
+                rotation: 7,
+                opacity: 88,
+                ..Default::default()
+            },
+        );
+    }
+    let valid = ScreenPart {
+        version: 2,
+        caption: Some("Partir en mer".into()),
+        shadow: true,
+        font_percent: 110,
+        ..Default::default()
+    };
+    profile
+        .screens
+        .entry(15)
+        .or_default()
+        .parts
+        .insert("new-caption".into(), valid.clone());
+    let saved = doc.with_game_interface(Some(profile.clone())).unwrap();
+    let back: GameplayDocument =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    back.validate().unwrap();
+    assert_eq!(back.game_interface(), Some(&profile));
+    for (key, bad) in [
+        (
+            "new-caption",
+            ScreenPart {
+                version: 1,
+                ..valid.clone()
+            },
+        ),
+        (
+            "new-caption",
+            ScreenPart {
+                rotation: 181,
+                ..valid.clone()
+            },
+        ),
+        (
+            "new-caption",
+            ScreenPart {
+                opacity: 0,
+                ..valid.clone()
+            },
+        ),
+        (
+            "new-caption",
+            ScreenPart {
+                font_percent: 201,
+                ..valid.clone()
+            },
+        ),
+        (
+            "new-caption",
+            ScreenPart {
+                caption: Some("a".repeat(81)),
+                ..valid.clone()
+            },
+        ),
+        (
+            "new-icon",
+            ScreenPart {
+                version: 2,
+                icon: Some(16),
+                ..Default::default()
+            },
+        ),
+        ("status", valid),
+    ] {
+        let mut next = profile.clone();
+        next.screens
+            .entry(15)
+            .or_default()
+            .parts
+            .insert(key.into(), bad);
+        assert!(doc.with_game_interface(Some(next)).is_err());
+    }
+}
+
+#[test]
+fn authored_screens_survive_roundtrip_and_reject_invalid_layouts() {
+    let (doc, _) = fixture();
+    let mut profile = GameInterface::default();
+    for id in 1..=34 {
+        profile.screens.insert(
+            id,
+            ScreenDesign {
+                parts: BTreeMap::from([(
+                    "title".into(),
+                    ScreenPart {
+                        offset: [-120, i16::from(id)],
+                        size: [125, 90],
+                        layer: 3,
+                        tint: Some([220, 200, 160]),
+                        ..Default::default()
+                    },
+                )]),
+                title: format!("Écran {id}"),
+                width_percent: 75 + id,
+                show_art: id % 2 == 0,
+                ..Default::default()
+            },
+        );
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "action")]
+    enum Envelope {
+        Apply { profile: Box<GameInterface> },
+    }
+    let Envelope::Apply {
+        profile: from_command,
+    } = serde_json::from_slice(
+        &serde_json::to_vec(&serde_json::json!({"action":"Apply","profile":&profile})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(*from_command, profile);
+    let edited = doc.with_game_interface(Some(profile.clone())).unwrap();
+    let restored: GameplayDocument =
+        serde_json::from_slice(&serde_json::to_vec(&edited).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.game_interface(), Some(&profile));
+    for id in [0, 35] {
+        let mut bad = profile.clone();
+        bad.screens.insert(id, ScreenDesign::default());
+        assert!(doc.with_game_interface(Some(bad)).is_err());
+    }
+    let baseline = serde_json::to_value(ScreenDesign::default()).unwrap();
+    assert!(baseline.get("parts").is_none());
+    for invalid in [
+        ScreenPart {
+            version: 0,
+            ..Default::default()
+        },
+        ScreenPart {
+            offset: [1001, 0],
+            ..Default::default()
+        },
+        ScreenPart {
+            size: [0, 100],
+            ..Default::default()
+        },
+        ScreenPart {
+            layer: 21,
+            ..Default::default()
+        },
+    ] {
+        let mut bad = profile.clone();
+        bad.screens
+            .entry(6)
+            .or_default()
+            .parts
+            .insert("book".into(), invalid);
+        assert!(doc.with_game_interface(Some(bad)).is_err());
+    }
+    profile.screens.entry(2).or_default().width_percent = 126;
+    assert!(doc.with_game_interface(Some(profile)).is_err());
+}
+
+#[test]
+fn game_interface_reopens_and_rejects_conflicting_inputs() {
+    let (doc, ids) = fixture();
+    let mut profile = GameInterface::default();
+    profile.shortcuts[0] = 'B';
+    let edited = doc.with_game_interface(Some(profile.clone())).unwrap();
+    let restored: GameplayDocument =
+        serde_json::from_slice(&serde_json::to_vec(&edited).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.game_interface(), Some(&profile));
+    assert!(doc.game_interface().is_none());
+    for key in ['C', 'W', 'T'] {
+        profile.shortcuts[0] = key;
+        assert!(doc.with_game_interface(Some(profile.clone())).is_err());
+    }
+    profile.shortcuts[0] = 'B';
+    profile.floors.insert(ids.chest, 1);
+    assert!(doc.with_game_interface(Some(profile)).is_err());
+}
+
+#[test]
+fn map_discovery_excludes_other_floors_and_distant_places() {
+    let (mut doc, _) = fixture();
+    let mut profile = GameInterface::default();
+    for (name, x, y, floor) in [
+        ("Quai", 0., 0., 0),
+        ("Étage", 1., 1., 1),
+        ("Large", 13., 0., 0),
+        ("Toit", 1., 3., 0),
+    ] {
+        let id = EntityId::deterministic(name);
+        profile.floors.insert(id, floor);
+        doc.places.push(PlaceDefinition {
+            id,
+            name: name.into(),
+            position: Vec3 { x, y, z: 0. },
+            links: vec![],
+        });
+    }
+    for place in &doc.places[..2] {
+        let visible: Vec<_> = profile.nearby_places(&doc, place.position).collect();
+        assert_eq!(visible, [place.id]);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ids {
     chest: EntityId,
@@ -728,3 +1070,5 @@ fn catalog_edits_share_stack_rules_and_refuse_to_delete_referenced_items() {
 
 #[path = "container_contract/village.rs"]
 mod village;
+#[path = "container_contract/workshop.rs"]
+mod workshop;

@@ -32,6 +32,1320 @@ pub const MAX_COUNTER_INTERVAL: u32 = 100;
 pub const MAX_CAST_TIME_MS: u32 = 600_000;
 pub const MAX_PENDING_CASTS: usize = crate::MAX_COOPERATIVE_PLAYERS;
 
+/// Authored recovery rates and the maximum vitality of an untreated serious
+/// wound. Time itself is advanced by the ordinary simulation, not by this
+/// calculation, so calendar events and interruptions remain authoritative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CampRecoveryPolicy {
+    pub version: u32,
+    pub vitality_per_hour: u32,
+    pub untreated_serious_wound_cap_percent: u8,
+    /// Vitality at or below this percentage is considered a serious wound.
+    pub serious_wound_below_percent: u8,
+    pub danger_radius_m: u16,
+    /// Minutes per guard turn; zero disables watch rotation.
+    pub guard_turn_minutes: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CampRecoveryPreview {
+    pub elapsed_minutes: u32,
+    pub before: u32,
+    pub after: u32,
+    pub interrupted: bool,
+}
+
+fn camp_rest_minutes(total: u32, turn_minutes: u16, guards: &[EntityId], member: EntityId) -> u32 {
+    if turn_minutes == 0 || guards.is_empty() {
+        return total;
+    }
+    let Some(index) = guards.iter().position(|guard| *guard == member) else {
+        return total;
+    };
+    let turn = u32::from(turn_minutes);
+    let slots = total / turn;
+    let count = guards.len() as u32;
+    let index = index as u32;
+    let full_turns = slots / count + u32::from(index < slots % count);
+    let partial = if slots % count == index {
+        total % turn
+    } else {
+        0
+    };
+    total.saturating_sub(full_turns.saturating_mul(turn).saturating_add(partial))
+}
+
+impl CampRecoveryPolicy {
+    /// Computes a bounded recovery from actual elapsed time. A cap cannot
+    /// reduce existing vitality, and no rest can revive a defeated actor.
+    pub fn preview(
+        self,
+        vitality: u32,
+        maximum: u32,
+        requested_minutes: u32,
+        elapsed_minutes: u32,
+        serious_wound: bool,
+        treated: bool,
+    ) -> Result<CampRecoveryPreview, GameplayError> {
+        if self.version != 1
+            || self.untreated_serious_wound_cap_percent > 100
+            || self.serious_wound_below_percent > 100
+            || self.danger_radius_m == 0
+            || self.danger_radius_m > 100
+            || self.guard_turn_minutes > 1440
+            || maximum == 0
+            || vitality > maximum
+            || requested_minutes == 0
+            || elapsed_minutes > requested_minutes
+            || requested_minutes > 7 * 24 * 60
+            || self.vitality_per_hour > crate::MAX_ABILITY_POINTS
+        {
+            return Err(refused("invalid camp recovery parameters"));
+        }
+        let cap = if serious_wound && !treated {
+            (u64::from(maximum) * u64::from(self.untreated_serious_wound_cap_percent) / 100) as u32
+        } else {
+            maximum
+        };
+        let recovery = u64::from(self.vitality_per_hour) * u64::from(elapsed_minutes) / 60;
+        let after = if vitality == 0 {
+            0
+        } else {
+            u64::from(vitality)
+                .saturating_add(recovery)
+                .min(u64::from(cap.max(vitality))) as u32
+        };
+        Ok(CampRecoveryPreview {
+            elapsed_minutes,
+            before: vitality,
+            after,
+            interrupted: elapsed_minutes < requested_minutes,
+        })
+    }
+}
+
+/// Saved rescue state uses an absolute simulation deadline, so loading or
+/// reconnecting cannot restart the rescue interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RescuePhase {
+    Downed { deadline_ns: u64 },
+    Stabilized,
+    Dead,
+    Recovered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RescueRecord {
+    pub version: u32,
+    pub actor: EntityId,
+    pub phase: RescuePhase,
+}
+
+impl RescueRecord {
+    pub fn downed(
+        actor: EntityId,
+        now_ns: u64,
+        rescue_duration_ns: u64,
+    ) -> Result<Self, GameplayError> {
+        if rescue_duration_ns == 0 {
+            return Err(refused("rescue duration must be positive"));
+        }
+        let deadline_ns = now_ns
+            .checked_add(rescue_duration_ns)
+            .ok_or_else(|| refused("rescue deadline overflow"))?;
+        Ok(Self {
+            version: 1,
+            actor,
+            phase: RescuePhase::Downed { deadline_ns },
+        })
+    }
+
+    /// Settle the deadline before handling an aid request at the same instant.
+    pub fn observe_time(&mut self, now_ns: u64) {
+        if matches!(self.phase, RescuePhase::Downed { deadline_ns } if now_ns >= deadline_ns) {
+            self.phase = RescuePhase::Dead;
+        }
+    }
+
+    pub fn stabilize(&mut self, now_ns: u64) -> Result<(), GameplayError> {
+        self.observe_time(now_ns);
+        if !matches!(self.phase, RescuePhase::Downed { .. }) {
+            return Err(refused("actor cannot be stabilized"));
+        }
+        self.phase = RescuePhase::Stabilized;
+        Ok(())
+    }
+
+    pub fn raise(&mut self) -> Result<(), GameplayError> {
+        if self.phase != RescuePhase::Stabilized {
+            return Err(refused("actor must be stabilized before being raised"));
+        }
+        self.phase = RescuePhase::Recovered;
+        Ok(())
+    }
+}
+
+/// A companion's controller is explicit and distinct from the companion's
+/// identity. The surrounding authoritative transaction supplies the issuer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TacticalOrder {
+    Follow,
+    Hold,
+    Attack { target: EntityId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TacticalAssignment {
+    pub version: u32,
+    pub companion: EntityId,
+    pub controller: EntityId,
+    pub default_order: TacticalOrder,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporary_order: Option<TacticalOrder>,
+}
+
+impl TacticalAssignment {
+    pub fn set_order(
+        &mut self,
+        session: &GameSession,
+        issuer: EntityId,
+        order: Option<TacticalOrder>,
+    ) -> Result<(), GameplayError> {
+        if self.version != 1
+            || issuer != self.controller
+            || session
+                .document()
+                .actor(self.controller)
+                .is_none_or(|actor| actor.role != ActorRole::Player)
+            || session
+                .document()
+                .actor(self.companion)
+                .is_none_or(|actor| actor.role != ActorRole::Friendly)
+            || session
+                .state()
+                .actors
+                .get(&self.controller)
+                .is_none_or(|actor| !actor.active || actor.vitality == 0)
+            || session
+                .state()
+                .actors
+                .get(&self.companion)
+                .is_none_or(|actor| !actor.active || actor.vitality == 0)
+        {
+            return Err(refused("issuer cannot command this companion"));
+        }
+        if let Some(TacticalOrder::Attack { target }) = order {
+            if session
+                .document()
+                .actor(target)
+                .is_none_or(|actor| actor.role != ActorRole::Enemy)
+                || session
+                    .state()
+                    .actors
+                    .get(&target)
+                    .is_none_or(|actor| !actor.active || actor.vitality == 0)
+            {
+                return Err(refused("tactical target is unavailable"));
+            }
+        }
+        self.temporary_order = order;
+        Ok(())
+    }
+
+    /// Drop a lost target and return to the authored default instead of
+    /// leaving a companion permanently attached to an invalid target.
+    pub fn refresh(&mut self, session: &GameSession) {
+        if let Some(TacticalOrder::Attack { target }) = self.temporary_order {
+            if session
+                .state()
+                .actors
+                .get(&target)
+                .is_none_or(|actor| !actor.active || actor.vitality == 0)
+            {
+                self.temporary_order = None;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn effective_order(&self) -> TacticalOrder {
+        self.temporary_order.unwrap_or(self.default_order)
+    }
+}
+
+impl GameSession {
+    #[must_use]
+    pub fn long_rest_guard(&self, actor: EntityId) -> Option<EntityId> {
+        let start = self.active_long_rest(&self.state, actor)?;
+        let policy = self.document.party_combat_rules()?.camp?;
+        if policy.guard_turn_minutes == 0 {
+            return None;
+        }
+        let GameplayEvent::LongRestStarted { guards, .. } = start
+            .events
+            .iter()
+            .find(|event| matches!(event, GameplayEvent::LongRestStarted { .. }))?
+        else {
+            return None;
+        };
+        if guards.is_empty() {
+            return None;
+        }
+        let (elapsed, _) = self.long_rest_progress(actor)?;
+        Some(guards[(elapsed / u32::from(policy.guard_turn_minutes)) as usize % guards.len()])
+    }
+
+    #[must_use]
+    pub fn companion_relation(&self, observer: EntityId, subject: EntityId) -> Option<i16> {
+        let rule = self
+            .document
+            .party_combat_rules()?
+            .companion_relations
+            .iter()
+            .find(|rule| rule.observer == observer && rule.subject == subject)?;
+        self.state
+            .receipts
+            .iter()
+            .rev()
+            .flat_map(|receipt| receipt.events.iter().rev())
+            .find_map(|event| match event {
+                GameplayEvent::CompanionRelationChanged {
+                    observer: from,
+                    subject: to,
+                    current,
+                    ..
+                } if *from == observer && *to == subject => Some(*current),
+                _ => None,
+            })
+            .or(rule.initial)
+    }
+
+    #[must_use]
+    pub fn companion_recruited(&self, companion: EntityId) -> bool {
+        if self
+            .document
+            .simulation
+            .as_ref()
+            .is_none_or(|simulation| !simulation.player_followers.contains_key(&companion))
+        {
+            return false;
+        }
+        if self
+            .document
+            .party_combat_rules()
+            .is_none_or(|rules| !rules.recruitable.contains(&companion))
+        {
+            return true;
+        }
+        self.state
+            .receipts
+            .iter()
+            .rev()
+            .find_map(|receipt| match receipt.request.action {
+                GameAction::RecruitCompanion { companion: member } if member == companion => {
+                    Some(true)
+                }
+                GameAction::DismissCompanion { companion: member } if member == companion => {
+                    Some(false)
+                }
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn apply_companion_membership(
+        &self,
+        state: &GameState,
+        actor: EntityId,
+        companion: EntityId,
+        recruit: bool,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        if actor != self.document.player
+            || self
+                .document
+                .party_combat_rules()
+                .is_none_or(|rules| !rules.recruitable.contains(&companion))
+            || self.companion_recruited(companion) == recruit
+        {
+            return Err(refused("companion membership is unavailable"));
+        }
+        let member = state
+            .actors
+            .get(&companion)
+            .ok_or_else(|| refused("companion is absent"))?;
+        let owner = state
+            .actors
+            .get(&actor)
+            .ok_or_else(|| refused("controller is absent"))?;
+        if !member.active || member.vitality == 0 {
+            return Err(refused("companion is unavailable"));
+        }
+        if recruit {
+            if let Some(rules) = self.document.party_combat_rules() {
+                if rules.recruitment_quests.get(&companion).is_some_and(|q| {
+                    self.quest_status_for_state(state, actor, *q)
+                        != Some(crate::QuestStatus::Completed)
+                }) {
+                    return Err(refused(
+                        "La quête nécessaire au recrutement reste à terminer.",
+                    ));
+                }
+                if rules
+                    .recruitment_affinity
+                    .get(&companion)
+                    .is_some_and(|required| {
+                        self.companion_relation(companion, actor)
+                            .is_none_or(|value| value < *required)
+                    })
+                {
+                    return Err(refused("Ce compagnon ne souhaite pas rejoindre le groupe."));
+                }
+            }
+            let dx = member.position.x - owner.position.x;
+            let dy = member.position.y - owner.position.y;
+            let dz = member.position.z - owner.position.z;
+            if dx * dx + dy * dy + dz * dz > self.document.profile.interaction_range_m.powi(2) {
+                return Err(refused("companion is out of reach"));
+            }
+            let count = self.document.simulation.as_ref().map_or(0, |simulation| {
+                simulation
+                    .player_followers
+                    .keys()
+                    .filter(|id| self.companion_recruited(**id))
+                    .count()
+            });
+            if count >= crate::MAX_COOPERATIVE_PLAYERS - 1 {
+                return Err(refused("party is full"));
+            }
+        }
+        Ok(vec![if recruit {
+            GameplayEvent::CompanionJoined { companion }
+        } else {
+            GameplayEvent::CompanionLeft { companion }
+        }])
+    }
+
+    #[must_use]
+    pub fn long_rest_progress(&self, actor: EntityId) -> Option<(u32, u32)> {
+        let start = self.active_long_rest(&self.state, actor)?;
+        let GameAction::BeginLongRest { duration_minutes } = start.request.action else {
+            return None;
+        };
+        let minute = self
+            .document
+            .simulation
+            .as_ref()?
+            .clock
+            .nanoseconds_per_minute()?;
+        let now = self.state.simulation.as_ref()?.elapsed_ns;
+        let elapsed = now.checked_sub(start.simulation_time_ns?)? / minute;
+        Some((
+            u32::try_from(elapsed)
+                .unwrap_or(u32::MAX)
+                .min(duration_minutes),
+            duration_minutes,
+        ))
+    }
+
+    /// Called after each authoritative physics frame to turn a departure or
+    /// newly observed danger into an ordinary interrupt command.
+    #[must_use]
+    pub fn long_rest_needs_interruption(&self, actor: EntityId) -> bool {
+        let Some(start) = self.active_long_rest(&self.state, actor) else {
+            return false;
+        };
+        let Some(policy) = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.camp)
+        else {
+            return true;
+        };
+        let Some(GameplayEvent::LongRestStarted { position, .. }) = start
+            .events
+            .iter()
+            .find(|event| matches!(event, GameplayEvent::LongRestStarted { .. }))
+        else {
+            return true;
+        };
+        let Some(current) = self.state.actors.get(&actor) else {
+            return true;
+        };
+        let distance = (current.position.x - position.x).powi(2)
+            + (current.position.y - position.y).powi(2)
+            + (current.position.z - position.z).powi(2);
+        let guard_missing = policy.guard_turn_minutes > 0
+            && self.long_rest_guard(actor).is_none_or(|guard| {
+                if guard != actor && !self.companion_recruited(guard) {
+                    return true;
+                }
+                self.state.actors.get(&guard).is_none_or(|state| {
+                    let dx = state.position.x - position.x;
+                    let dy = state.position.y - position.y;
+                    let dz = state.position.z - position.z;
+                    !state.active || state.vitality == 0 || dx * dx + dy * dy + dz * dz > 100.0
+                })
+            });
+        !current.active
+            || current.vitality == 0
+            || distance > 0.25
+            || guard_missing
+            || !self.camp_is_safe(&self.state, actor, policy.danger_radius_m)
+            || self.state.receipts.iter().any(|receipt| {
+                receipt.sequence > start.sequence
+                    && matches!(receipt.request.action, GameAction::Attack { .. })
+            })
+    }
+    fn active_long_rest<'a>(
+        &self,
+        state: &'a GameState,
+        actor: EntityId,
+    ) -> Option<&'a crate::GameReceipt> {
+        state
+            .receipts
+            .iter()
+            .rev()
+            .find(|receipt| {
+                receipt.request.actor == actor
+                    && matches!(
+                        receipt.request.action,
+                        GameAction::BeginLongRest { .. }
+                            | GameAction::FinishLongRest
+                            | GameAction::InterruptLongRest
+                    )
+            })
+            .filter(|receipt| matches!(receipt.request.action, GameAction::BeginLongRest { .. }))
+    }
+
+    #[must_use]
+    pub fn long_rest_window_in_state(&self, state: &GameState, actor: EntityId) -> bool {
+        state
+            .receipts
+            .iter()
+            .rev()
+            .filter(|receipt| receipt.request.actor == actor)
+            .find(|receipt| {
+                !matches!(
+                    &receipt.request.action,
+                    GameAction::BuyCharacterTalent { .. }
+                        | GameAction::RaiseCharacterAttribute { .. }
+                )
+            })
+            .is_some_and(|receipt| matches!(receipt.request.action, GameAction::FinishLongRest))
+    }
+
+    #[must_use]
+    pub fn long_rest_window(&self, actor: EntityId) -> bool {
+        self.long_rest_window_in_state(&self.state, actor)
+    }
+
+    fn camp_is_safe(&self, state: &GameState, actor: EntityId, radius_m: u16) -> bool {
+        let Some(origin) = state.actors.get(&actor).map(|actor| actor.position) else {
+            return false;
+        };
+        !self
+            .document
+            .actors
+            .iter()
+            .filter(|actor| actor.role == ActorRole::Enemy)
+            .any(|enemy| {
+                state.actors.get(&enemy.id).is_some_and(|actor| {
+                    let dx = actor.position.x - origin.x;
+                    let dy = actor.position.y - origin.y;
+                    let dz = actor.position.z - origin.z;
+                    actor.active
+                        && actor.vitality > 0
+                        && dx * dx + dy * dy + dz * dz <= f32::from(radius_m).powi(2)
+                })
+            })
+    }
+
+    pub(crate) fn begin_long_rest(
+        &self,
+        state: &GameState,
+        actor: EntityId,
+        duration_minutes: u32,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        let policy = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.camp)
+            .ok_or_else(|| refused("camp is unavailable"))?;
+        if !(360..=1440).contains(&duration_minutes)
+            || self
+                .document
+                .actor(actor)
+                .is_none_or(|definition| definition.role != ActorRole::Player)
+            || self.active_long_rest(state, actor).is_some()
+            || !self.camp_is_safe(state, actor, policy.danger_radius_m)
+        {
+            return Err(refused("rest cannot start here"));
+        }
+        let position = state
+            .actors
+            .get(&actor)
+            .ok_or_else(|| refused("resting actor is absent"))?
+            .position;
+        let mut guards = Vec::new();
+        if policy.guard_turn_minutes > 0 {
+            guards.push(actor);
+            if let Some(simulation) = &self.document.simulation {
+                guards.extend(
+                    simulation
+                        .player_followers
+                        .keys()
+                        .copied()
+                        .filter(|member| self.companion_recruited(*member))
+                        .filter(|member| {
+                            state.actors.get(member).is_some_and(|member| {
+                                let dx = member.position.x - position.x;
+                                let dy = member.position.y - position.y;
+                                let dz = member.position.z - position.z;
+                                member.active
+                                    && member.vitality > 0
+                                    && dx * dx + dy * dy + dz * dz <= 100.0
+                            })
+                        })
+                        .take(crate::MAX_COOPERATIVE_PLAYERS - 1),
+                );
+            }
+        }
+        Ok(vec![GameplayEvent::LongRestStarted {
+            actor,
+            duration_minutes,
+            position,
+            guards,
+        }])
+    }
+
+    pub(crate) fn interrupt_long_rest(
+        &self,
+        actor: EntityId,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        if self.active_long_rest(&self.state, actor).is_none() {
+            return Err(refused("no rest is active"));
+        }
+        Ok(vec![GameplayEvent::LongRestInterrupted { actor }])
+    }
+
+    pub(crate) fn finish_long_rest(
+        &self,
+        state: &mut GameState,
+        actor: EntityId,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        let policy = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.camp)
+            .ok_or_else(|| refused("camp is unavailable"))?;
+        let start = self
+            .active_long_rest(&self.state, actor)
+            .ok_or_else(|| refused("no rest is active"))?;
+        let GameAction::BeginLongRest { duration_minutes } = start.request.action else {
+            return Err(refused("invalid rest"));
+        };
+        let Some(GameplayEvent::LongRestStarted {
+            position, guards, ..
+        }) = start
+            .events
+            .iter()
+            .find(|event| matches!(event, GameplayEvent::LongRestStarted { .. }))
+        else {
+            return Err(refused("rest start is absent"));
+        };
+        let now = state
+            .simulation
+            .as_ref()
+            .ok_or_else(|| refused("simulation clock is absent"))?
+            .elapsed_ns;
+        let minute = self
+            .document
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.clock.nanoseconds_per_minute())
+            .ok_or_else(|| refused("calendar is absent"))?;
+        let elapsed = now
+            .checked_sub(
+                start
+                    .simulation_time_ns
+                    .ok_or_else(|| refused("rest time is absent"))?,
+            )
+            .ok_or_else(|| refused("invalid rest time"))?;
+        let required = minute
+            .checked_mul(u64::from(duration_minutes))
+            .ok_or_else(|| refused("rest duration overflow"))?;
+        let current = state
+            .actors
+            .get(&actor)
+            .ok_or_else(|| refused("resting actor is absent"))?
+            .position;
+        let distance = (current.x - position.x).powi(2)
+            + (current.y - position.y).powi(2)
+            + (current.z - position.z).powi(2);
+        if elapsed < required
+            || distance > 0.25
+            || self.long_rest_needs_interruption(actor)
+            || !self.camp_is_safe(state, actor, policy.danger_radius_m)
+            || self.state.receipts.iter().any(|receipt| {
+                receipt.sequence > start.sequence
+                    && matches!(receipt.request.action, GameAction::Attack { .. })
+            })
+        {
+            return Err(refused("rest is incomplete or was interrupted"));
+        }
+        let followers = self
+            .document
+            .simulation
+            .as_ref()
+            .map(|simulation| &simulation.player_followers);
+        let mut events = vec![GameplayEvent::LongRestFinished {
+            actor,
+            duration_minutes,
+        }];
+        for definition in &self.document.actors {
+            if definition.role != ActorRole::Player
+                && (!followers.is_some_and(|followers| followers.contains_key(&definition.id))
+                    || !self.companion_recruited(definition.id))
+            {
+                continue;
+            }
+            let Some(current) = state.actors.get_mut(&definition.id) else {
+                continue;
+            };
+            if !current.active || current.vitality == 0 {
+                continue;
+            }
+            let dx = current.position.x - position.x;
+            let dy = current.position.y - position.y;
+            let dz = current.position.z - position.z;
+            if dx * dx + dy * dy + dz * dz > 100.0 {
+                continue;
+            }
+            let serious = u64::from(current.vitality) * 100
+                <= u64::from(definition.max_vitality)
+                    * u64::from(policy.serious_wound_below_percent);
+            let resting = camp_rest_minutes(
+                duration_minutes,
+                policy.guard_turn_minutes,
+                guards,
+                definition.id,
+            );
+            let preview = policy.preview(
+                current.vitality,
+                definition.max_vitality,
+                duration_minutes,
+                resting,
+                serious,
+                false,
+            )?;
+            if preview.after > preview.before {
+                current.vitality = preview.after;
+                events.push(GameplayEvent::LongRestRecovered {
+                    actor: definition.id,
+                    before: preview.before,
+                    after: preview.after,
+                });
+            }
+        }
+        Ok(events)
+    }
+
+    pub(crate) fn apply_rescue(
+        &self,
+        state: &mut GameState,
+        rescuer: EntityId,
+        target: EntityId,
+        raise: bool,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        if rescuer == target
+            || self
+                .document
+                .actor(rescuer)
+                .is_none_or(|actor| actor.role != ActorRole::Player)
+        {
+            return Err(refused("invalid rescuer"));
+        }
+        let policy = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.rescue)
+            .ok_or_else(|| refused("rescue is not configured"))?;
+        let rescuer_state = state
+            .actors
+            .get(&rescuer)
+            .ok_or_else(|| refused("rescuer is absent"))?;
+        let target_state = state
+            .actors
+            .get(&target)
+            .ok_or_else(|| refused("target is absent"))?;
+        let dx = rescuer_state.position.x - target_state.position.x;
+        let dy = rescuer_state.position.y - target_state.position.y;
+        let dz = rescuer_state.position.z - target_state.position.z;
+        let distance_squared = dx * dx + dy * dy + dz * dz;
+        if !target_state.active
+            || target_state.vitality != 0
+            || distance_squared > self.document.profile.interaction_range_m.powi(2)
+        {
+            return Err(refused("target is unavailable or out of reach"));
+        }
+        let simulation = state
+            .simulation
+            .as_mut()
+            .ok_or_else(|| refused("simulation is absent"))?;
+        let now = simulation.elapsed_ns;
+        let record = simulation
+            .party_combat
+            .as_mut()
+            .and_then(|combat| combat.rescues.get_mut(&target))
+            .ok_or_else(|| refused("target has no rescue record"))?;
+        record.observe_time(now);
+        if raise {
+            record.raise()?;
+            let maximum = self
+                .document
+                .actor(target)
+                .ok_or_else(|| refused("target definition is absent"))?
+                .max_vitality;
+            let vitality = policy.raised_vitality.min(maximum);
+            state
+                .actors
+                .get_mut(&target)
+                .ok_or_else(|| refused("target disappeared"))?
+                .vitality = vitality;
+            let mut events = vec![GameplayEvent::RescueRaised {
+                actor: target,
+                vitality,
+            }];
+            if let Some(rule) = self.document.party_combat_rules().and_then(|rules| {
+                rules
+                    .companion_relations
+                    .iter()
+                    .find(|rule| rule.observer == target && rule.subject == rescuer)
+            }) && rule.rescue_delta != 0
+            {
+                let previous = self.companion_relation(target, rescuer);
+                let current = previous
+                    .unwrap_or(0)
+                    .saturating_add(rule.rescue_delta)
+                    .clamp(crate::MIN_RELATION, crate::MAX_RELATION);
+                if previous != Some(current) {
+                    events.push(GameplayEvent::CompanionRelationChanged {
+                        observer: target,
+                        subject: rescuer,
+                        previous,
+                        current,
+                    });
+                }
+            }
+            Ok(events)
+        } else {
+            record.stabilize(now)?;
+            Ok(vec![GameplayEvent::RescueStabilized { actor: target }])
+        }
+    }
+
+    pub(crate) fn validate_tactical_journal(&self) -> Result<(), GameplayError> {
+        let mut orders = BTreeMap::<EntityId, TacticalOrder>::new();
+        for receipt in &self.state.receipts {
+            if let GameAction::DismissCompanion { companion } = receipt.request.action {
+                orders.remove(&companion);
+            }
+            if let GameAction::SetTacticalOrder { companion, order } = receipt.request.action {
+                orders.insert(companion, order.unwrap_or(TacticalOrder::Follow));
+            }
+            let mut ended = BTreeSet::new();
+            for event in &receipt.events {
+                if let GameplayEvent::TacticalTargetLost { companion, target } = *event {
+                    if !ended.insert(companion)
+                        || orders.get(&companion) != Some(&TacticalOrder::Attack { target })
+                        || !(matches!(receipt.request.action, GameAction::Attack { target: attacked } if attacked == target)
+                            && receipt.events.iter().any(|event| matches!(event, GameplayEvent::Damage { target: victim, contact: true, amount } if *victim == target && *amount > 0))
+                            || environmental_receipt(receipt,target))
+                    {
+                        return Err(incompatible("invalid tactical target loss"));
+                    }
+                    orders.insert(companion, TacticalOrder::Follow);
+                }
+            }
+        }
+        self.validate_recruitment_journal()?;
+        self.validate_companion_relation_journal()?;
+        self.validate_rescue_journal()?;
+        self.validate_rest_journal()
+    }
+
+    fn validate_companion_relation_journal(&self) -> Result<(), GameplayError> {
+        let rules = self
+            .document
+            .party_combat_rules()
+            .map(|rules| rules.companion_relations.as_slice())
+            .unwrap_or_default();
+        let mut values: BTreeMap<(EntityId, EntityId), Option<i16>> = rules
+            .iter()
+            .map(|rule| ((rule.observer, rule.subject), rule.initial))
+            .collect();
+        for receipt in &self.state.receipts {
+            let mut expected = Vec::new();
+            if let GameAction::Raise { target } = receipt.request.action
+                && receipt.events.iter().any(|event| matches!(event, GameplayEvent::RescueRaised { actor, .. } if *actor == target))
+                && let Some(rule) = rules.iter().find(|rule| rule.observer == target && rule.subject == receipt.request.actor)
+                && rule.rescue_delta != 0 {
+                let key = (rule.observer, rule.subject);
+                let previous = values.get(&key).copied().flatten();
+                let current = previous.unwrap_or(0).saturating_add(rule.rescue_delta).clamp(crate::MIN_RELATION, crate::MAX_RELATION);
+                if previous != Some(current) {
+                    expected.push(GameplayEvent::CompanionRelationChanged { observer: key.0, subject: key.1, previous, current });
+                    values.insert(key, Some(current));
+                }
+            }
+            let actual: Vec<_> = receipt
+                .events
+                .iter()
+                .filter(|event| matches!(event, GameplayEvent::CompanionRelationChanged { .. }))
+                .cloned()
+                .collect();
+            if actual != expected {
+                return Err(incompatible(
+                    "companion relations differ from recorded events",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_recruitment_journal(&self) -> Result<(), GameplayError> {
+        let recruitable = self
+            .document
+            .party_combat_rules()
+            .map(|rules| &rules.recruitable);
+        let rules = self.document.party_combat_rules();
+        let mut affinity = BTreeMap::new();
+        if let Some(rules) = rules {
+            for pair in &rules.companion_relations {
+                if pair.subject == self.document.player {
+                    affinity.insert(pair.observer, pair.initial);
+                }
+            }
+        }
+        let mut completed = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        for receipt in &self.state.receipts {
+            let mut expected = None;
+            match receipt.request.action {
+                GameAction::RecruitCompanion { companion } => {
+                    if receipt.request.actor != self.document.player
+                        || recruitable.is_none_or(|set| !set.contains(&companion))
+                        || !members.insert(companion)
+                    {
+                        return Err(incompatible("invalid companion recruitment"));
+                    }
+                    if let Some(rules) = rules
+                        && (rules
+                            .recruitment_quests
+                            .get(&companion)
+                            .is_some_and(|q| !completed.contains(q))
+                            || rules
+                                .recruitment_affinity
+                                .get(&companion)
+                                .is_some_and(|required| {
+                                    affinity
+                                        .get(&companion)
+                                        .copied()
+                                        .flatten()
+                                        .is_none_or(|value| value < *required)
+                                }))
+                    {
+                        return Err(incompatible("recruitment requirements not met"));
+                    }
+                    expected = Some(GameplayEvent::CompanionJoined { companion });
+                }
+                GameAction::DismissCompanion { companion } => {
+                    if receipt.request.actor != self.document.player || !members.remove(&companion)
+                    {
+                        return Err(incompatible("invalid companion departure"));
+                    }
+                    expected = Some(GameplayEvent::CompanionLeft { companion });
+                }
+                GameAction::SetTacticalOrder { companion, .. } => {
+                    if recruitable.is_some_and(|set| set.contains(&companion))
+                        && !members.contains(&companion)
+                    {
+                        return Err(incompatible("order issued to an unrecruited companion"));
+                    }
+                }
+                _ => (),
+            }
+            for event in &receipt.events {
+                match event {
+                    GameplayEvent::QuestChanged {
+                        quest,
+                        status: crate::QuestStatus::Completed,
+                    } if receipt.request.actor == self.document.player
+                        || self.document.quest_scope(*quest) == crate::QuestScope::Group =>
+                    {
+                        completed.insert(*quest);
+                    }
+                    GameplayEvent::CompanionRelationChanged {
+                        observer,
+                        subject,
+                        current,
+                        ..
+                    } if *subject == self.document.player => {
+                        affinity.insert(*observer, Some(*current));
+                    }
+                    _ => {}
+                }
+            }
+            let actual: Vec<_> = receipt
+                .events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::CompanionJoined { .. } | GameplayEvent::CompanionLeft { .. }
+                    )
+                })
+                .cloned()
+                .collect();
+            if actual != expected.into_iter().collect::<Vec<_>>() {
+                return Err(incompatible(
+                    "companion membership events differ from command",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_rest_journal(&self) -> Result<(), GameplayError> {
+        let Some(policy) = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.camp)
+        else {
+            if self
+                .state
+                .receipts
+                .iter()
+                .flat_map(|receipt| &receipt.events)
+                .any(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::LongRestStarted { .. }
+                            | GameplayEvent::LongRestInterrupted { .. }
+                            | GameplayEvent::LongRestFinished { .. }
+                            | GameplayEvent::LongRestRecovered { .. }
+                    )
+                })
+            {
+                return Err(incompatible("rest event without camp rules"));
+            }
+            return Ok(());
+        };
+        let minute = self
+            .document
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.clock.nanoseconds_per_minute())
+            .ok_or_else(|| incompatible("rest calendar missing"))?;
+        let mut active = BTreeMap::<EntityId, (u64, u64, u32, Vec<EntityId>)>::new();
+        for receipt in &self.state.receipts {
+            let now = receipt
+                .simulation_time_ns
+                .ok_or_else(|| incompatible("rest receipt lacks time"))?;
+            let actor = receipt.request.actor;
+            match receipt.request.action {
+                GameAction::BeginLongRest { duration_minutes } => {
+                    if active.contains_key(&actor) || receipt.events.iter().filter(|event| matches!(event,
+                        GameplayEvent::LongRestStarted { actor: owner, duration_minutes: duration, .. } if *owner == actor && *duration == duration_minutes)).count() != 1 {
+                        return Err(incompatible("invalid rest start"));
+                    }
+                    let Some(GameplayEvent::LongRestStarted { guards, .. }) = receipt
+                        .events
+                        .iter()
+                        .find(|event| matches!(event, GameplayEvent::LongRestStarted { .. }))
+                    else {
+                        return Err(incompatible("rest start missing"));
+                    };
+                    if (policy.guard_turn_minutes == 0 && !guards.is_empty())
+                        || (policy.guard_turn_minutes > 0
+                            && (guards.is_empty() || guards[0] != actor))
+                    {
+                        return Err(incompatible("invalid rest guard roster"));
+                    }
+                    active.insert(
+                        actor,
+                        (receipt.sequence, now, duration_minutes, guards.clone()),
+                    );
+                }
+                GameAction::InterruptLongRest => {
+                    if active.remove(&actor).is_none()
+                        || receipt
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                matches!(event,
+                        GameplayEvent::LongRestInterrupted { actor: owner } if *owner == actor)
+                            })
+                            .count()
+                            != 1
+                    {
+                        return Err(incompatible("invalid rest interruption"));
+                    }
+                }
+                GameAction::FinishLongRest => {
+                    let (sequence, started, duration, guards) = active
+                        .remove(&actor)
+                        .ok_or_else(|| incompatible("rest start missing"))?;
+                    if now.checked_sub(started).is_none_or(|elapsed| elapsed < minute.saturating_mul(u64::from(duration)))
+                        || self.state.receipts.iter().any(|entry| entry.sequence > sequence && entry.sequence < receipt.sequence && matches!(entry.request.action, GameAction::Attack { .. }))
+                        || receipt.events.iter().filter(|event| matches!(event, GameplayEvent::LongRestFinished { actor: owner, duration_minutes } if *owner == actor && *duration_minutes == duration)).count() != 1 {
+                        return Err(incompatible("invalid rest completion"));
+                    }
+                    let mut recovered = BTreeSet::new();
+                    for event in &receipt.events {
+                        if let GameplayEvent::LongRestRecovered {
+                            actor: member,
+                            before,
+                            after,
+                        } = *event
+                        {
+                            let definition = self
+                                .document
+                                .actor(member)
+                                .ok_or_else(|| incompatible("rest member missing"))?;
+                            let allowed = definition.role == ActorRole::Player
+                                || self.document.simulation.as_ref().is_some_and(|simulation| {
+                                    simulation.player_followers.contains_key(&member)
+                                });
+                            let serious = u64::from(before) * 100
+                                <= u64::from(definition.max_vitality)
+                                    * u64::from(policy.serious_wound_below_percent);
+                            let resting = camp_rest_minutes(
+                                duration,
+                                policy.guard_turn_minutes,
+                                &guards,
+                                member,
+                            );
+                            let expected = policy
+                                .preview(
+                                    before,
+                                    definition.max_vitality,
+                                    duration,
+                                    resting,
+                                    serious,
+                                    false,
+                                )
+                                .map_err(|error| incompatible(error.to_string()))?;
+                            if !allowed
+                                || !recovered.insert(member)
+                                || expected.after != after
+                                || after <= before
+                            {
+                                return Err(incompatible("invalid rest recovery"));
+                            }
+                        }
+                    }
+                }
+                _ if receipt.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::LongRestStarted { .. }
+                            | GameplayEvent::LongRestInterrupted { .. }
+                            | GameplayEvent::LongRestFinished { .. }
+                            | GameplayEvent::LongRestRecovered { .. }
+                    )
+                }) =>
+                {
+                    return Err(incompatible("rest event outside its command"));
+                }
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_rescue_journal(&self) -> Result<(), GameplayError> {
+        let Some(policy) = self
+            .document
+            .party_combat_rules()
+            .and_then(|rules| rules.rescue)
+        else {
+            return Ok(());
+        };
+        let mut records = BTreeMap::<EntityId, RescueRecord>::new();
+        for receipt in &self.state.receipts {
+            let now = receipt
+                .simulation_time_ns
+                .ok_or_else(|| incompatible("rescue receipt lacks clock"))?;
+            for event in &receipt.events {
+                match *event {
+                    GameplayEvent::RescueDowned { actor, deadline_ns } => {
+                        if self.document.actor(actor).is_none_or(|definition| definition.role != ActorRole::Friendly)
+                            || !(environmental_receipt(receipt,actor) ||
+                                matches!(receipt.request.action,GameAction::Attack{target} if target==actor)
+                                && receipt.events.iter().any(|event|matches!(event,GameplayEvent::Damage{target,amount,contact:true} if *target==actor && *amount>0))) {
+                            return Err(incompatible("invalid companion defeat"));
+                        }
+                        let record = RescueRecord::downed(
+                            actor,
+                            now,
+                            u64::from(policy.duration_ms) * 1_000_000,
+                        )
+                        .map_err(|error| incompatible(error.to_string()))?;
+                        if record.phase != (RescuePhase::Downed { deadline_ns }) {
+                            return Err(incompatible("invalid rescue deadline"));
+                        }
+                        records.insert(actor, record);
+                    }
+                    GameplayEvent::RescueDied { actor } => {
+                        if self.document.actor(actor).is_none_or(|definition| definition.role != ActorRole::Enemy)
+                            || !(environmental_receipt(receipt,actor) ||
+                                matches!(receipt.request.action,GameAction::Attack{target} if target==actor)
+                                && receipt.events.iter().any(|event|matches!(event,GameplayEvent::Damage{target,amount,contact:true} if *target==actor && *amount>0))) {
+                            return Err(incompatible("invalid enemy death"));
+                        }
+                        records.insert(
+                            actor,
+                            RescueRecord {
+                                version: 1,
+                                actor,
+                                phase: RescuePhase::Dead,
+                            },
+                        );
+                    }
+                    GameplayEvent::PartyCombat {
+                        event: PartyCombatEvent::ActorDefeated { actor },
+                    } => {
+                        if records
+                            .get(&actor)
+                            .is_none_or(|record| record.phase == RescuePhase::Recovered)
+                        {
+                            records.insert(
+                                actor,
+                                RescueRecord::downed(
+                                    actor,
+                                    now,
+                                    u64::from(policy.duration_ms) * 1_000_000,
+                                )
+                                .map_err(|error| incompatible(error.to_string()))?,
+                            );
+                        }
+                    }
+                    GameplayEvent::RescueStabilized { actor } => {
+                        if !matches!(receipt.request.action, GameAction::Stabilize { target } if target == actor)
+                        {
+                            return Err(incompatible(
+                                "rescue stabilization has no matching command",
+                            ));
+                        }
+                        records
+                            .get_mut(&actor)
+                            .ok_or_else(|| incompatible("rescue target was not downed"))?
+                            .stabilize(now)
+                            .map_err(|error| incompatible(error.to_string()))?;
+                    }
+                    GameplayEvent::RescueRaised { actor, vitality } => {
+                        let maximum = self
+                            .document
+                            .actor(actor)
+                            .ok_or_else(|| incompatible("rescue actor missing"))?
+                            .max_vitality;
+                        if !matches!(receipt.request.action, GameAction::Raise { target } if target == actor)
+                            || vitality != policy.raised_vitality.min(maximum)
+                        {
+                            return Err(incompatible("rescue raising has no matching command"));
+                        }
+                        records
+                            .get_mut(&actor)
+                            .ok_or_else(|| incompatible("rescue target was not downed"))?
+                            .raise()
+                            .map_err(|error| incompatible(error.to_string()))?;
+                    }
+                    _ => (),
+                }
+            }
+        }
+        let saved = self
+            .state
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.party_combat.as_ref())
+            .ok_or_else(|| incompatible("rescue state missing"))?;
+        if records != saved.rescues {
+            return Err(incompatible("rescue state differs from journal"));
+        }
+        Ok(())
+    }
+
+    /// Tactical state is reconstructed from retained action receipts, so it is
+    /// saved with the authoritative action journal and never trusts a client copy.
+    #[must_use]
+    pub fn tactical_order(&self, companion: EntityId) -> Option<TacticalOrder> {
+        self.document
+            .simulation
+            .as_ref()?
+            .player_followers
+            .get(&companion)?;
+        if !self.companion_recruited(companion) {
+            return None;
+        }
+        let order = self.state.receipts.iter().rev().find_map(|receipt| {
+            if matches!(receipt.request.action, GameAction::DismissCompanion { companion: member } if member == companion) { return Some(None); }
+            if receipt.events.iter().any(|event| matches!(event, GameplayEvent::TacticalTargetLost { companion: member, .. } if *member == companion)) {
+                return Some(None);
+            }
+            if let GameAction::SetTacticalOrder { companion: member, order } = receipt.request.action {
+                (member == companion).then_some(order)
+            } else {
+                None
+            }
+        }).flatten().unwrap_or(TacticalOrder::Follow);
+        if let TacticalOrder::Attack { target } = order {
+            if self
+                .state
+                .actors
+                .get(&target)
+                .is_none_or(|actor| !actor.active || actor.vitality == 0)
+            {
+                return Some(TacticalOrder::Follow);
+            }
+        }
+        Some(order)
+    }
+
+    pub(crate) fn apply_tactical_order(
+        &self,
+        issuer: EntityId,
+        companion: EntityId,
+        order: Option<TacticalOrder>,
+    ) -> Result<(), GameplayError> {
+        if issuer != self.document.player
+            || self
+                .document
+                .simulation
+                .as_ref()
+                .is_none_or(|simulation| !simulation.player_followers.contains_key(&companion))
+            || !self.companion_recruited(companion)
+        {
+            return Err(refused("issuer cannot command this companion"));
+        }
+        TacticalAssignment {
+            version: 1,
+            companion,
+            controller: issuer,
+            default_order: TacticalOrder::Follow,
+            temporary_order: None,
+        }
+        .set_order(self, issuer, order)
+    }
+}
+
 fn refused(reason: &str) -> GameplayError {
     GameplayError::ActionRefused(format!("party combat: {reason}"))
 }
@@ -64,6 +1378,20 @@ pub struct PartyCombatDefinition {
     pub counterattack: Option<CounterattackDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub death_return: Option<DeathReturnDefinition>,
+    /// Optional rescue interval; absence preserves the historic defeat path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue: Option<RescuePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camp: Option<CampRecoveryPolicy>,
+    /// Followers in this set join only after an explicit recruitment action.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recruitable: BTreeSet<EntityId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recruitment_quests: BTreeMap<EntityId, EntityId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recruitment_affinity: BTreeMap<EntityId, i16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_relations: Vec<CompanionRelationRule>,
     /// Authored cast duration per ability. Absent or zero keeps the immediate
     /// legacy ability path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -77,9 +1405,35 @@ impl Default for PartyCombatDefinition {
             threat: None,
             counterattack: None,
             death_return: None,
+            rescue: None,
+            camp: None,
+            recruitable: BTreeSet::new(),
+            recruitment_quests: BTreeMap::new(),
+            recruitment_affinity: BTreeMap::new(),
+            companion_relations: Vec::new(),
             cast_times: BTreeMap::new(),
         }
     }
+}
+
+/// A directional opinion; `None` means unknown, not neutral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionRelationRule {
+    pub observer: EntityId,
+    pub subject: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<i16>,
+    pub rescue_delta: i16,
+    pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RescuePolicy {
+    pub version: u32,
+    pub duration_ms: u32,
+    pub raised_vitality: u32,
 }
 
 /// Threat rule, scoped to one enemy/attacker pair.
@@ -152,6 +1506,8 @@ pub struct PendingCast {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartyCombatState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rescues: BTreeMap<EntityId, RescueRecord>,
     /// Enemy victim -> attacker -> accumulated effective damage.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub threat: BTreeMap<EntityId, BTreeMap<EntityId, u64>>,
@@ -221,6 +1577,64 @@ impl PartyCombatDefinition {
     pub fn validate(&self, document: &GameplayDocument) -> Result<(), GameplayError> {
         if self.version != PARTY_COMBAT_VERSION {
             return Err(invalid("unsupported version"));
+        }
+        if self.rescue.is_some_and(|policy| {
+            policy.version != 1
+                || policy.duration_ms == 0
+                || policy.duration_ms > 86_400_000
+                || policy.raised_vitality == 0
+                || policy.raised_vitality > crate::MAX_ABILITY_POINTS
+        }) {
+            return Err(invalid("invalid rescue policy"));
+        }
+        if self.rescue.is_some() && self.death_return.is_some() {
+            return Err(invalid("rescue and automatic return cannot both be active"));
+        }
+        if let Some(camp) = self.camp {
+            camp.preview(1, 1, 360, 0, false, false)
+                .map_err(|error| invalid(error.to_string()))?;
+        }
+        if self.recruitment_quests.iter().any(|(actor, quest)| {
+            !self.recruitable.contains(actor) || document.quest(*quest).is_none()
+        }) || self.recruitment_affinity.iter().any(|(actor, score)| {
+            !self.recruitable.contains(actor)
+                || !(-100..=100).contains(score)
+                || !self
+                    .companion_relations
+                    .iter()
+                    .any(|r| r.observer == *actor && r.subject == document.player)
+        }) {
+            return Err(invalid(
+                "Définissez la quête et la relation du compagnon envers le joueur avant de fixer ses conditions de recrutement.",
+            ));
+        }
+        if self.recruitable.len() > crate::MAX_COOPERATIVE_PLAYERS
+            || self.recruitable.iter().any(|actor| {
+                document
+                    .actor(*actor)
+                    .is_none_or(|definition| definition.role != ActorRole::Friendly)
+                    || document
+                        .simulation
+                        .as_ref()
+                        .is_none_or(|simulation| !simulation.player_followers.contains_key(actor))
+            })
+        {
+            return Err(invalid("recruitable companions must be authored followers"));
+        }
+        let mut pairs = BTreeSet::new();
+        if self.companion_relations.len() > crate::MAX_PERSONAL_RELATIONS
+            || self.companion_relations.iter().any(|rule| {
+                rule.observer == rule.subject
+                    || document.actor(rule.observer).is_none()
+                    || document.actor(rule.subject).is_none()
+                    || !pairs.insert((rule.observer, rule.subject))
+                    || rule.initial.is_some_and(|value| {
+                        !(crate::MIN_RELATION..=crate::MAX_RELATION).contains(&value)
+                    })
+                    || !(crate::MIN_RELATION..=crate::MAX_RELATION).contains(&rule.rescue_delta)
+            })
+        {
+            return Err(invalid("invalid companion relation"));
         }
         if let Some(threat) = &self.threat
             && !(1..=MAX_THREAT_PER_ATTACKER).contains(&threat.max_per_attacker)
@@ -298,6 +1712,16 @@ impl PartyCombatState {
         rules
             .validate(document)
             .map_err(|error| incompatible(error.to_string()))?;
+        for (&actor, record) in &self.rescues {
+            if rules.rescue.is_none()
+                || record.version != 1
+                || record.actor != actor
+                || document.actor(actor).is_none()
+                || !state.actors.contains_key(&actor)
+            {
+                return Err(incompatible("invalid rescue record"));
+            }
+        }
         let threat_cap = rules
             .threat
             .as_ref()
@@ -790,6 +2214,30 @@ impl GameSession {
             dead.iter()
                 .map(|(actor, _)| PartyCombatEvent::ActorDefeated { actor: *actor }),
         );
+        if let Some(policy) = rules.rescue {
+            let now = state
+                .simulation
+                .as_ref()
+                .map(|simulation| simulation.elapsed_ns)
+                .ok_or_else(|| refused("rescue requires the simulation clock"))?;
+            for (actor, _) in &dead {
+                if combat
+                    .rescues
+                    .get(actor)
+                    .is_none_or(|record| record.phase == RescuePhase::Recovered)
+                {
+                    combat.rescues.insert(
+                        *actor,
+                        RescueRecord::downed(
+                            *actor,
+                            now,
+                            u64::from(policy.duration_ms) * 1_000_000,
+                        )?,
+                    );
+                }
+            }
+            return Ok(events);
+        }
         let Some(rule) = &rules.death_return else {
             return Ok(events);
         };
@@ -926,6 +2374,127 @@ impl GameplayDocument {
 }
 
 impl GameSession {
+    /// Persistent rescue outcome projected at the current simulation time.
+    /// Unknown or unconfigured rescue state stays distinct from death.
+    #[must_use]
+    pub fn rescue_phase(&self, actor: EntityId) -> Option<RescuePhase> {
+        // Never expose loot from an older life during a pending physics settlement.
+        if self.environmental_defeats().contains(&actor) {
+            return None;
+        }
+        let simulation = self.state.simulation.as_ref()?;
+        let mut record = *simulation.party_combat.as_ref()?.rescues.get(&actor)?;
+        // An encounter may reactivate an actor after a retained death. Never
+        // expose a corpse while that actor is currently alive.
+        if self
+            .state
+            .actors
+            .get(&actor)
+            .is_none_or(|state| !state.active || state.vitality > 0)
+        {
+            return (record.phase == RescuePhase::Recovered).then_some(RescuePhase::Recovered);
+        }
+        record.observe_time(simulation.elapsed_ns);
+        Some(record.phase)
+    }
+
+    /// One authoritative settlement per newly lethal impact or heat exposure.
+    /// The frame is already admitted by the physics adapter. A zero-damage
+    /// contact on an old body cannot reset its rescue timer.
+    #[must_use]
+    pub fn environmental_defeats(&self) -> Vec<EntityId> {
+        if self
+            .document
+            .party_combat_rules()
+            .is_none_or(|rules| rules.rescue.is_none())
+        {
+            return Vec::new();
+        }
+        let Some(last) = &self.state.last_frame else {
+            return Vec::new();
+        };
+        if last.frame.tick != self.state.tick {
+            return Vec::new();
+        }
+        let mut actors = BTreeSet::new();
+        for event in &last.events {
+            if let GameplayEvent::Damage{target,amount,..}=event
+                && *amount>0
+                && self.document.actor(*target).is_some_and(|a|a.role!=ActorRole::Player)
+                && self.state.actors.get(target).is_some_and(|a|a.active && a.vitality==0)
+                && !self.state.receipts.iter().rev().take_while(|r|r.tick==self.state.tick).any(|r|
+                    r.events.iter().any(|e|matches!(e,GameplayEvent::RescueDied{actor}|GameplayEvent::RescueDowned{actor,..} if actor==target))){
+                actors.insert(*target);
+            }
+        }
+        actors.into_iter().collect()
+    }
+
+    fn settle_environmental_defeat(
+        &self,
+        state: &mut GameState,
+        actor: EntityId,
+    ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        if !self.environmental_defeats().contains(&actor) {
+            return Err(refused("no current lethal exposure"));
+        }
+        let policy = self
+            .document
+            .party_combat_rules()
+            .and_then(|r| r.rescue)
+            .ok_or_else(|| refused("rescue rules missing"))?;
+        let simulation = state
+            .simulation
+            .as_mut()
+            .ok_or_else(|| refused("simulation missing"))?;
+        let record = if self
+            .document
+            .actor(actor)
+            .is_some_and(|a| a.role == ActorRole::Friendly)
+        {
+            RescueRecord::downed(
+                actor,
+                simulation.elapsed_ns,
+                u64::from(policy.duration_ms) * 1_000_000,
+            )?
+        } else {
+            RescueRecord {
+                version: 1,
+                actor,
+                phase: RescuePhase::Dead,
+            }
+        };
+        let mut events = vec![match record.phase {
+            RescuePhase::Downed { deadline_ns } => {
+                GameplayEvent::RescueDowned { actor, deadline_ns }
+            }
+            _ => GameplayEvent::RescueDied { actor },
+        }];
+        simulation
+            .party_combat
+            .as_mut()
+            .ok_or_else(|| refused("combat missing"))?
+            .rescues
+            .insert(actor, record);
+        if let Some(defs) = &self.document.simulation {
+            for &companion in defs.player_followers.keys() {
+                let order=self.state.receipts.iter().rev().find_map(|r|{
+                    if let GameAction::SetTacticalOrder{companion:id,order}=r.request.action && id==companion{return Some(order);}
+                    if matches!(r.request.action,GameAction::DismissCompanion{companion:id} if id==companion)
+                        || r.events.iter().any(|e|matches!(e,GameplayEvent::TacticalTargetLost{companion:id,..} if *id==companion)){return Some(None);}
+                    None
+                }).flatten();
+                if order == Some(TacticalOrder::Attack { target: actor }) {
+                    events.push(GameplayEvent::TacticalTargetLost {
+                        companion,
+                        target: actor,
+                    });
+                }
+            }
+        }
+        Ok(events)
+    }
+
     /// Defeats observed by physics also settle through an authoritative action,
     /// including cancellation of an unfinished ability without a debit.
     #[must_use]
@@ -950,7 +2519,18 @@ impl GameSession {
                     .actors
                     .get(actor)
                     .is_some_and(|state| state.active && state.vitality == 0)
-                    && (rules.death_return.is_some() || combat.pending_casts.contains_key(actor))
+                    && (rules.death_return.is_some()
+                        || combat.pending_casts.contains_key(actor)
+                        || rules.rescue.is_some()
+                            && combat
+                                .rescues
+                                .get(actor)
+                                .is_none_or(|record| record.phase == RescuePhase::Recovered))
+                    && !(rules.rescue.is_some()
+                        && combat
+                            .rescues
+                            .get(actor)
+                            .is_some_and(|record| record.phase != RescuePhase::Recovered))
             })
             .collect()
     }
@@ -973,6 +2553,13 @@ impl GameSession {
         state: &mut GameState,
         actor: EntityId,
     ) -> Result<Vec<GameplayEvent>, GameplayError> {
+        if self
+            .document
+            .actor(actor)
+            .is_some_and(|a| a.role != ActorRole::Player)
+        {
+            return self.settle_environmental_defeat(state, actor);
+        }
         if !self.defeated_players_requiring_recovery().contains(&actor) {
             return Err(refused("actor has no defeat to resolve"));
         }
@@ -1251,6 +2838,450 @@ mod tests {
             contact,
             amount,
         }
+    }
+
+    fn tactical_fixture() -> GameplayDocument {
+        let mut document = base_document();
+        document.actors.push(fixture_actor(
+            "companion",
+            ActorRole::Friendly,
+            Vec3::new(1.0, 0.0, 0.0),
+            100,
+            0,
+        ));
+        document.actors.push(fixture_actor(
+            "target",
+            ActorRole::Enemy,
+            Vec3::new(1.0, 0.0, 0.0),
+            20,
+            0,
+        ));
+        let simulation = SimulationDefinition {
+            player_followers: BTreeMap::from([(
+                id("companion"),
+                crate::PlayerFollowPolicy {
+                    version: 1,
+                    stop_distance_m: 1.5,
+                },
+            )]),
+            party_combat: Some(PartyCombatDefinition {
+                recruitable: BTreeSet::from([id("companion")]),
+                ..PartyCombatDefinition::default()
+            }),
+            ..SimulationDefinition::default()
+        };
+        document
+            .with_simulation_definition(Some(simulation))
+            .unwrap()
+    }
+
+    fn issue(
+        game: &mut GameSession,
+        name: &str,
+        actor: EntityId,
+        action: GameAction,
+    ) -> Result<crate::GameReceipt, GameplayError> {
+        let request = GameRequest {
+            command_id: CommandId::deterministic(format!("party-combat/test/{name}")),
+            expected_sequence: game.state.sequence,
+            actor,
+            action,
+        };
+        game.execute(
+            &request,
+            crate::ActionObservation {
+                line_of_sight: true,
+                confirmed_contact: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn recruitment_is_authorized_and_orders_reset_after_departure() {
+        let mut game = session(tactical_fixture());
+        let player = id("player");
+        let companion = id("companion");
+        assert!(!game.companion_recruited(companion));
+        assert!(
+            issue(
+                &mut game,
+                "unauthorized",
+                companion,
+                GameAction::RecruitCompanion { companion }
+            )
+            .is_err()
+        );
+        issue(
+            &mut game,
+            "join",
+            player,
+            GameAction::RecruitCompanion { companion },
+        )
+        .unwrap();
+        assert!(game.companion_recruited(companion));
+        assert!(
+            issue(
+                &mut game,
+                "join-again",
+                player,
+                GameAction::RecruitCompanion { companion }
+            )
+            .is_err()
+        );
+        issue(
+            &mut game,
+            "hold",
+            player,
+            GameAction::SetTacticalOrder {
+                companion,
+                order: Some(TacticalOrder::Hold),
+            },
+        )
+        .unwrap();
+        assert_eq!(game.tactical_order(companion), Some(TacticalOrder::Hold));
+        issue(
+            &mut game,
+            "leave",
+            player,
+            GameAction::DismissCompanion { companion },
+        )
+        .unwrap();
+        assert_eq!(game.tactical_order(companion), None);
+        issue(
+            &mut game,
+            "rejoin",
+            player,
+            GameAction::RecruitCompanion { companion },
+        )
+        .unwrap();
+        assert_eq!(game.tactical_order(companion), Some(TacticalOrder::Follow));
+        let bytes = game.save_bytes().unwrap();
+        let resumed = GameSession::resume(
+            tactical_fixture(),
+            ContentHash::from_bytes([23; 32]),
+            &bytes,
+            false,
+        )
+        .unwrap();
+        assert!(resumed.companion_recruited(companion));
+        assert_eq!(
+            resumed.tactical_order(companion),
+            Some(TacticalOrder::Follow)
+        );
+    }
+
+    #[test]
+    fn recruitment_affinity_distinguishes_unknown_from_zero() {
+        let document = tactical_fixture();
+        let companion = id("companion");
+        let player = id("player");
+        let mut rules = document.party_combat_rules().unwrap().clone();
+        rules.recruitment_affinity.insert(companion, 0);
+        rules.companion_relations.push(CompanionRelationRule {
+            observer: companion,
+            subject: player,
+            initial: None,
+            rescue_delta: 0,
+            visible: true,
+        });
+        let unknown_document = document
+            .with_party_combat_definition(Some(rules.clone()))
+            .unwrap();
+        let mut unknown = session(unknown_document);
+        assert!(
+            issue(
+                &mut unknown,
+                "unknown-affinity",
+                player,
+                GameAction::RecruitCompanion { companion }
+            )
+            .is_err()
+        );
+        assert!(!unknown.companion_recruited(companion));
+        rules.companion_relations[0].initial = Some(0);
+        let known_document = document.with_party_combat_definition(Some(rules)).unwrap();
+        let mut known = session(known_document.clone());
+        issue(
+            &mut known,
+            "zero-affinity",
+            player,
+            GameAction::RecruitCompanion { companion },
+        )
+        .unwrap();
+        let saved = known.save_bytes().unwrap();
+        let resumed = GameSession::resume(
+            known_document,
+            ContentHash::from_bytes([23; 32]),
+            &saved,
+            false,
+        )
+        .unwrap();
+        assert!(resumed.companion_recruited(companion));
+    }
+
+    #[test]
+    fn defeated_target_releases_order_even_after_reactivation() {
+        let mut game = session(tactical_fixture());
+        let player = id("player");
+        let companion = id("companion");
+        let target = id("target");
+        issue(
+            &mut game,
+            "join-target",
+            player,
+            GameAction::RecruitCompanion { companion },
+        )
+        .unwrap();
+        issue(
+            &mut game,
+            "target",
+            player,
+            GameAction::SetTacticalOrder {
+                companion,
+                order: Some(TacticalOrder::Attack { target }),
+            },
+        )
+        .unwrap();
+        let receipt = issue(
+            &mut game,
+            "defeat-target",
+            player,
+            GameAction::Attack { target },
+        )
+        .unwrap();
+        assert!(receipt.events.iter().any(|event| matches!(event, GameplayEvent::TacticalTargetLost { companion: member, target: lost } if *member == companion && *lost == target)));
+        let bytes = game.save_bytes().unwrap();
+        let mut resumed = GameSession::resume(
+            tactical_fixture(),
+            ContentHash::from_bytes([23; 32]),
+            &bytes,
+            false,
+        )
+        .unwrap();
+        resumed.state.actors.get_mut(&target).unwrap().vitality = 20;
+        assert_eq!(
+            resumed.tactical_order(companion),
+            Some(TacticalOrder::Follow)
+        );
+    }
+
+    #[test]
+    fn rest_caps_serious_wounds_and_accounts_for_watch_time() {
+        let policy = CampRecoveryPolicy {
+            version: 1,
+            vitality_per_hour: 10,
+            untreated_serious_wound_cap_percent: 70,
+            serious_wound_below_percent: 30,
+            danger_radius_m: 10,
+            guard_turn_minutes: 60,
+        };
+        let preview = policy.preview(20, 100, 480, 480, true, false).unwrap();
+        assert_eq!(preview.after, 70);
+        assert!(!preview.interrupted);
+        assert_eq!(
+            policy
+                .preview(20, 100, 480, 120, true, false)
+                .unwrap()
+                .after,
+            40
+        );
+        assert!(
+            policy
+                .preview(20, 100, 480, 120, true, false)
+                .unwrap()
+                .interrupted
+        );
+        assert_eq!(
+            policy.preview(0, 100, 480, 480, true, false).unwrap().after,
+            0
+        );
+        let guards = [id("player"), id("companion")];
+        assert_eq!(camp_rest_minutes(150, 60, &guards, guards[0]), 60);
+        assert_eq!(camp_rest_minutes(150, 60, &guards, guards[1]), 90);
+    }
+
+    #[test]
+    fn completed_rest_uses_simulation_clock_and_reopens_after_save() {
+        let policy = CampRecoveryPolicy {
+            version: 1,
+            vitality_per_hour: 10,
+            untreated_serious_wound_cap_percent: 70,
+            serious_wound_below_percent: 30,
+            danger_radius_m: 10,
+            guard_turn_minutes: 0,
+        };
+        let simulation = SimulationDefinition {
+            clock: crate::SimulationClockDefinition {
+                start_day: 0,
+                start_minute: 22 * 60,
+                milliseconds_per_minute: 1,
+            },
+            party_combat: Some(PartyCombatDefinition {
+                camp: Some(policy),
+                ..PartyCombatDefinition::default()
+            }),
+            ..SimulationDefinition::default()
+        };
+        let mut source = base_document();
+        source.actors.push(fixture_actor(
+            "companion",
+            ActorRole::Friendly,
+            Vec3::new(1.0, 0.0, 0.0),
+            100,
+            0,
+        ));
+        let document = source.with_simulation_definition(Some(simulation)).unwrap();
+        let mut game = session(document.clone());
+        let player = id("player");
+        assert!(
+            issue(
+                &mut game,
+                "rest-npc",
+                id("companion"),
+                GameAction::BeginLongRest {
+                    duration_minutes: 480
+                }
+            )
+            .is_err()
+        );
+        issue(
+            &mut game,
+            "rest-start",
+            player,
+            GameAction::BeginLongRest {
+                duration_minutes: 480,
+            },
+        )
+        .unwrap();
+        assert!(
+            issue(
+                &mut game,
+                "rest-too-early",
+                player,
+                GameAction::FinishLongRest
+            )
+            .is_err()
+        );
+        let frame = crate::PhysicsFrame {
+            source_hash: game.source_hash(),
+            tick: 1,
+            simulation_step_ns: Some(480_000_000),
+            actors: game
+                .state
+                .actors
+                .iter()
+                .map(|(&actor, state)| crate::ActorObservation {
+                    actor,
+                    position: state.position,
+                })
+                .collect(),
+            objects: vec![],
+            contacts: vec![],
+            heat: vec![],
+            danger: vec![],
+        };
+        game.advance_frame(&frame).unwrap();
+        assert_eq!(game.long_rest_progress(player), Some((480, 480)));
+        issue(&mut game, "rest-finish", player, GameAction::FinishLongRest).unwrap();
+        assert!(game.long_rest_window(player));
+        assert!(issue(&mut game, "rest-replay", player, GameAction::FinishLongRest).is_err());
+        let bytes = game.save_bytes().unwrap();
+        let resumed =
+            GameSession::resume(document, ContentHash::from_bytes([23; 32]), &bytes, false)
+                .unwrap();
+        assert!(resumed.long_rest_window(player));
+        let clock = &resumed.document().simulation.as_ref().unwrap().clock;
+        let now = resumed.state().simulation.as_ref().unwrap().elapsed_ns;
+        let moment = clock.moment_at(now).unwrap();
+        assert_eq!((moment.day, moment.hour, moment.minute), (1, 6, 0));
+    }
+
+    #[test]
+    fn serialized_rescue_keeps_deadline_and_cannot_raise_the_dead() {
+        let actor = id("companion");
+        let original = RescueRecord::downed(actor, 100, 50).unwrap();
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let mut restored: RescueRecord = serde_json::from_slice(&bytes).unwrap();
+        restored.observe_time(149);
+        assert_eq!(restored.phase, RescuePhase::Downed { deadline_ns: 150 });
+        assert!(restored.raise().is_err());
+        restored.observe_time(150);
+        assert_eq!(restored.phase, RescuePhase::Dead);
+        assert!(restored.stabilize(150).is_err());
+        assert!(restored.raise().is_err());
+        let mut stabilized = original;
+        stabilized.stabilize(149).unwrap();
+        stabilized.observe_time(500);
+        stabilized.raise().unwrap();
+        assert_eq!(stabilized.phase, RescuePhase::Recovered);
+    }
+
+    #[test]
+    fn rescue_changes_only_the_authored_direction_and_survives_reload() {
+        let mut document = tactical_fixture();
+        document.profile.attack_damage = 100;
+        let companion = id("companion");
+        let player = id("player");
+        let mut rules = document.party_combat_rules().unwrap().clone();
+        rules.rescue = Some(RescuePolicy {
+            version: 1,
+            duration_ms: 60_000,
+            raised_vitality: 10,
+        });
+        rules.companion_relations = vec![
+            CompanionRelationRule {
+                observer: companion,
+                subject: player,
+                initial: None,
+                rescue_delta: 8,
+                visible: true,
+            },
+            CompanionRelationRule {
+                observer: player,
+                subject: companion,
+                initial: Some(12),
+                rescue_delta: 5,
+                visible: true,
+            },
+        ];
+        document = document.with_party_combat_definition(Some(rules)).unwrap();
+        let mut game = session(document.clone());
+        assert_eq!(game.companion_relation(companion, player), None);
+        assert_eq!(game.companion_relation(player, companion), Some(12));
+        issue(
+            &mut game,
+            "knock-down",
+            id("target"),
+            GameAction::Attack { target: companion },
+        )
+        .unwrap();
+        assert!(matches!(
+            game.rescue_phase(companion),
+            Some(RescuePhase::Downed { .. })
+        ));
+        issue(
+            &mut game,
+            "stabilize",
+            player,
+            GameAction::Stabilize { target: companion },
+        )
+        .unwrap();
+        issue(
+            &mut game,
+            "raise",
+            player,
+            GameAction::Raise { target: companion },
+        )
+        .unwrap();
+        assert_eq!(game.companion_relation(companion, player), Some(8));
+        assert_eq!(game.companion_relation(player, companion), Some(12));
+        let bytes = game.save_bytes().unwrap();
+        let resumed =
+            GameSession::resume(document, ContentHash::from_bytes([23; 32]), &bytes, false)
+                .unwrap();
+        assert_eq!(resumed.companion_relation(companion, player), Some(8));
+        assert_eq!(resumed.companion_relation(player, companion), Some(12));
     }
 
     #[test]
@@ -1941,4 +3972,10 @@ mod tests {
         assert_eq!(state.actors.get(&id("player")).unwrap(), &before);
         assert!(combat.pending_casts.is_empty());
     }
+}
+
+pub(crate) fn environmental_receipt(receipt: &crate::GameReceipt, actor: EntityId) -> bool {
+    matches!(receipt.request.action,GameAction::RecoverDefeated) && receipt.request.actor==actor
+        && receipt.request.command_id==CommandId::deterministic(format!("party-combat/recover/{actor}/{}",receipt.tick))
+        && receipt.events.iter().filter(|e|matches!(e,GameplayEvent::RescueDied{actor:id}|GameplayEvent::RescueDowned{actor:id,..} if *id==actor)).count()==1
 }

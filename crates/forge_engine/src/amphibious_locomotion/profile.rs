@@ -20,6 +20,7 @@ pub struct MotionProfile {
     pub ladder_radius_m: f32,
     pub ladder_speed_mps: f32,
     pub ladder_exit_margin_m: f32,
+    pub standing_height_m: f32,
     pub eye_height_m: f32,
     pub swim_eye_height_m: f32,
 }
@@ -44,6 +45,7 @@ impl Default for MotionProfile {
             ladder_radius_m: 1.1,
             ladder_speed_mps: 1.6,
             ladder_exit_margin_m: 1.0,
+            standing_height_m: super::WALK_HEIGHT,
             eye_height_m: 1.62,
             swim_eye_height_m: 1.62 * 0.1,
         }
@@ -64,6 +66,13 @@ impl std::fmt::Display for InvalidMotionProfile {
     }
 }
 impl std::error::Error for InvalidMotionProfile {}
+
+impl ValidatedMotionProfile {
+    #[must_use]
+    pub const fn standing_height_m(&self) -> f32 {
+        self.0.standing_height_m
+    }
+}
 
 impl MotionProfile {
     pub fn validate(self) -> Result<ValidatedMotionProfile, InvalidMotionProfile> {
@@ -86,6 +95,7 @@ impl MotionProfile {
             ("ladder_radius_m", self.ladder_radius_m),
             ("ladder_speed_mps", self.ladder_speed_mps),
             ("ladder_exit_margin_m", self.ladder_exit_margin_m),
+            ("standing_height_m", self.standing_height_m),
             ("eye_height_m", self.eye_height_m),
             ("swim_eye_height_m", self.swim_eye_height_m),
         ] {
@@ -93,7 +103,10 @@ impl MotionProfile {
                 return Err(InvalidMotionProfile { field });
             }
         }
-        if self.swim_entry_depth_m <= self.stand_depth_m || self.wade_speed_factor > 1.0 {
+        if self.swim_entry_depth_m <= self.stand_depth_m
+            || self.wade_speed_factor > 1.0
+            || !(1.2..=2.2).contains(&self.standing_height_m)
+        {
             return Err(InvalidMotionProfile {
                 field: "immersion hysteresis or wading factor",
             });

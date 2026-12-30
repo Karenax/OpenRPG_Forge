@@ -355,6 +355,54 @@ fn village_three_days_account_for_all_units_and_preserve_quest_items() {
 }
 
 #[test]
+fn village_shortage_quest_and_quiet_fallback_are_deterministic_without_provider() {
+    let (doc, ids) = settlement();
+    let mut continuous = session(doc.clone());
+    let mut interrupted = session(doc.clone());
+    let quests_before = continuous.state().quests.clone();
+    advance(&mut continuous, 3 * 1440);
+    advance(&mut interrupted, 2 * 1440 + 630);
+    interrupted = reopen(&interrupted);
+    advance(&mut interrupted, 810);
+    let day = continuous.village_day().unwrap();
+    assert_eq!(interrupted.village_day().unwrap(), day);
+    assert_eq!(
+        day.event,
+        VillageEvent::Shortage {
+            resident: person("elder")
+        }
+    );
+    let stock = day.stocks[&person("elder")];
+    assert_eq!(stock.remaining, stock.reserved);
+    assert!(stock.unmet > 0);
+    assert_eq!(continuous.state().quests, quests_before);
+    assert_eq!(interrupted.state().quests, quests_before);
+    let talk = |choice| GameAction::ChooseDialogue {
+        speaker: person("smith"),
+        node: person("hello"),
+        choice: person(choice),
+    };
+    execute(&mut interrupted, talk("accept"));
+    execute(&mut interrupted, transfer(ids, 1, TransferDirection::Take));
+    execute(&mut interrupted, talk("finish"));
+    assert_eq!(
+        interrupted.quest_status_for(interrupted.document().player, person("repair")),
+        Some(QuestStatus::Completed)
+    );
+
+    let mut village = doc.village().unwrap().clone();
+    for resident in village.residents.values_mut() {
+        resident.work = None;
+    }
+    let mut quiet = session(doc.with_village(Some(village)).unwrap());
+    advance(&mut quiet, 3 * 1440);
+    assert_eq!(quiet.village_day().unwrap().event, VillageEvent::Quiet);
+    assert!(quiet.village_notice().is_none());
+    assert_eq!(quiet.state().quests, quests_before);
+    assert_eq!(reopen(&quiet).village_day(), quiet.village_day());
+}
+
+#[test]
 fn village_discussion_cannot_create_facts_or_override_a_protected_line() {
     let (doc, ids) = settlement();
     let mut game = session(doc.clone());
@@ -420,6 +468,37 @@ fn village_discussion_cannot_create_facts_or_override_a_protected_line() {
         .unwrap();
     assert_eq!(reply.origin, ReplyOrigin::Protected);
     assert_eq!(reply.text, "Un outil manque.");
+}
+
+#[test]
+fn village_choices_only_expose_authorized_current_fact_and_protected_text() {
+    let (doc, ids) = settlement();
+    let mut game = session(doc.clone());
+    let resident = person("smith");
+    assert!(game.village_choices(resident).is_empty());
+    observe(&mut game, ids, TransferDirection::Take, true);
+    let before = game.save_bytes().unwrap();
+    let choices = game.village_choices(resident);
+    assert!(!choices.is_empty());
+    assert!(choices.len() <= 3);
+    assert!(
+        choices
+            .iter()
+            .all(|choice| choice.origin == ReplyOrigin::ApprovedIntent)
+    );
+    assert_eq!(game.save_bytes().unwrap(), before);
+    assert!(game.village_choices(person("visitor")).is_empty());
+
+    let mut village = doc.village().unwrap().clone();
+    village.residents.get_mut(&resident).unwrap().protected_line = Some("Un outil manque.".into());
+    let mut protected = session(doc.with_village(Some(village)).unwrap());
+    observe(&mut protected, ids, TransferDirection::Take, true);
+    let choices = protected.village_choices(resident);
+    assert!(choices.is_empty());
+    assert_eq!(
+        protected.village_reply(resident, None).unwrap().text,
+        "Un outil manque."
+    );
 }
 
 #[test]
@@ -552,4 +631,93 @@ fn village_author_trial_respects_distance_secrets_and_quest_outcomes_and_never_t
     let other = doc.with_container_definition(ids.chest, locked).unwrap();
     assert!(other.rehearse_village(witness, true).is_err());
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn village_solo_slot_reopens_the_written_version_with_a_pinned_resume() {
+    use forge_gameplay::{
+        linked_solo::is_linked_slot,
+        native_storage::{GameStorage, StartIntent},
+    };
+
+    let (doc, ids) = settlement();
+    let mut game = session(doc.clone());
+    observe(&mut game, ids, TransferDirection::Take, true);
+    let bytes = game.save_bytes().unwrap();
+    let hash = forge_core::bytes_sha256(&bytes);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"],
+        10
+    );
+    let root = std::env::temp_dir().join(format!("forge-village-slot-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut slot = GameStorage::open(&root, &doc).unwrap();
+    slot.save(&bytes).unwrap();
+    slot.request_pinned_resume(&doc, game.source_hash(), false, hash)
+        .unwrap();
+    drop(slot);
+
+    assert_eq!(
+        is_linked_slot(&root, doc.module_id, doc.area_id),
+        Ok(Some(false))
+    );
+    let mut slot = GameStorage::open_existing(&root, &doc).unwrap().unwrap();
+    let (saved, compatible) = slot
+        .requested_resume_with_intent(&doc, StartIntent::Resume(hash))
+        .unwrap();
+    assert!(!compatible);
+    assert_eq!(saved.as_ref(), Some(&bytes));
+    let resumed =
+        GameSession::resume(doc, game.source_hash(), &saved.unwrap(), compatible).unwrap();
+    assert_eq!(resumed.state(), game.state());
+    assert_eq!(resumed.save_bytes().unwrap(), bytes);
+    slot.consume_resume_request().unwrap();
+    drop(slot);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn village_protected_reaction_and_secret_survive_new_proposals_and_resume() {
+    let (doc, ids) = settlement();
+    let smith = person("smith");
+    let keeper = person("keeper");
+    let line = "La cloche a sonné au retrait.";
+    let mut village = doc.village().unwrap().clone();
+    village.residents.get_mut(&smith).unwrap().protected_line = Some(line.into());
+    let configured = doc.with_village(Some(village)).unwrap();
+    let mut original = session(configured);
+    let cause = observe(&mut original, ids, TransferDirection::Take, true)
+        .request
+        .command_id;
+    for game in [&original, &reopen(&original)] {
+        let before = game.save_bytes().unwrap();
+        let reply = game.village_reply(smith, None).unwrap();
+        assert_eq!(reply.origin, ReplyOrigin::Protected);
+        assert_eq!(reply.text, line);
+        assert_eq!(reply.cause, cause);
+        assert!(game.villager_memory(keeper)[0].secret);
+        for actor in [smith, keeper] {
+            assert!(game.village_choices(actor).is_empty());
+            for suggestion in [
+                VillageSuggestion::Wording("Tout le monde a vu le retrait."),
+                VillageSuggestion::Intent(VillageIntent::Report),
+            ] {
+                let proposal = VillageProposal {
+                    resident: actor,
+                    cause,
+                    sequence: game.state().sequence,
+                    latency_ms: 0,
+                    suggestion,
+                };
+                let result = game.village_reply(actor, Some(proposal));
+                if actor == smith {
+                    assert_eq!(result.as_ref(), Some(&reply));
+                } else {
+                    assert!(result.is_none());
+                }
+            }
+        }
+        assert_eq!(game.save_bytes().unwrap(), before);
+    }
 }

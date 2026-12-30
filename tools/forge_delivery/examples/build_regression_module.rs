@@ -489,6 +489,7 @@ fn visual_bindings(
     ]
     .into_iter()
     .map(|(entity, index, scale)| GameplayVisualBinding {
+        contact_anchor: None,
         animation: None,
         area_id: document.area_id,
         entity_id: *entity,

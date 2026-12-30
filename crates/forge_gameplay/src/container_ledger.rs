@@ -29,6 +29,10 @@ fn is_item_event(event: &GameplayEvent) -> bool {
             | GameplayEvent::ItemTransferred { .. }
             | GameplayEvent::ContainerLocked { .. }
             | GameplayEvent::TradeAccepted { .. }
+            | GameplayEvent::ShopPurchased { .. }
+            | GameplayEvent::WorkshopStarted { .. }
+            | GameplayEvent::WorkshopCancelled { .. }
+            | GameplayEvent::WorkshopFinished { .. }
     )
 }
 
@@ -61,6 +65,8 @@ struct ItemLedger<'a> {
     personal_quests: BTreeMap<EntityId, BTreeMap<EntityId, QuestStatus>>,
     pickups: BTreeSet<EntityId>,
     trades: TradeLedger,
+    shops: BTreeMap<EntityId, crate::ShopState>,
+    workshops: BTreeMap<EntityId, crate::WorkshopState>,
 }
 
 impl<'a> ItemLedger<'a> {
@@ -90,6 +96,13 @@ impl<'a> ItemLedger<'a> {
             personal_quests: BTreeMap::new(),
             pickups: BTreeSet::new(),
             trades: TradeLedger::default(),
+            shops: document
+                .simulation
+                .as_ref()
+                .and_then(|simulation| simulation.workshop.as_ref())
+                .map(|catalog| catalog.initial_state().shops)
+                .unwrap_or_default(),
+            workshops: BTreeMap::new(),
         }
     }
 
@@ -367,7 +380,11 @@ impl<'a> ItemLedger<'a> {
         clippy::too_many_lines,
         reason = "Replay all item-mutating actions in one ordered dispatch before comparing their events."
     )]
-    fn apply(&mut self, receipt: &GameReceipt) -> Result<(), GameplayError> {
+    fn apply(
+        &mut self,
+        receipt: &GameReceipt,
+        historical_character: Option<&crate::CreatedCharacter>,
+    ) -> Result<(), GameplayError> {
         let actor = receipt.request.actor;
         match self.trades.observe(&receipt.request)? {
             TradeObservation::None => {}
@@ -448,6 +465,140 @@ impl<'a> ItemLedger<'a> {
                     quantity,
                     direction,
                 }]
+            }
+            GameAction::BuyFromShop { vendor, quote } => {
+                let shop = self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|simulation| simulation.workshop.as_ref())
+                    .and_then(|catalog| catalog.shops.iter().find(|shop| shop.vendor == vendor))
+                    .ok_or_else(|| invalid("shop absent"))?;
+                let capacity = self
+                    .document
+                    .actor(actor)
+                    .ok_or_else(|| invalid("actor absent"))?
+                    .inventory_capacity;
+                let stock = self
+                    .shops
+                    .get_mut(&vendor)
+                    .ok_or_else(|| invalid("shop stock absent"))?;
+                let bag = self
+                    .actors
+                    .get_mut(&actor)
+                    .ok_or_else(|| invalid("actor absent"))?;
+                shop.purchase(self.document, stock, bag, capacity, &quote)?;
+                vec![GameplayEvent::ShopPurchased { vendor, quote }]
+            }
+            GameAction::StartWorkshop { recipe, station } => {
+                let catalog = &self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|s| s.workshop.as_ref())
+                    .ok_or_else(|| invalid("workshop absent"))?
+                    .workshop;
+                let definition = catalog
+                    .recipes
+                    .iter()
+                    .find(|entry| entry.id == recipe)
+                    .ok_or_else(|| invalid("recipe absent"))?;
+                let skill = match &definition.skill {
+                    Some(id) => historical_character
+                        .and_then(|character| character.progress.skills.get(id))
+                        .copied()
+                        .ok_or_else(|| invalid("profession skill absent"))?,
+                    None => 0,
+                };
+                let now = receipt
+                    .simulation_time_ns
+                    .ok_or_else(|| invalid("workshop time absent"))?;
+                let bag = self
+                    .actors
+                    .get_mut(&actor)
+                    .ok_or_else(|| invalid("actor absent"))?;
+                catalog.start(
+                    self.document,
+                    self.workshops.entry(actor).or_default(),
+                    bag,
+                    recipe,
+                    station,
+                    now,
+                    skill,
+                )?;
+                vec![GameplayEvent::WorkshopStarted {
+                    recipe,
+                    station,
+                    skill,
+                }]
+            }
+            GameAction::CancelWorkshop => {
+                let catalog = &self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|s| s.workshop.as_ref())
+                    .ok_or_else(|| invalid("workshop absent"))?
+                    .workshop;
+                let capacity = self
+                    .document
+                    .actor(actor)
+                    .ok_or_else(|| invalid("actor absent"))?
+                    .inventory_capacity;
+                let current = self
+                    .workshops
+                    .get_mut(&actor)
+                    .ok_or_else(|| invalid("workshop job absent"))?;
+                let recipe = current
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| invalid("workshop job absent"))?
+                    .recipe;
+                catalog.cancel(
+                    self.document,
+                    current,
+                    self.actors
+                        .get_mut(&actor)
+                        .ok_or_else(|| invalid("actor absent"))?,
+                    capacity,
+                )?;
+                vec![GameplayEvent::WorkshopCancelled { recipe }]
+            }
+            GameAction::FinishWorkshop => {
+                let catalog = &self
+                    .document
+                    .simulation
+                    .as_ref()
+                    .and_then(|s| s.workshop.as_ref())
+                    .ok_or_else(|| invalid("workshop absent"))?
+                    .workshop;
+                let capacity = self
+                    .document
+                    .actor(actor)
+                    .ok_or_else(|| invalid("actor absent"))?
+                    .inventory_capacity;
+                let current = self
+                    .workshops
+                    .get_mut(&actor)
+                    .ok_or_else(|| invalid("workshop job absent"))?;
+                let recipe = current
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| invalid("workshop job absent"))?
+                    .recipe;
+                let now = receipt
+                    .simulation_time_ns
+                    .ok_or_else(|| invalid("workshop time absent"))?;
+                let success = catalog.finish(
+                    self.document,
+                    current,
+                    self.actors
+                        .get_mut(&actor)
+                        .ok_or_else(|| invalid("actor absent"))?,
+                    capacity,
+                    now,
+                )?;
+                vec![GameplayEvent::WorkshopFinished { recipe, success }]
             }
             GameAction::SetContainerLocked { object, locked } => {
                 let key = self
@@ -595,8 +746,13 @@ impl GameSession {
                     .carry(&transfer.transfer)
                     .map_err(|error| invalid(error.to_string()))?;
             }
+            let historical = if matches!(receipt.request.action, GameAction::StartWorkshop { .. }) {
+                self.character_at_sequence(receipt.request.actor, Some(receipt.sequence))?
+            } else {
+                None
+            };
             ledger
-                .apply(receipt)
+                .apply(receipt, historical.as_ref())
                 .map_err(|error| invalid(error.to_string()))?;
             ledger.release_missing_items();
         }
@@ -628,6 +784,36 @@ impl GameSession {
                     "container inventory or lock differs from retained actions",
                 ));
             }
+        }
+        if self
+            .state
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.workshop.as_ref())
+            .map(|workshop| &workshop.shops)
+            != self
+                .document
+                .simulation
+                .as_ref()
+                .and_then(|simulation| simulation.workshop.as_ref())
+                .map(|_| &ledger.shops)
+        {
+            return Err(invalid("shop stock differs from retained actions"));
+        }
+        if self
+            .state
+            .simulation
+            .as_ref()
+            .and_then(|simulation| simulation.workshop.as_ref())
+            .map(|workshop| &workshop.actors)
+            != self
+                .document
+                .simulation
+                .as_ref()
+                .and_then(|simulation| simulation.workshop.as_ref())
+                .map(|_| &ledger.workshops)
+        {
+            return Err(invalid("workshop state differs from retained actions"));
         }
         for object in &self.document.objects {
             if matches!(object.kind, ObjectKind::Pickup { .. })

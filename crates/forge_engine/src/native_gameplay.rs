@@ -12,7 +12,9 @@ use forge_project::{
 use std::path::Path;
 use std::sync::OnceLock;
 
+mod blockage;
 mod graphics;
+mod narrative;
 mod observations;
 mod presentation;
 mod qualification;
@@ -20,7 +22,13 @@ mod report;
 mod solo_passage;
 mod storage;
 pub use graphics::{NativeGraphicsCommand, NativeGraphicsStatus};
-pub use solo_passage::{SoloDestination, SoloTransitionError};
+pub use narrative::{NarrativeCandidate, NarrativeStage, NarrativeStatus};
+pub use presentation::{
+    AvatarPreview, AvatarStyle, NativeMenuRequest, NativeOverlayFocus, attach_player_bookmarks,
+    install_party_portrait,
+};
+pub use presentation::{nautical, render_interface_preview};
+pub use solo_passage::{SoloAreaNames, SoloDestination, SoloTransitionError};
 #[cfg(test)]
 mod tests;
 
@@ -77,6 +85,7 @@ pub enum NativeGameplayCommand {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, SystemSet)]
 pub enum NativeGameplayUiSet {
     Input,
+    Presentation,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, SystemSet)]
@@ -281,6 +290,7 @@ impl PreparedNativeGameplay {
         } else {
             "Nouvelle partie."
         };
+        presentation::install_navigation(app);
         app.insert_resource(self.runtime)
             .insert_resource(self.storage)
             .insert_resource(NativeGameplayUi {
@@ -291,6 +301,12 @@ impl PreparedNativeGameplay {
             })
             .add_message::<NativeGameplayCommand>()
             .init_resource::<CommandResult>()
+            .init_resource::<blockage::BlockageHint>()
+            .init_resource::<NarrativeStage>()
+            .add_systems(
+                FixedUpdate,
+                blockage::observe.after(crate::PlayerControllerSet::Observe),
+            )
             .add_plugins(GameplayPlugin)
             .add_systems(PostStartup, presentation::spawn)
             .add_systems(
@@ -301,7 +317,8 @@ impl PreparedNativeGameplay {
                 Update,
                 (presentation::scroll, presentation::refresh)
                     .chain()
-                    .after(NativeGameplayUiSet::Input),
+                    .after(NativeGameplayUiSet::Input)
+                    .in_set(NativeGameplayUiSet::Presentation),
             )
             .add_systems(
                 FixedUpdate,
@@ -317,6 +334,31 @@ impl PreparedNativeGameplay {
                     .after(crate::PlayerControllerSet::Camera),
             );
         if let Some(observations) = self.observations {
+            if std::env::var_os("FORGE_GAME_PURSUIT_TRACE").is_some_and(|value| value == "1") {
+                app.init_resource::<crate::gameplay::PursuitSamples>()
+                    .add_systems(
+                        FixedUpdate,
+                        observations::record_pursuit_trace
+                            .after(GameplaySet::NpcDrive)
+                            .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend),
+                    );
+            }
+            if std::env::var_os("FORGE_GAME_VISUAL_CONTACTS").is_some_and(|value| value == "1") {
+                app.init_resource::<crate::gameplay::visuals::VisualContactSamples>()
+                    .add_systems(
+                        PostUpdate,
+                        crate::gameplay::visuals::collect_visual_contacts
+                            .after(bevy::transform::TransformSystems::Propagate),
+                    );
+            }
+            if std::env::var_os("FORGE_GAME_CONTACTS").is_some_and(|value| value == "1") {
+                app.insert_resource(observations::ContactRecording::default())
+                    .add_systems(
+                        FixedUpdate,
+                        observations::record_player_contacts
+                            .after(crate::PlayerControllerSet::Observe),
+                    );
+            }
             app.insert_resource(observations).add_systems(
                 FixedUpdate,
                 observations::record
@@ -493,7 +535,8 @@ fn process_commands(
         last_result.last = Some((command.clone(), result.clone()));
         ui.feedback = match result {
             Ok(()) => match command {
-                NativeGameplayCommand::Action(_) => "Action transmise à la simulation.".into(),
+                // The runtime supplies the acknowledgement or refusal when this action resolves.
+                NativeGameplayCommand::Action(_) => String::new(),
                 NativeGameplayCommand::Save => {
                     "Partie sauvegardée. F9 demande la reprise au prochain lancement.".into()
                 }

@@ -6,6 +6,11 @@ use forge_core::{ContentHash, canonical_json_bytes, canonical_json_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub(crate) const SOLO_SAVE_SCHEMA: &str = "forge.game-save";
+// Native slot inspection and the newest writer must agree. The complete reader
+// still requires the precise version derived from the admitted document.
+pub(crate) const LATEST_SAVE_VERSION: u32 = 13;
+
 const MAX_SAVE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -19,7 +24,7 @@ impl SaveKind {
     const fn schema(self) -> &'static str {
         match self {
             Self::LinkedSolo => "forge.solo-linked.zone",
-            Self::Solo => "forge.game-save",
+            Self::Solo => SOLO_SAVE_SCHEMA,
             Self::Cooperative => "forge.cooperative-game-save",
         }
     }
@@ -62,8 +67,33 @@ impl GameplayDocument {
             }
         }
         let mut functional = self.clone();
-        // Authoring surface visibility never changes the meaning of a saved game.
-        functional.creator = None;
+        // Surface visibility is cosmetic. Character creation rules, when present,
+        // affect the meaning of saved character state and must remain bound to it.
+        // Preserve the historic hash for documents without these rules.
+        let character_creation = functional
+            .creator
+            .as_ref()
+            .and_then(|creator| creator.character_creation.clone());
+        let preparation = functional
+            .game_interface()
+            .filter(|i| i.preparation_slots > 0)
+            .map(|i| crate::GameInterface {
+                spells: i.spells.clone(),
+                preparation_slots: i.preparation_slots,
+                ..Default::default()
+            });
+        functional.creator = (character_creation.is_some() || preparation.is_some()).then_some(
+            crate::CreatorConfiguration {
+                schema: crate::CREATOR_SCHEMA.into(),
+                version: crate::CREATOR_VERSION,
+                required_capabilities: Vec::new(),
+                surfaces: Vec::new(),
+                blueprints: None,
+                interface: preparation,
+                reputation: None,
+                character_creation,
+            },
+        );
         // VO, translations and mix do not mutate inventory, chronology or quest state.
         functional.audio = None;
         functional.version = crate::GAMEPLAY_VERSION;
@@ -148,6 +178,21 @@ impl GameplayDocument {
     }
 
     fn save_version(&self) -> u32 {
+        // Only opt-in features that persist new state or commands select v13.
+        // In particular, ordinary v12 door gestures keep their existing format.
+        if self.creator.as_ref().is_some_and(|creator| {
+            creator.character_creation.is_some() || creator.interface.is_some()
+        }) || self.simulation.as_ref().is_some_and(|simulation| {
+            simulation.workshop.is_some()
+                || simulation.party_combat.as_ref().is_some_and(|party| {
+                    party.camp.is_some()
+                        || party.rescue.is_some()
+                        || !party.recruitable.is_empty()
+                        || !party.companion_relations.is_empty()
+                })
+        }) {
+            return LATEST_SAVE_VERSION;
+        }
         if self
             .simulation
             .as_ref()
@@ -429,6 +474,19 @@ impl GameSession {
     }
 
     fn validate_state_ledgers(&self) -> Result<(), GameplayError> {
+        if self
+            .state
+            .explored_places
+            .iter()
+            .any(|id| !self.document.places.iter().any(|p| p.id == *id))
+        {
+            return Err(GameplayError::IncompatibleSave(
+                "Lieu découvert absent de la carte.".into(),
+            ));
+        }
+        self.validate_character_ledger()?;
+        self.validate_spell_journal()?;
+        self.validate_tactical_journal()?;
         self.validate_environment_state()?;
         self.validate_dialogue_cursors()?;
         self.validate_inventory_ledger()?;

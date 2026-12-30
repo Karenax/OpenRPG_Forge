@@ -101,6 +101,9 @@ mod tests {
             required_capabilities: vec![],
             surfaces: vec![],
             blueprints: None,
+            interface: None,
+            reputation: None,
+            character_creation: None,
         });
         let cases = [
             (DocumentKind::Dialogue, CreatorSurface::Dialogues),

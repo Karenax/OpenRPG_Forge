@@ -85,7 +85,10 @@ fn offer_is_read_only_and_respects_the_exact_3d_boundary_and_pending_effects() {
     for _ in 0..5 {
         let (request, label) = linked.passage.offer(runtime).unwrap();
         assert_eq!(request.door, door);
-        assert!(label.starts_with("Franchir : Porte → Cour"));
+        assert_eq!(
+            label,
+            "Franchir « Porte » vers Cour · sauvegarde automatique"
+        );
     }
     assert_eq!(runtime.session().state(), &before);
     assert_eq!(linked.slot.hash(), None);
@@ -208,6 +211,11 @@ fn admitted_archive_door_and_residency_cannot_be_substituted() {
     let linked = origin.storage.linked().unwrap();
     assert!(!linked.passage.arriving());
     assert!(linked.passage.offer(&origin.runtime).is_none());
+    assert_eq!(
+        linked.issue(&origin.runtime),
+        Some((rules.scope.door, PassageIssue::Arrival))
+    );
+    assert!(linked.slot.hash().is_none());
 }
 
 fn focused_window(app: &mut App) -> Entity {
@@ -234,6 +242,7 @@ fn panel_fixture(mut game: PreparedNativeGameplay) -> (App, Entity) {
     app.init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<bevy::input::keyboard::Key>>()
         .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<crate::native_gameplay::NarrativeStage>()
         .insert_resource(game.storage)
         .insert_resource(NativeGameplayUi {
             open: true,
@@ -414,7 +423,10 @@ fn v2_native_save_captures_and_reopens_live_camera_heading() {
         session,
         storage,
         Some(rules.forward.scope.door),
-        "Cour".into(),
+        SoloAreaNames {
+            current: "Camp".into(),
+            destination: "Cour".into(),
+        },
         rules.forward.scope.entry_archive_sha256,
         |_, _, _, _| panic!("the save must not execute a passage"),
     )
@@ -434,6 +446,64 @@ fn v2_native_save_captures_and_reopens_live_camera_heading() {
     drop(app);
     let (storage, _) = StorageV2::reopen(&dir.root, &rules, saved).unwrap();
     assert!((storage.arrival_facing_degrees().unwrap().unwrap() - 57.296).abs() < 0.001);
+}
+
+#[test]
+fn round_trip_shows_the_resident_area_after_settling_and_the_other_area_in_the_offer() {
+    use forge_gameplay::linked_solo_v2::{RulesV2, StorageV2};
+    let dir = Directory::new();
+    let forward = rules();
+    let rules = RulesV2 {
+        return_door: forward.scope.door,
+        return_required_quest: None,
+        arrivals: [None, None],
+        forward,
+    };
+    let scope = &rules.forward.scope;
+    let (mut slot_v2, mut live) = StorageV2::open(&dir.root, &rules, StartIntent::Fresh).unwrap();
+    for (current, destination, archive) in [
+        ("Cour", "Camp", scope.target_archive_sha256),
+        ("Camp", "Cour", scope.entry_archive_sha256),
+    ] {
+        let preview = slot_v2
+            .preview_with_facing(&live, Some(0), |_, _| Ok(()))
+            .unwrap();
+        slot_v2
+            .commit_live_with_facing(&live, &preview, Some(0), |_, _| Ok(()))
+            .unwrap();
+        let hash = slot_v2.hash().unwrap();
+        drop(slot_v2);
+        let (stored, session) = StorageV2::reopen(&dir.root, &rules, hash).unwrap();
+        let game = PreparedNativeGameplay::from_linked_solo_v2(
+            session,
+            stored,
+            Some(scope.door),
+            SoloAreaNames {
+                current: current.into(),
+                destination: destination.into(),
+            },
+            archive,
+            |_, _, _, _| panic!("the arrival must not cross again"),
+        )
+        .unwrap();
+        let mut app = app_for(game, false);
+        app.update();
+        assert_eq!(
+            app.world().resource::<NativeGameplayUi>().feedback,
+            format!("Zone actuelle : {current}")
+        );
+        let runtime = app.world().resource::<GameplayRuntime>();
+        assert!(
+            slot(&app)
+                .passage
+                .offer(runtime)
+                .unwrap()
+                .1
+                .contains(destination)
+        );
+        drop(app);
+        (slot_v2, live) = StorageV2::reopen(&dir.root, &rules, hash).unwrap();
+    }
 }
 
 fn queue(app: &mut App) {

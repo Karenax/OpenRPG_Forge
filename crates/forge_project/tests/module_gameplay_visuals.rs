@@ -76,6 +76,7 @@ fn fixture() -> (
     let bindings = vec![friend, object]
         .into_iter()
         .map(|entity_id| GameplayVisualBinding {
+            contact_anchor: None,
             animation: None,
             area_id: area,
             entity_id,
@@ -315,4 +316,88 @@ fn invalid_transform_and_resource_limits_are_checked() {
     bindings[0].local_transform = Transform::IDENTITY;
     let many = vec![bindings[0].clone(); MAX_GAMEPLAY_VISUAL_BINDINGS + 1];
     assert!(validate_catalog(&many, &[document.area_id], &assets).is_err());
+}
+
+#[test]
+fn contact_anchors_are_optional_bounded_and_match_gameplay_roles() {
+    let (mut document, mut bindings, assets) = fixture();
+    let old = serde_json::to_value(&bindings).unwrap();
+    assert!(
+        old.as_array()
+            .unwrap()
+            .iter()
+            .all(|value| value.get("contact_anchor").is_none())
+    );
+    document.objects[0].kind = ObjectKind::Door {
+        initially_open: false,
+    };
+    bindings[0].animation = Some(GameplayAnimationProfile {
+        version: 1,
+        skin_index: 0,
+        idle: None,
+        walk: None,
+        run: None,
+        turn: None,
+        interact: Some("Reach".into()),
+    });
+    bindings[0].contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Hand {
+            joint_path: vec!["Root".into(), "Hand".into()],
+            local_offset_m: Vec3::ZERO,
+        },
+    });
+    bindings[1].contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Handle {
+            local_offset_m: Vec3::new(0.2, 0.3, 0.0),
+        },
+    });
+    validate_for_document(&bindings, &document, &assets).unwrap();
+    let bytes = serde_json::to_vec(&bindings).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<GameplayVisualBinding>>(&bytes).unwrap(),
+        bindings
+    );
+    let mut invalid = bindings.clone();
+    invalid[0].animation = None;
+    assert!(validate_for_document(&invalid, &document, &assets).is_err());
+    invalid = bindings.clone();
+    invalid[1].contact_anchor = invalid[0].contact_anchor.clone();
+    assert!(validate_for_document(&invalid, &document, &assets).is_err());
+    invalid = bindings.clone();
+    invalid[0].contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Hand {
+            joint_path: vec!["Root/Hand".into()],
+            local_offset_m: Vec3::ZERO,
+        },
+    });
+    assert!(validate_for_document(&invalid, &document, &assets).is_err());
+    invalid = bindings.clone();
+    invalid[1].contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Handle {
+            local_offset_m: Vec3::new(f32::NAN, 0.0, 0.0),
+        },
+    });
+    assert!(validate_for_document(&invalid, &document, &assets).is_err());
+    invalid[1].contact_anchor = Some(VisualContactAnchor {
+        version: 1,
+        anchor: VisualContactAnchorKind::Handle {
+            local_offset_m: Vec3::new(11.0, 0.0, 0.0),
+        },
+    });
+    assert!(validate_for_document(&invalid, &document, &assets).is_err());
+    assert!(
+        replace_asset(
+            &bindings,
+            document.area_id,
+            &[bindings[1].entity_id],
+            assets[0],
+            assets[1],
+            &assets
+        )
+        .is_err()
+    );
 }

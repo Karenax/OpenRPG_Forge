@@ -2,7 +2,7 @@
 
 Niveau 4 · REF.1 Inventaire des capacités · [Index](../TRAVAUX_FORGE.md#ref) · [Action](../ACTIONS_FORGE.md#ref) · [Stratégie](../STRATEGIE_FORGE.md#ref)
 
-**[Décision du 26 décembre 2026](../ACTIONS_FORGE.md#arbitrages-32)** · Préparation technique uniquement. La Gate 9 reste planifiée. Aucun retrait ni lancement de qualification.
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · Dossier de décision clos après revue documentaire. La réalisation et les essais ci-dessous relèvent de la Gate 9, toujours planifiée. Aucun retrait autorisé.
 
 **Résultat à obtenir** — Chaque capacité commune désigne ses paramètres et un exemple dans un autre univers.
 

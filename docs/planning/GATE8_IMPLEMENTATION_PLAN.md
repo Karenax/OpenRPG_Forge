@@ -1,5 +1,7 @@
 # Gate 8 — Héberger et jouer en coopération
 
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir. Voir le [suivi des réserves](../evidence/gate8/GATE8_PROGRESS_20261118.md).
+
 Plan et ouverture du 18 novembre 2026. Le propriétaire demande un serveur Rust avec une interface graphique, des options de partie, le suivi des ressources et la possibilité de relier ultérieurement certaines fonctions en jeu à un LLM. La première qualification proposée vise un RPG coopératif de deux à quatre joueurs. Huit joueurs constituent un essai de capacité. Les cadences, budgets, bibliothèques et noms de binaires ci-dessous sont des propositions à éprouver. [Suivi de qualification](../evidence/gate8/GATE8_PROGRESS_20261118.md).
 
 ## Partie de référence

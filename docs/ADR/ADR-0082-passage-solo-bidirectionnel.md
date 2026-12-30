@@ -63,5 +63,37 @@ les binaires locaux construits et épinglés par le pilote. Le lanceur vérifie
 également son frontend embarqué. Les chaînes de probe sont distinctes des
 chaînes d’arguments ; le builder vérifie leur présence sans exécuter de
 binaire d’un paquet. Un probe vérifie l’exposition du contrat, pas la
-collision, le niveau, la transaction, la reprise ou le jeu installé. Ces
-probes et les nouveaux témoins attendent leur compilation et leur rejeu.
+collision, le niveau, la transaction, la reprise ou le jeu installé. Les
+[contrôles du 27 décembre 2026](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md#export-et-installation-privés-des-deux-jeux-du-gué)
+ont confirmé les deux sondes sur le kit privé A1, les installations
+isolées, la distinction des deux arrivées par Rapier et la relecture en
+mémoire des positions et caps sur quatre traversées. La marche en fenêtre,
+la reprise par le lanceur et les contrôles de l’interface restent ouverts.
+
+## Rejeu de qualification du passage
+
+Le format optionnel `forge.native-gameplay.solo-route` V1 contient une suite de
+plans `legs`. Il ne change ni les modules ni les parties. Chaque entrée reprend
+les empreintes de l’archive et de la source de sa propre zone. Le processus qui
+héberge la partie choisit l’indice de la scène après le transfert effectif. Un
+plan ne peut imposer ni destination ni position. Les plans mono-scène sans
+passage restent lisibles. Le lanceur ordinaire n’active pas ce pilote local.
+
+Un fichier explicitement épinglé par SHA-256 est limité à 128 Kio, 16 scènes,
+256 étapes et 1 800 secondes cumulées. Chaque scène conserve ses limites
+propres. Les noms de capture sont uniques, y compris si seule la casse change.
+Le menu doit être ouvert au moment de sélectionner la porte. L’attente
+`cross` conclut chaque scène intermédiaire et réutilise la commande du bouton
+« Franchir ». Le système vérifie l’admission après le pas physique, puis le
+témoin enregistre la révision effectivement engagée. Les attentes `refused`
+et `quest_required` exigent une porte présente et un motif précis.
+Une offre invisible, l’absence de focus et une commande déjà en attente ne
+valent pas refus. Le dernier plan se termine par une sortie explicite.
+
+### Reprise avant la première image
+
+Le point d’arrivée de la porte suivante est contrôlé au démarrage avant de consommer la demande de reprise. Seule l’ouverture ayant reconnu cette demande peut faire cette lecture. Toute modification de son contenu, du point de sauvegarde ou toute écriture en attente interdit le contrôle. L’inspection ne débloque ni sauvegarde ni passage. Un échec de préparation laisse la demande disponible pour un nouvel essai. Sur une dalle horizontale déclarée porteuse, l’admission tient compte de l’empreinte entière du personnage et du contact de ses pieds avec le dessus. Elle ne modifie pas la pose enregistrée et n’accorde aucune tolérance aux obstacles voisins.
+
+## Vérification de l’arrivée et de la reprise du 27 décembre 2026
+
+Le [rapport du gué et du moulin](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md#étage-du-moulin-et-reprise-intérieure) documente deux passages successifs sur une même partie, un enregistrement sur une dalle à l’étage, la reprise intérieure puis la sortie au camp. L’essai inclut le changement de 2560 × 1440 à 3840 × 2160 entre enregistrement et reprise. L’arrivée encombrée conserve le dernier point de sauvegarde. Ces observations utilisent le gabarit historique et le moteur du jeu privé installé. La sélection depuis le lanceur joueur reste distincte.

@@ -66,6 +66,24 @@ fn movement_key(key: MovementKey) -> KeyCode {
     }
 }
 
+/// Keep a closing door or wall from filling the view with the local body.
+/// Use the resolved boom, never alter the collision sweep, pose or camera mode.
+/// The wider release threshold prevents flicker at the edge of a doorway.
+fn third_person_body_visibility(
+    boom: f32,
+    nominal: f32,
+    radius: f32,
+    obstructed: bool,
+    recovering_hidden: bool,
+) -> Visibility {
+    let threshold = if recovering_hidden { 5.0 } else { 4.5 } * radius;
+    if (obstructed || recovering_hidden) && boom < nominal && boom < threshold {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    }
+}
+
 fn preferred_boom_distance(
     current: f32,
     maximum: f32,
@@ -565,8 +583,7 @@ impl PlayerMotionState {
     ) {
         let right = horizontal_rotation * Vec3::X;
         let forward = horizontal_rotation * Vec3::NEG_Z;
-        let direction =
-            (right * command.move_axis.x + forward * command.move_axis.y).normalize_or_zero();
+        let direction = movement_direction(right, forward, command.move_axis);
         let speed = profile.walk_speed_mps
             * if command.sprint {
                 profile.sprint_multiplier
@@ -1148,7 +1165,6 @@ fn update_player_camera(
                 .to_radians();
         }
         PlayerCameraMode::ThirdPerson => {
-            player_visibility.set_if_neq(Visibility::Visible);
             let mut cast_rig = *rig;
             cast_rig.boom_distance_m = camera_profile.third_person_distance_m;
             let desired_pose =
@@ -1195,6 +1211,18 @@ fn update_player_camera(
                     .as_deref()
                     .is_some_and(|preferences| preferences.get().reduce_motion),
             );
+            // Input already wrote the new camera mode. A zero previous boom
+            // identifies first-person visibility, not an occluded third person.
+            let recovering_hidden = snapshot.camera_mode == PlayerCameraMode::ThirdPerson
+                && snapshot.camera_boom_distance_m > 0.0
+                && *player_visibility == Visibility::Hidden;
+            player_visibility.set_if_neq(third_person_body_visibility(
+                rig.boom_distance_m,
+                camera_profile.third_person_distance_m,
+                controller_profile.capsule_radius_m,
+                occluder.is_some(),
+                recovering_hidden,
+            ));
             let pose = third_person_pose(player_center, capsule_half_height, *rig, camera_profile);
             camera_transform.set_if_neq(
                 Transform::from_translation(pose.translation).looking_to(pose.forward, Vec3::Y),
@@ -1226,6 +1254,21 @@ fn set_perspective_fov(projection: &mut Mut<'_, Projection>, fov_radians: f32) {
     {
         perspective.fov = fov_radians;
         projection.set_changed();
+    }
+}
+
+/// Preserve analogue input strength without allowing diagonals to exceed full speed.
+pub(crate) fn movement_direction(right: Vec3, forward: Vec3, axis: Vec2) -> Vec3 {
+    let len = axis.length();
+    if !len.is_finite() {
+        return Vec3::ZERO;
+    }
+    let direction = (right * axis.x + forward * axis.y).normalize_or_zero();
+    // Keyboard diagonals may have already been normalized on the input queue.
+    if len >= 1.0 - f32::EPSILON {
+        direction
+    } else {
+        direction * len
     }
 }
 
@@ -1481,6 +1524,64 @@ mod tests {
         assert_eq!(sampled.move_axis, Vec2::Y);
         assert_ne!(movement_key(MovementKey::Z), KeyCode::Escape);
         assert_ne!(movement_key(MovementKey::Z), KeyCode::F2);
+    }
+
+    #[test]
+    fn doorway_hides_only_the_local_body_until_the_boom_recovers() {
+        let visible = Visibility::Visible;
+        let hidden = Visibility::Hidden;
+        let visibility = |boom, obstruction, prior| {
+            third_person_body_visibility(boom, 4.5, 0.3, obstruction, prior)
+        };
+        assert_eq!(visibility(0.6, true, false), hidden);
+        assert_eq!(visibility(0.9, true, true), hidden);
+        assert_eq!(visibility(0.9, false, true), hidden);
+        assert_eq!(visibility(1.0, false, true), hidden);
+        assert_eq!(visibility(1.1, true, false), hidden);
+        assert_eq!(visibility(1.4, true, false), visible);
+        assert_eq!(visibility(1.6, false, true), visible);
+        assert_eq!(visibility(0.6, false, false), visible);
+        assert_eq!(
+            third_person_body_visibility(0.6, 0.6, 0.3, false, true),
+            visible
+        );
+    }
+
+    #[test]
+    fn door_occlusion_preserves_controller_and_restores_third_person_body() {
+        let profile = test_profile();
+        let half_height = capsule_half_height(&profile);
+        let mut app = test_app(profile, Vec3::new(0.0, half_height + 0.02, 0.0));
+        spawn_box(
+            &mut app,
+            Vec3::new(0.0, -0.1, 0.0),
+            Vec3::new(12.0, 0.1, 12.0),
+            Quat::IDENTITY,
+        );
+        let door = spawn_box(
+            &mut app,
+            Vec3::new(0.0, 1.2, 0.77),
+            Vec3::new(2.0, 2.0, 0.1),
+            Quat::IDENTITY,
+        );
+        start_and_settle(&mut app);
+        let player = bindings(&app).player_entity;
+        assert_eq!(snapshot(&app).camera_occluder, Some(door));
+        assert_eq!(snapshot(&app).camera_mode, PlayerCameraMode::ThirdPerson);
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Hidden)
+        );
+        assert!(app.world().get::<Collider>(player).is_some());
+        app.world_mut().despawn(door);
+        run_fixed(&mut app, 60);
+        assert_eq!(snapshot(&app).camera_occluder, None);
+        assert_eq!(snapshot(&app).camera_mode, PlayerCameraMode::ThirdPerson);
+        assert_eq!(bindings(&app).player_entity, player);
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Visible)
+        );
     }
 
     #[test]
@@ -1748,6 +1849,36 @@ mod tests {
         assert!(final_bindings.rapier_collider_handle.is_some());
         assert!(final_bindings.rapier_context_entity.is_some());
         assert!(final_bindings.backend_identity_stable);
+    }
+
+    #[test]
+    fn motion_preserves_partial_analogue_input_and_caps_diagonal_speed() {
+        let p = test_profile();
+        let profile = &p.controller;
+        let speed = |axis| {
+            let mut motion = PlayerMotionState::default();
+            let mut body = character_controller(profile);
+            for _ in 0..60 {
+                motion.drive(
+                    &mut body,
+                    profile,
+                    PlayerControlCommand {
+                        move_axis: axis,
+                        ..default()
+                    },
+                    Quat::from_rotation_y(0.7),
+                    1.0 / 60.0,
+                    false,
+                );
+            }
+            motion.horizontal_velocity.length()
+        };
+        let full = speed(Vec2::Y);
+        assert!((full - profile.walk_speed_mps).abs() < 1e-5);
+        assert!((speed(Vec2::new(0.15, 0.2)) - 0.25 * full).abs() < 1e-5);
+        assert!((speed(Vec2::ONE) - full).abs() < 1e-5);
+        assert_eq!(speed(Vec2::ZERO).to_bits(), 0);
+        assert_eq!(speed(Vec2::NAN).to_bits(), 0);
     }
 
     #[test]

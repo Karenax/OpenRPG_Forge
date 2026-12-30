@@ -73,10 +73,26 @@ impl ObservationSink {
         status: &str,
         detail: &serde_json::Value,
     ) -> Result<(), String> {
-        self.write(&serde_json::json!({"schema":"forge.native-gameplay.observation","version":1,"kind":"scenario",
+        self.scenario_timed(plan_hash, step, status, detail, None)
+    }
+
+    /// Optional timing adds fields without changing the historical detail payload.
+    pub(super) fn scenario_timed(
+        &mut self,
+        plan_hash: ContentHash,
+        step: usize,
+        status: &str,
+        detail: &serde_json::Value,
+        timing: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        let mut row = serde_json::json!({"schema":"forge.native-gameplay.observation","version":1,"kind":"scenario",
             "qualification":"observations_only","pid":std::process::id(),"source_hash":self.source,"archive_hash":self.archive,
             "functional_hash":self.functional,"plan_hash":plan_hash,"step":step,"status":status,"detail":detail,
-            "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.0}))
+            "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.0});
+        if let Some(timing) = timing {
+            row["qualification_timing"] = timing.clone();
+        }
+        self.write(&row)
     }
     pub(super) fn boot(
         &mut self,
@@ -148,6 +164,7 @@ pub(super) fn record(
     graphics: Option<Res<super::NativeGraphicsStatus>>,
     amphibious: Option<Res<crate::amphibious_player::AmphibiousPlayerState>>,
     underwater: Option<Res<crate::source_underwater::UnderwaterObservation>>,
+    mut visual_contacts: Option<ResMut<crate::gameplay::visuals::VisualContactSamples>>,
 ) {
     let state = runtime.session().state();
     if sink.error.is_some() || sink.last_tick == state.tick {
@@ -228,8 +245,132 @@ pub(super) fn record(
             "encoded_shaft_frames": underwater.encoded_shaft_frames,
         });
     }
+    if let Some(samples) = visual_contacts.as_deref_mut() {
+        value["visual_contacts"] = samples.take();
+    }
     if let Err(error) = sink.write(&value) {
         tracing::error!(%error, "native gameplay evidence stopped");
+        sink.error = Some(error);
+    }
+}
+
+// Only installed for opt-in technical qualification, after the KCC has run.
+#[derive(Resource, Default)]
+pub(super) struct ContactRecording {
+    last_tick: Option<u64>,
+}
+impl ContactRecording {
+    fn row(
+        &mut self,
+        tick: u64,
+        anchor: Vec3,
+        requested: Vec3,
+        effective: Vec3,
+        contacts: &[serde_json::Value],
+        lost: bool,
+    ) -> Option<serde_json::Value> {
+        if self.last_tick == Some(tick) {
+            return None;
+        }
+        self.last_tick = Some(tick);
+        if contacts.is_empty() && !lost {
+            return None;
+        }
+        Some(
+            serde_json::json!({"tick":tick,"anchor":anchor.to_array(),"requested":requested.to_array(),
+            "effective":effective.to_array(),"contacts":contacts,"lost":lost}),
+        )
+    }
+}
+
+pub(super) fn record_player_contacts(
+    mut sink: ResMut<ObservationSink>,
+    mut recording: ResMut<ContactRecording>,
+    state: Option<Res<crate::amphibious_player::AmphibiousPlayerState>>,
+    parts: Query<&crate::authoring_buildings::BuildingPartIdentity>,
+) {
+    use forge_world::building_layout::PartRole;
+    if sink.error.is_some() {
+        return;
+    }
+    let Some(state) = state else {
+        return;
+    };
+    let (tick, [requested, effective]) = state.kcc_feedback();
+    if recording.last_tick == Some(tick) {
+        return;
+    }
+    let mut contacts = Vec::new();
+    // Bound even malformed/unexpected KCC output. A truncated row is not proof.
+    let (drive, blocks) = state.walk_drive_evidence();
+    let lost = state.kcc_contacts().len() + blocks.len() > 128;
+    let witnesses = blocks
+        .iter()
+        .map(|&(e, n)| (e, Some(n), "wall_guard"))
+        .chain(state.kcc_contacts().iter().map(|&(e, n)| (e, n, "rapier")));
+    for (entity, normal, source) in witnesses.take(128) {
+        if normal.is_some_and(|normal| normal.y > 0.7) {
+            continue;
+        }
+        if let Ok(part) = parts.get(entity) {
+            if part.role == PartRole::Floor {
+                continue;
+            }
+            let role = match part.role {
+                PartRole::Floor => "floor",
+                PartRole::Roof => "roof",
+                PartRole::WestWall => "wall/west",
+                PartRole::EastWall => "wall/east",
+                PartRole::BackWall => "wall/back",
+                PartRole::EntranceLeft => "entrance/left",
+                PartRole::EntranceRight => "entrance/right",
+                PartRole::EntranceLintel => "entrance/lintel",
+            };
+            contacts.push(
+                serde_json::json!({"building":part.building,"part":part.part,
+                "role":role,"source":source,"normal":normal.map(|normal| normal.to_array())}),
+            );
+        } else {
+            contacts.push(serde_json::json!({"role":"unknown","source":source,"normal":normal.map(|normal| normal.to_array())}));
+        }
+    }
+    let Some(mut sample) = recording.row(
+        tick,
+        state.motion.position,
+        requested,
+        effective,
+        &contacts,
+        lost,
+    ) else {
+        return;
+    };
+    sample["drive_requested"] = serde_json::json!(drive.to_array());
+    let row = serde_json::json!({"schema":"forge.native-gameplay.observation","version":1,
+        "kind":"player_contacts","qualification":"observations_only","pid":std::process::id(),
+        "source_hash":sink.source,"archive_hash":sink.archive,"functional_hash":sink.functional,
+        "elapsed_ms":sink.started.elapsed().as_secs_f64()*1000.0,"sample":sample});
+    if let Err(error) = sink.write(&row) {
+        sink.error = Some(error);
+    }
+}
+
+/// Consume each populated batch once. A skipped actuator step cannot
+/// accidentally repeat an earlier observation.
+pub(super) fn record_pursuit_trace(
+    mut sink: ResMut<ObservationSink>,
+    mut batch: ResMut<crate::gameplay::PursuitSamples>,
+) {
+    if batch.actors.is_empty() || sink.error.is_some() {
+        return;
+    }
+    batch.actors.sort_unstable_by_key(|sample| sample.actor);
+    let row = serde_json::json!({"schema":"forge.native-gameplay.observation","version":1,
+        "kind":"pursuit_sample","qualification":"observations_only","pid":std::process::id(),
+        "source_hash":sink.source,"archive_hash":sink.archive,"functional_hash":sink.functional,
+        "elapsed_ms":sink.started.elapsed().as_secs_f64()*1000.0,"tick":batch.tick,
+        "step_ns":batch.step_ns.to_string(),"samples":batch.actors});
+    batch.actors.clear();
+    if let Err(error) = sink.write(&row) {
         sink.error = Some(error);
     }
 }
@@ -281,6 +422,38 @@ pub(super) fn exit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_contact_survives_following_empty_fixed_tick() {
+        use super::*;
+        let mut recorder = ContactRecording::default();
+        let first = recorder
+            .row(
+                41,
+                Vec3::new(0.5, 0.25, 1.0),
+                Vec3::Z,
+                Vec3::ZERO,
+                &[serde_json::json!({"role":"entrance/lintel"})],
+                false,
+            )
+            .unwrap();
+        assert!(
+            recorder
+                .row(41, Vec3::ZERO, Vec3::Z, Vec3::ZERO, &[], false)
+                .is_none()
+        );
+        assert!(
+            recorder
+                .row(42, Vec3::ZERO, Vec3::Z, Vec3::Z, &[], false)
+                .is_none()
+        );
+        assert_eq!(first["tick"], 41);
+        assert_eq!(first["anchor"], serde_json::json!([0.5, 0.25, 1.0]));
+        assert_eq!(first["contacts"][0]["role"], "entrance/lintel");
+        let loss = recorder
+            .row(43, Vec3::ZERO, Vec3::Z, Vec3::ZERO, &[], true)
+            .unwrap();
+        assert_eq!(loss["lost"], true);
+    }
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
     use forge_core::{CommandId, EntityId};

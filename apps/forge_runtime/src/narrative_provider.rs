@@ -1,6 +1,9 @@
 //! Optional presentation advice for the native authority. The caller presents the
 //! authored dialogue immediately and can use accepted advice while that view is current.
 
+pub mod local;
+pub mod village;
+
 use forge_core::{CommandId, EntityId};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +26,8 @@ const MAX_WAIT: Duration = Duration::from_millis(750);
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     RephraseHint,
+    VillageIntent,
+    VillageWording,
 }
 
 /// The authority owns the counters. Change `presence` when a connection is
@@ -159,7 +164,13 @@ impl Broker {
         {
             return false;
         }
-        request.deadline = request.deadline.min(now + MAX_WAIT);
+        let wait = match request.capability {
+            Capability::RephraseHint => MAX_WAIT,
+            Capability::VillageIntent | Capability::VillageWording => {
+                Duration::from_millis(u64::from(forge_gameplay::VILLAGE_REPLY_TIMEOUT_MS))
+            }
+        };
+        request.deadline = request.deadline.min(now + wait);
         let cancellation = Cancellation(Arc::new(AtomicBool::new(false)));
         let pending = Pending {
             context: request.context,
@@ -211,6 +222,12 @@ impl Broker {
                 present(entry.context, text);
             }
         }
+    }
+
+    /// Whether a still-current request is awaiting a provider result.
+    #[must_use]
+    pub fn has_pending(&self, context: Context) -> bool {
+        self.pending.iter().any(|entry| entry.context == context)
     }
 
     fn cancel_pending(&mut self) {

@@ -1,6 +1,7 @@
 //! Generic installed-module entry point shared by every admitted adventure.
 mod audio;
 mod camera_diagnostic;
+mod character_creation;
 mod companions;
 mod cooperative;
 mod environment;
@@ -11,6 +12,7 @@ mod imported;
 pub mod input;
 mod lights;
 mod manual;
+mod narrative;
 mod output;
 mod player_preferences;
 #[cfg(feature = "qualification")]
@@ -396,4 +398,19 @@ mod qualification_scope_tests {
         assert!(source_companion_admission(true, true, [Particles]));
         assert!(source_companion_admission(true, true, [Physics, Particles],));
     }
+}
+
+/// Studio preview request on an isolated pipe. No paths or game commands.
+pub fn preview_interface() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let (doc, screen, band): (forge_gameplay::GameplayDocument, u8, usize) =
+        serde_json::from_reader(std::io::stdin().lock().take(67108864))?;
+    let frame =
+        forge_engine::native_gameplay::render_interface_preview(doc, screen, band, |app| {
+            character_creation::preview(app, screen, band)
+        })?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"FORGE-PREVIEW-1\n")?;
+    out.write_all(&frame)?;
+    Ok(())
 }

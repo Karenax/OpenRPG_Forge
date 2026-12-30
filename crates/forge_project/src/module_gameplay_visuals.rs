@@ -56,6 +56,63 @@ impl GameplayAnimationProfile {
     }
 }
 
+/// Presentation-only authored contact markers; never a source of gameplay effects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualContactAnchor {
+    pub version: u32,
+    pub anchor: VisualContactAnchorKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VisualContactAnchorKind {
+    Hand {
+        joint_path: Vec<String>,
+        local_offset_m: forge_core::Vec3,
+    },
+    Handle {
+        local_offset_m: forge_core::Vec3,
+    },
+}
+
+impl VisualContactAnchor {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("Version du repère de contact invalide.".into());
+        }
+        let offset = match &self.anchor {
+            VisualContactAnchorKind::Hand {
+                joint_path,
+                local_offset_m,
+            } => {
+                if joint_path.is_empty()
+                    || joint_path.len() > 16
+                    || joint_path.iter().any(|name| {
+                        name.is_empty()
+                            || name.len() > 128
+                            || name.trim() != name
+                            || name.contains('/')
+                            || name.chars().any(char::is_control)
+                    })
+                {
+                    return Err("Chemin de l’articulation invalide.".into());
+                }
+                local_offset_m
+            }
+            VisualContactAnchorKind::Handle { local_offset_m } => local_offset_m,
+        };
+        if !offset.is_finite()
+            || [offset.x, offset.y, offset.z]
+                .into_iter()
+                .any(|v| v.abs() > 10.0)
+        {
+            return Err("Position du repère invalide.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameplayVisualBinding {
@@ -66,6 +123,8 @@ pub struct GameplayVisualBinding {
     pub local_transform: Transform,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<GameplayAnimationProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_anchor: Option<VisualContactAnchor>,
 }
 
 pub fn validate_catalog(
@@ -107,6 +166,9 @@ pub fn validate_catalog(
         if let Some(animation) = &binding.animation {
             animation.validate()?;
         }
+        if let Some(anchor) = &binding.contact_anchor {
+            anchor.validate()?;
+        }
     }
     Ok(())
 }
@@ -133,6 +195,21 @@ pub fn validate_for_document(
         return Err("Associer d’abord au joueur un modèle avec un geste de porte avant de régler le contact.".into());
     }
     for binding in bindings {
+        if let Some(anchor) = &binding.contact_anchor {
+            match &anchor.anchor {
+                VisualContactAnchorKind::Hand { .. }
+                    if document.actor(binding.entity_id).is_some()
+                        && binding
+                            .animation
+                            .as_ref()
+                            .is_some_and(|profile| profile.interact.is_some()) => {}
+                VisualContactAnchorKind::Handle { .. }
+                    if document.object(binding.entity_id).is_some_and(|object| {
+                        matches!(object.kind, forge_gameplay::ObjectKind::Door { .. })
+                    }) => {}
+                _ => return Err("Associer le repère à une main animée ou à une porte.".into()),
+            }
+        }
         if binding.animation.is_some() && document.actor(binding.entity_id).is_none() {
             return Err("Les animations de locomotion exigent un personnage.".into());
         }
@@ -181,8 +258,12 @@ pub fn replace_asset(
     let mut changed = bindings.to_vec();
     for binding in &mut changed {
         if binding.area_id == area && selected.contains(&binding.entity_id) {
-            if binding.animation.is_some() && replacement != expected {
-                return Err("Revoir la liaison d’animation avant de remplacer son modèle.".into());
+            if (binding.animation.is_some() || binding.contact_anchor.is_some())
+                && replacement != expected
+            {
+                return Err(
+                    "Revoir les animations et repères avant de remplacer le modèle.".into(),
+                );
             }
             binding.asset = replacement;
         }

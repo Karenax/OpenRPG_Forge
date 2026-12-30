@@ -4326,10 +4326,12 @@ natif/WebGPU avant implémentation.
 
 # Gate 8 — Multijoueur autoritaire
 
-**Ouverte le 18 novembre 2026.** Le [plan de réalisation et de qualification](GATE8_IMPLEMENTATION_PLAN.md)
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir. Le [plan de réalisation et de qualification](GATE8_IMPLEMENTATION_PLAN.md)
 couvre le serveur Rust avec administration graphique, la coopération à faible latence,
 la campagne persistante et le point d’extension LLM. Le
 [suivi](../evidence/gate8/GATE8_PROGRESS_20261118.md) consigne les résultats observés.
+
+Périmètre initial du protocole du 18 novembre, conservé pour le rejeu. Les verdicts par action figurent au [registre](ACTIONS_FORGE.md#gate-8-ouverte--matrice-de-reprise).
 
 - [ ] simulation serveur ;
 - [ ] transport ;
@@ -4347,13 +4349,50 @@ la campagne persistante et le point d’extension LLM. Le
 
 ---
 
+<a id="gate-8-bis"></a>
+# Gate 8 bis — Interfaces de jeu
+
+**Close avec réserves le 30 décembre 2026 par Fred.** Ouverte le 28 décembre.
+La [décision G8B-D](RESPONSABILITES_TIDEWATER.md#cloture-g8b) conserve les limites des parcours,
+de la réutilisation dans un second jeu et des interactions coopératives. Voir les [34 points et leur ordre de réalisation](RESPONSABILITES_TIDEWATER.md)
+et les [règles détaillées par parcours](ACTIONS_FORGE.md#interfaces-tidewater). Le suivi est indépendant
+des 48 actions de la Gate 8 et des 154 actions closes. La Gate 8 conserve ses critères réseau.
+
+## Avancement et périmètre
+
+À la clôture, les six lots ont une couverture partielle. Les 34 écrans de Tidewater 1.2.13 sont
+accessibles dans le Studio. Le moteur fournit 33 aperçus fixes et le Studio simule le menu principal.
+Les nouveaux réglages comprennent les images personnelles, les polices, les cadres, les éléments libres,
+les groupes, les animations et les portraits. Le sac vide a été vérifié après réouverture, export et installation
+en 1080p, 1440p et 4K. Voir le [détail des contrôles](RESPONSABILITES_TIDEWATER.md#avancement-studio).
+
+Les essais du Sceau et de la reprise sont conservés avec leurs limites. Le [bilan par critère](RESPONSABILITES_TIDEWATER.md#criteres-g8b)
+précise les contrôles à compléter pour les six lots.
+
+Utiliser les données de référence nécessaires aux essais. La reconstruction du monde de Tidewater
+relève de la Gate 9 et les améliorations du flux 3D et du rendu de la Gate 10.
+
+## Critères de sortie
+
+- **G8B-A** — Les 34 points disposent chacun d’une preuve du contrôle ciblé et du traitement des refus.
+  Relier les preuves à la ligne correspondante du plan. Distinguer les limites encore ouvertes.
+- **G8B-B** — Pour chaque capacité, modifier un exemple dans le Studio, annuler, réappliquer,
+  sauvegarder, rouvrir et vérifier le comportement dans le jeu exporté puis après reprise.
+  Vérifier la réutilisation avec un second module indépendant.
+- **G8B-C** — Contrôler à la souris et au clavier les trois résolutions du projet, le focus,
+  la lisibilité et la conservation de la caméra sous les surimpressions. Pour les états partagés,
+  tester aussi les droits, les conflits et la reconnexion sans double effet.
+- **G8B-D** — Présenter le bilan pour décision de clôture. L’ouverture de la Gate 9 reste distincte.
+
+---
+
 # Gate 9 — Tidewater reproductible par les capacités communes
 
-Le 26 décembre 2026, le propriétaire autorise la [préparation technique des dix fiches REF](ACTIONS_FORGE.md#arbitrages-32). La Gate 9 reste planifiée, sans ouverture ni qualification.
-
-**Planifiée le 7 novembre 2026, non ouverte.** Cette gate suit la numérotation existante ;
-elle ne modifie ni l'ordre ou les critères des gates précédentes, ni l'état courant de
-Gate 7. Son ouverture et son exécution ne sont pas implicites dans cette décision.
+**Ouverte le 30 décembre 2026 par Fred.** Planifiée le 7 novembre, elle s’appuie sur la
+[préparation technique des dix fiches REF](ACTIONS_FORGE.md#arbitrages-32) autorisée le 26 décembre.
+**Exécution suspendue à la demande de Fred.** Le [relevé préliminaire](GATE9_TIDEWATER_PREPARATION.md#demarrage-g9) couvre la jetée,
+les matériaux et les mouvements. Les six critères restent à qualifier. Les réserves G8B-B
+alimentent les parcours d’édition et d’export des deux jeux.
 
 Tidewater est un jeu créé dans Forge, composé de données et réglages propres, puis exporté
 avec son launcher. Les fonctionnalités réutilisables nécessaires à sa création et à son

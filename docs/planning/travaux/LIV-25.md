@@ -2,7 +2,7 @@
 
 Niveau 4 · LIV.2 Maintenance · [Index](../TRAVAUX_FORGE.md#liv) · [Action](../ACTIONS_FORGE.md#liv) · [Stratégie](../STRATEGIE_FORGE.md#liv)
 
-**[Décision du 26 décembre 2026](../ACTIONS_FORGE.md#arbitrages-32)** · Report maintenu. Aucune diffusion autorisée.
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · Report clos par décision. Installation et maintenance sous Linux non qualifiées.
 
 **Résultat à obtenir** — Le bilan précise les versions et limites propres à cette plateforme.
 

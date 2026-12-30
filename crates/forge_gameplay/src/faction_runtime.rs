@@ -24,6 +24,24 @@ impl GameplayDocument {
 }
 
 impl GameSession {
+    /// An absent personal opinion is unknown; it is not a neutral opinion.
+    /// The direction is significant: `observer`'s view of `subject` does not
+    /// imply a reciprocal relation. This accessor only exposes recorded
+    /// personal opinions and never infers knowledge from faction membership.
+    #[must_use]
+    pub fn recorded_personal_opinion(&self, observer: EntityId, subject: EntityId) -> Option<i16> {
+        if !self.state.actors.contains_key(&observer) || !self.state.actors.contains_key(&subject) {
+            return None;
+        }
+        self.state
+            .factions
+            .as_ref()?
+            .opinions
+            .get(&observer)?
+            .get(&subject)
+            .copied()
+    }
+
     /// Retained reactions in action and event order, paired with the exact
     /// originating receipt and its recorded local witness. No current
     /// visibility or inferred knowledge is substituted for the observation.

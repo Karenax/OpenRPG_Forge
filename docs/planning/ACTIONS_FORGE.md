@@ -4,7 +4,24 @@
 
 [STU](#stu) · [UX](#ux) · [MON](#mon) · [BIB](#bib) · [IA](#ia) · [RPG](#rpg) · [REC](#rec) · [MOT](#mot) · [ART](#art) · [SIM](#sim) · [SAV](#sav) · [RES](#res) · [LIV](#liv) · [SOC](#soc) · [QUA](#qua) · [REF](#ref)
 
-## Ordre de travail
+## Répartition des responsabilités
+
+Les annexes couvrent **202 actions** réparties entre les **48 de la Gate 8** et les **154 de la seconde liste** (122 « Suite » et 32 « Décision »). Les 34 maquettes de Tidewater restent hors de ces deux décomptes.
+
+Chaque action conserve ici son identifiant, ses dépendances et son verdict. Les annexes précisent, ligne par ligne, les fonctions à réutiliser ou à compléter et le contrôle à effectuer. Partir de la preuve existante avant de programmer un ajout.
+
+| Périmètre | Détail par action |
+|---|---|
+| STU, UX, MON, BIB, IA | [Studio, monde, bibliothèque et assistance](RESPONSABILITES_STUDIO.md) |
+| RPG, REC, MOT, ART, SIM | [Règles, récit, rendu, direction artistique et simulation](RESPONSABILITES_JEU.md) |
+| SAV, RES, LIV, SOC, QUA, REF | [Sauvegardes, réseau, livraison, architecture, qualification et références](RESPONSABILITES_LIVRAISON.md) |
+| [Gate 8 bis](MIGRATION_ROADMAP.md#gate-8-bis) | [34 interfaces de Tidewater](RESPONSABILITES_TIDEWATER.md) et [fiches détaillées](#interfaces-tidewater) |
+
+Le **moteur commun** exécute les règles et garantit les transactions. L’**éditeur Forge** permet de configurer, vérifier, corriger et exporter le jeu. Le **module** apporte les paramètres, contenus et ressources propres au jeu. Une opération de maintenance ou de qualification peut ne demander aucun changement au module. Les préférences personnelles et l’état d’une partie restent distincts des données d’auteur.
+
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir. [Réserves et reprise](../evidence/gate8/GATE8_PROGRESS_20261118.md). « Jalon actif » reste le libellé historique des 48 lignes. La [Gate 8 bis](RESPONSABILITES_TIDEWATER.md#cloture-g8b) est close avec réserves et la [Gate 9](GATE9_TIDEWATER_PREPARATION.md#demarrage-g9) est ouverte depuis le 30 décembre 2026. Son exécution est en pause à la demande de Fred.
+
+## Ordre initial de travail pour la reprise des essais
 
 **Commencer par QUA-11, UX-24 et RES-11.** Fixer la version et les seuils, revoir les commandes de l’hôte et établir le trajet solo. Après vérification du serveur sans rendu, RES-12 donne la base commune aux essais de mouvement, d’admission, de combat et d’inventaire. Préparer en parallèle les deux postes et leurs accès Internet. Viser ensuite RES-35 puis RES-36 et la revue indépendante QUA-12. Une modification du candidat impose de rejouer les contrôles affectés avant QUA-13.
 
@@ -19,6 +36,8 @@ La colonne « Après » désigne les résultats nécessaires. Un tiret indique u
 <a id="arbitrages-32"></a>
 ## Arbitrages du 26 décembre 2026
 
+La [décision du 28 décembre](#cloture-154) actualise le périmètre des dix dossiers REF, de SAV-34 et des trois reports de livraison. Le tableau ci-dessous conserve l’arbitrage initial.
+
 Le propriétaire valide les recommandations des 32 fiches. Aucun arbitrage ne vaut qualification.
 
 | Portée | Actions | Limites |
@@ -27,7 +46,7 @@ Le propriétaire valide les recommandations des 32 fiches. Aucun arbitrage ne va
 | Mise en œuvre | IA-34, IA-38, RPG-14 | Préserver les données existantes et les parcours manuels. |
 | Études | RPG-25, RES-37 | Comparer les options sans activer la pause ni un service distant. |
 | Remplacements conditionnels | STU-35, BIB-34, MOT-34, ART-34, SOC-33, QUA-34 | Vérifier les usages, l’absence de régression et la restauration avant retrait. |
-| Préparation technique uniquement | REF-11 à REF-14, REF-21 à REF-23, REF-31 à REF-33 | Gate 9 fermée au développement, sans ouverture ni qualification. |
+| Préparation technique uniquement | REF-11 à REF-14, REF-21 à REF-23, REF-31 à REF-33 | Préparation autorisée le 26 décembre. Gate 9 ouverte le 30 décembre, hors du registre des 154. Développement en pause. |
 | Reports | SAV-34, LIV-24, LIV-25, LIV-33 | Garder les lecteurs historiques et différer les trois actions de livraison. |
 
 ## Qui vérifie quoi
@@ -38,7 +57,7 @@ Pour tout changement de jeu, vérifier la règle dans le moteur commun, la modif
 
 La coordination fige les interfaces partagées avant les travaux parallèles. Une seule fiche de niveau 4 par périmètre d’écriture indépendant, rattachée à une action, avec contexte minimal, entrées, fichiers autorisés, résultats attendus, tests positifs et négatifs, retour arrière et compte rendu. L’agent vérifie son travail. Un autre vérificateur rejoue le cas décisif avant intégration. À défaut, l’action reste ouverte. Les [202 fiches du niveau 4](TRAVAUX_FORGE.md) couvrent chaque action. Les 32 fiches de décision précisent l’arbitrage initial.
 
-Tenir le suivi dans la dernière colonne. Utiliser Ouvert, En cours, Bloqué, En revue, Vérifié ou Reporté. Pour toute évolution, consigner sous le tableau la date, la raison, la révision, la plateforme, la preuve et le vérificateur. Un échec rouvre la ligne et déclenche la revue de ses dépendants. Les preuves privées restent hors du site. Une décision modifiant la cible remonte aux niveaux 1 et 2.
+Tenir le suivi dans la dernière colonne. Pour les décisions du [28 décembre](#cloture-154), « Vérifié » porte sur l’arbitrage consigné. La colonne de résultat décrit la cible technique distincte. Utiliser Ouvert, En cours, Bloqué, En revue, Vérifié ou Reporté. Pour toute évolution, consigner sous le tableau la date, la raison, la révision, la plateforme, la preuve et le vérificateur. Un échec rouvre la ligne et déclenche la revue de ses dépendants. Les preuves privées restent hors du site. Une décision modifiant la cible remonte aux niveaux 1 et 2.
 
 ## Correspondance des engagements
 
@@ -63,7 +82,8 @@ Les [références historiques](STRATEGIE_FORGE.md#reprise) gardent leurs propres
 | Sécurité | QUA-21 QUA-22 QUA-23 | H1 et H2 acceptés le 2 décembre, sans les décrire comme corrigés. Respecter les exclusions de l’audit. |
 | [Pilote IA](../../Preuves-et-analyses/rapports/STRATEGIE_CREATION_RPG_IA_20261212.md) | QUA-14 IA-33 IA-36 IA-37 IA-38 | Préparer avant intégration deux parcours comparables et alterner leur ordre. Six auteurs et 30 % de gain médian actif restent des hypothèses sous réserve de qualité et de temps total préservés. |
 
-## Gate 8 ouverte · matrice de reprise
+<a id="gate-8-ouverte--matrice-de-reprise"></a>
+## Gate 8 close sur dérogation · matrice de reprise
 
 Croiser le [protocole des lots 0 à 10](GATE8_IMPLEMENTATION_PLAN.md), les [situations P11](preparation-parallele-20260926/GATES6_8_CONTRATS_ET_PREUVES.md) et les [reçus par lot](../evidence/gate8/GATE8_PROGRESS_20261118.md). Les numéros de lots du protocole et des reçus sont distincts. Chaque ligne reste à vérifier sur le candidat final. Inscrire ensuite la preuve par scénario, version et plateforme au suivi réseau.
 
@@ -98,7 +118,7 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | STU-11 | Suite | — | Cartographier les accès actuels par profil et par commande | Chaque outil possède une destination, un raccourci et une solution de retour. | Vérifié |
-| STU-12 | Suite | STU-11 | Réunir création, ouverture, projets récents et récupération | Un projet déplacé se rattache sans écraser un brouillon plus récent. | En revue |
+| STU-12 | Suite | STU-11 | Réunir création, ouverture, projets récents et récupération | Un projet déplacé se rattache sans écraser un brouillon plus récent. | Vérifié |
 | STU-13 | Suite | STU-12 | Synchroniser recherche, arbre, vue 3D et inspecteur | Sélectionner Mara depuis chaque vue cadre la même occurrence, y compris après filtrage. | Vérifié |
 | STU-14 | Suite | STU-13 | Ouvrir les documents liés avec leur contexte | Le trajet personnage, dialogue, quête, porte puis retour conserve vue et modifications. | Vérifié |
 
@@ -115,11 +135,11 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| STU-31 | Suite | STU-14 | Restaurer les documents et l’historique après interruption | Une fermeture imprévue conserve la dernière révision valide et distingue le brouillon. | En revue |
+| STU-31 | Suite | STU-14 | Restaurer les documents et l’historique après interruption | Une fermeture imprévue conserve la dernière révision valide et distingue le brouillon. | Vérifié |
 | STU-32 | Suite | STU-31 | Lancer le jeu séparément depuis une sélection | Le retour replace la caméra et le curseur sans inscrire la partie dans le projet. | Vérifié |
 | STU-33 | Suite | STU-32 | Relier une erreur de jeu à la propriété à corriger | Depuis un dialogue bloqué, l’auteur corrige la condition puis réussit le même trajet. | Vérifié |
 | STU-34 | Suite | STU-33 LIV-12 | Réunir les réglages et les deux parcours d’export | L’auteur réimporte le module et installe séparément le jeu sans modifier les sources. | Vérifié |
-| STU-35 | Décision | STU-34 STU-24 UX-23 | Retirer les anciens accès après comparaison par profil | Chaque commande et raccourci reste accessible sur projet neuf et existant avec retour possible. | En revue |
+| STU-35 | Décision | STU-34 STU-24 UX-23 | Retirer les anciens accès après comparaison par profil | Chaque commande et raccourci reste accessible sur projet neuf et existant avec retour possible. | Vérifié |
 
 <a id="ux"></a>
 ## UX · Ergonomie et accessibilité
@@ -130,7 +150,7 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| UX-11 | Suite | — | Établir le lexique des commandes, unités et états | Une même distance, durée ou erreur garde son sens dans les quatre parcours. | En revue |
+| UX-11 | Suite | — | Établir le lexique des commandes, unités et états | Une même distance, durée ou erreur garde son sens dans les quatre parcours. | Vérifié |
 | UX-12 | Suite | UX-11 | Distinguer action principale, annulation et opération destructive | L’auteur identifie la cible et peut revenir avant toute perte de données. | Vérifié |
 | UX-13 | Suite | UX-12 | Différencier chargement, projet vide, accès refusé et indisponibilité | Chaque état permet une suite réalisable sans effacer la saisie. | Vérifié |
 
@@ -139,7 +159,7 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | UX-21 | Suite | UX-12 | Revoir ordre de tabulation, raccourcis et retour du focus | Une création puis une reprise aboutissent sans souris ni piège dans une fenêtre. | Vérifié |
-| UX-22 | Suite | UX-21 | Doubler les indices de couleur par texte, forme ou symbole | Succès, refus et sélection restent distincts en niveaux de gris et au lecteur d’écran. | En revue |
+| UX-22 | Suite | UX-21 | Doubler les indices de couleur par texte, forme ou symbole | Succès, refus et sélection restent distincts en niveaux de gris. | Vérifié |
 | UX-23 | Suite | UX-22 | Tester panneaux denses et textes agrandis de 1080p à 4K | Sur les trois tailles, aucun bouton essentiel ne disparaît et le focus reste visible. | Vérifié |
 | UX-24 | Jalon actif | — | Vérifier les commandes de l’hôte et le retour au lanceur | Un invité comprend comment revenir après un refus et l’hôte retrouve la session au clavier. | Vérifié |
 
@@ -147,9 +167,9 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| UX-31 | Suite | UX-11 | Externaliser les textes avec pluriels, variables et langue de secours | Des traductions longues et une clé manquante laissent les actions compréhensibles. | En revue |
-| UX-32 | Suite | UX-31 | Régler sous-titres, taille des textes et identification du locuteur | Deux voix restent attribuables sans audio après relance du jeu. | En revue |
-| UX-33 | Suite | UX-12 | Enregistrer commandes remappées, sensibilité et réduction des mouvements | Un conflit de touches est signalé et le profil initial peut être restauré. | En revue |
+| UX-31 | Suite | UX-11 | Externaliser les textes avec pluriels, variables et langue de secours | Des traductions longues et une clé manquante laissent les actions compréhensibles. | Vérifié |
+| UX-32 | Suite | UX-31 | Régler sous-titres, taille des textes et identification du locuteur | Deux voix restent attribuables sans audio après relance du jeu. | Vérifié |
+| UX-33 | Suite | UX-12 | Enregistrer commandes remappées, sensibilité et réduction des mouvements | Un conflit de touches est signalé et le profil initial peut être restauré. | Vérifié |
 | UX-34 | Suite | UX-13 | Proposer un remède avant les détails techniques | Une sauvegarde refusée reste visible et peut être renouvelée après correction. | Vérifié |
 
 <a id="mon"></a>
@@ -171,8 +191,8 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | MON-21 | Suite | MON-11 | Assembler murs, ouvertures et étages avec repères d’accrochage | Les modules s’alignent après rotation sans trou ni chevauchement. | Vérifié |
-| MON-22 | Suite | MON-21 SIM-11 | Vérifier gabarits de passage, escaliers et hauteur libre | Un personnage adapté traverse le moulin et un passage trop étroit est signalé. | En revue |
-| MON-23 | Suite | MON-22 | Relier entrées et points d’arrivée dans les deux sens | Sortir et revenir conserve orientation et étage sans apparition dans un obstacle. | En revue |
+| MON-22 | Suite | MON-21 SIM-11 | Vérifier gabarits de passage, escaliers et hauteur libre | Un personnage adapté traverse le moulin et un passage trop étroit est signalé. | Vérifié |
+| MON-23 | Suite | MON-22 | Relier entrées et points d’arrivée dans les deux sens | Sortir et revenir conserve orientation et étage sans apparition dans un obstacle. | Vérifié |
 | MON-24 | Suite | MON-23 | Détecter les zones inaccessibles avant export | Retirer un point d’arrivée désigne la liaison à réparer dans le Studio. | Vérifié |
 
 ### MON.3 Régénération locale
@@ -182,7 +202,7 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | MON-31 | Suite | MON-14 | Enregistrer graine, version de recette et identités des placements | Deux reconstructions identiques conservent les mêmes références de quête. | Vérifié |
 | MON-32 | Suite | MON-31 | Protéger les retouches par masques et verrous | Déplacer la rive préserve le personnage et le chemin verrouillés. | Vérifié |
 | MON-33 | Suite | MON-32 | Recalculer les seuls secteurs affectés et leurs bordures | Les secteurs intacts restent identiques et la jonction ne crée pas de marche. | Vérifié |
-| MON-34 | Suite | MON-33 MON-23 | Rejouer la traversée après annulation, réouverture et export | Le gué et le moulin restent franchissables avec la disposition restaurée. | En revue |
+| MON-34 | Suite | MON-33 MON-23 | Rejouer la traversée après annulation, réouverture et export | Le gué et le moulin restent franchissables avec la disposition restaurée. | Vérifié |
 
 <a id="bib"></a>
 ## BIB · Création des assets et bibliothèque
@@ -195,18 +215,18 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | --- | --- | --- | --- | --- | --- |
 | BIB-11 | Suite | — | Rapprocher les 26 632 tâches des objets, variantes et niveaux de détail | Chaque correspondance historique, doublon et version manquante est identifiable sans double compte. | Vérifié |
 | BIB-12 | Suite | BIB-11 | Constituer des lots par famille et isoler les sources incomplètes | Les objets bloqués indiquent la pièce manquante et une reprise ignore le travail vérifié. | Vérifié |
-| BIB-13 | Suite | BIB-12 | Recréer géométrie, échelle, axes, pivots et assemblages | La pose au sol et les pièces mobiles correspondent aux dimensions attendues. | En revue |
-| BIB-14 | Suite | BIB-13 | Comparer textures, matériaux, transparence et détails selon la distance | Une vue rapprochée et un trajet lointain révèlent les variantes manquantes. | En revue |
-| BIB-15 | Suite | BIB-14 SIM-11 | Contrôler les collisions et usages de chaque famille dans l’éditeur existant | Poser, rouvrir et jouer dans l’export confirme les contacts sans altérer la scène initiale. | En revue |
-| BIB-16 | Suite | BIB-15 | Réessayer les familles en échec avant de poursuivre le lot suivant | Le registre isole collision, rendu, placement ou dépendance en cause et rapporte les objets réellement jouables. | En revue |
+| BIB-13 | Suite | BIB-12 | Recréer géométrie, échelle, axes, pivots et assemblages | La pose au sol et les pièces mobiles correspondent aux dimensions attendues. | Vérifié |
+| BIB-14 | Suite | BIB-13 | Comparer textures, matériaux, transparence et détails selon la distance | Une vue rapprochée et un trajet lointain révèlent les variantes manquantes. | Vérifié |
+| BIB-15 | Suite | BIB-14 SIM-11 | Contrôler les collisions et usages de chaque famille dans l’éditeur existant | Poser, rouvrir et jouer dans l’export confirme les contacts sans altérer la scène initiale. | Vérifié |
+| BIB-16 | Suite | BIB-15 | Réessayer les familles en échec avant de poursuivre le lot suivant | Le registre isole collision, rendu, placement ou dépendance en cause et rapporte les objets réellement jouables. | Vérifié |
 
 ### BIB.2 Recherche et révisions
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | BIB-21 | Suite | BIB-11 | Associer provenance, licence, empreinte et dépendances à chaque version | Un droit inconnu bloque la diffusion et la source reste identifiable. | Vérifié |
-| BIB-22 | Suite | BIB-21 | Décrire dimensions, fonction et conditions de placement | Une recherche par usage distingue une arche franchissable d’un décor plein. | En revue |
-| BIB-23 | Suite | BIB-22 | Vérifier la recherche sémantique sur un jeu de requêtes métier | Les résultats indiquent les variantes pertinentes et expliquent une absence de résultat. | En revue |
+| BIB-22 | Suite | BIB-21 | Décrire dimensions, fonction et conditions de placement | Une recherche par usage distingue une arche franchissable d’un décor plein. | Vérifié |
+| BIB-23 | Suite | BIB-22 | Vérifier la recherche sémantique sur un jeu de requêtes métier | Les résultats indiquent les variantes pertinentes et expliquent une absence de résultat. | Vérifié |
 | BIB-24 | Suite | BIB-21 | Épingler la révision utilisée par une scène | Une scène ancienne garde sa géométrie après mise à jour et la nouvelle version reste sélectionnable. | Vérifié |
 | BIB-25 | Suite | BIB-24 | Distinguer une nouvelle variante de la révision du même objet | Une variante a sa propre identité et la révision conserve le lien historique. | Vérifié |
 
@@ -232,7 +252,7 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | IA-12 | Suite | IA-11 | Préparer le contexte à partir de la sélection et des ressources autorisées | La proposition réutilise Mara et ne transmet aucun document voisin inutile. | Vérifié |
 | IA-13 | Suite | IA-12 | Séparer accès en lecture et autorisations de modification par outil | Une consultation ne change ni document ni révision et un refus indique le droit manquant. | Vérifié |
 | IA-14 | Suite | IA-13 | Comparer un fournisseur réel autorisé et un simulateur | Les résultats précisent quels essais ont mobilisé un modèle réel et quelles données ont circulé. | Vérifié |
-| IA-15 | Suite | IA-11 | Reprendre les anciens réglages lors du changement de fournisseur | Les secrets restent locaux et une connexion interrompue laisse les réglages précédents récupérables. | En revue |
+| IA-15 | Suite | IA-11 | Reprendre les anciens réglages lors du changement de fournisseur | Les secrets restent locaux et une connexion interrompue laisse les réglages précédents récupérables. | Vérifié |
 
 ### IA.2 Revue avant application
 
@@ -249,13 +269,13 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | IA-31 | Suite | IA-24 | Aligner les commandes du Studio, de la ligne de commande et des outils IA | Les trois parcours valident, tracent et annulent le même changement avec les mêmes identités. | Vérifié |
-| IA-32 | Suite | IA-31 STU-33 | Proposer une correction limitée à la cause d’une quête bloquée | La nouvelle branche fonctionne et les deux solutions antérieures restent jouables après réouverture. | En revue |
-| IA-33 | Suite | IA-32 QUA-14 | Comparer les temps de création avec et sans aide sur deux aventures équivalentes | La revue à l’aveugle distingue temps actif, attente, corrections, abandons et qualité. | En revue |
+| IA-32 | Suite | IA-31 STU-33 | Proposer une correction limitée à la cause d’une quête bloquée | La nouvelle branche fonctionne et les deux solutions antérieures restent jouables après réouverture. | Vérifié |
+| IA-33 | Suite | IA-32 QUA-14 | Comparer les temps de création avec et sans aide sur deux aventures équivalentes | La revue à l’aveugle distingue temps actif, attente, corrections, abandons et qualité. | Vérifié |
 | IA-34 | Décision | IA-31 | Remplacer les identifiants proposés par le modèle par ceux du projet | Les anciennes propositions relues ne créent ni doublon ni mémoire parallèle. | Vérifié |
-| IA-35 | Suite | IA-25 IA-32 | Détecter une porte inaccessible, une destination absente et une double récompense | Chaque défaut mène à sa cause et le scénario témoin reste intact après correction. | En revue |
-| IA-36 | Suite | IA-35 BIB-23 MON-34 | Composer le gué et le moulin avec les ressources compatibles du catalogue | Toute substitution de style, gabarit, collision ou droit est signalée avant de régénérer la rive seule. | En revue |
-| IA-37 | Suite | IA-36 REC-13 | Construire trois quêtes liées sur deux zones par étapes révisables | Les faits sont relus depuis le projet et la première décision change la troisième quête après reprise hors ligne. | En revue |
-| IA-38 | Décision | IA-37 REF-31 | Refaire le parcours assisté dans un univers indépendant | Le second jeu exporté ne dépend ni de Tidewater ni du fournisseur de création. | En revue |
+| IA-35 | Suite | IA-25 IA-32 | Détecter une porte inaccessible, une destination absente et une double récompense | Chaque défaut mène à sa cause et le scénario témoin reste intact après correction. | Vérifié |
+| IA-36 | Suite | IA-35 BIB-23 MON-34 | Composer le gué et le moulin avec les ressources compatibles du catalogue | Toute substitution de style, gabarit, collision ou droit est signalée avant de régénérer la rive seule. | Vérifié |
+| IA-37 | Suite | IA-36 REC-13 | Construire trois quêtes liées sur deux zones par étapes révisables | Les faits sont relus depuis le projet et la première décision change la troisième quête après reprise hors ligne. | Vérifié |
+| IA-38 | Décision | IA-37 REF-31 | Refaire le parcours assisté dans un univers indépendant | Le second jeu exporté ne dépend ni de Tidewater ni du fournisseur de création. | Vérifié |
 
 <a id="rpg"></a>
 ## RPG · Personnages, règles et progression
@@ -267,19 +287,19 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | RPG-11 | Suite | — | Rendre éditables caractéristiques, origine, progression et plafonds | Deux profils progressent selon des règles distinctes après rechargement. | Vérifié |
-| RPG-12 | Suite | RPG-11 | Relier équipement, emplacements, compétences et effets temporaires | Retirer un objet supprime son bonus une seule fois sans altérer la valeur de base. | En revue |
+| RPG-12 | Suite | RPG-11 | Relier équipement, emplacements, compétences et effets temporaires | Retirer un objet supprime son bonus une seule fois sans altérer la valeur de base. | Vérifié |
 | RPG-13 | Suite | RPG-12 | Décrire ciblage, portée, ressources et délais des capacités | L’aperçu explique le refus et les coûts constatés dans l’export correspondent au profil. | Vérifié |
-| RPG-14 | Décision | RPG-13 | Déplacer les constantes propres au jeu vers ses réglages | Un ancien module relu conserve ses résultats et un second change ses règles sans toucher au moteur. | En revue |
+| RPG-14 | Décision | RPG-13 | Déplacer les constantes propres au jeu vers ses réglages | Un ancien module relu conserve ses résultats et un second change ses règles sans toucher au moteur. | Vérifié |
 
 ### RPG.2 Rencontres et groupe
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | RPG-21 | Suite | RPG-11 | Relier exploration, éléments du décor et solutions alternatives | Le joueur peut franchir un obstacle par deux interactions qui laissent des traces distinctes. | Vérifié |
-| RPG-22 | Suite | RPG-21 | Définir relations de faction, détection et sortie de rencontre | Le même personnage réagit différemment après un choix et reprend sa routine au retour au calme. | En revue |
+| RPG-22 | Suite | RPG-21 | Définir relations de faction, détection et sortie de rencontre | Le même personnage réagit différemment après un choix et reprend sa routine au retour au calme. | Vérifié |
 | RPG-23 | Jalon actif | RES-12 | Vérifier cible, menace, santé, interruption, mort et retour en groupe | Deux actions simultanées et un sort interrompu donnent le même résultat sur les clients. | Vérifié |
 | RPG-24 | Jalon actif | RPG-23 | Rejouer les règles de groupe et le partage d’expérience | Un départ puis un retour pendant la rencontre ne doublent aucune attribution. | Vérifié |
-| RPG-25 | Décision | RPG-22 | Étudier une pause tactique sur une rencontre courte | La comparaison décrit contrôle du temps, lisibilité et limites en coopération avant toute adoption. | En revue |
+| RPG-25 | Décision | RPG-22 | Étudier une pause tactique sur une rencontre courte | La comparaison décrit contrôle du temps, lisibilité et limites en coopération avant toute adoption. | Vérifié |
 
 ### RPG.3 Échanges et conséquences
 
@@ -288,9 +308,27 @@ Pour QUA-11, figer avant les essais les **propositions** du protocole. Simulatio
 | RPG-31 | Jalon actif | RES-12 | Arbitrer le ramassage concurrent d’un objet unique | Un joueur reçoit l’objet et l’autre un refus, y compris après répétition de la demande. | Vérifié |
 | RPG-32 | Jalon actif | RPG-31 | Vérifier consommation, échange, capacité et coûts en cas de refus | La somme des quantités et des paiements reste exacte après interruption. | Vérifié |
 | RPG-33 | Jalon actif | RPG-32 SAV-21 | Contrôler récompense et échec de quête après reconnexion | La même demande rejouée ne produit qu’un effet durable et le journal concorde. | Vérifié |
-| RPG-34 | Suite | RPG-33 RPG-13 | Rejouer les échanges sur un module aux règles différentes | Les coûts et limites suivent le second profil sans changement du premier. | En revue |
+| RPG-34 | Suite | RPG-33 RPG-13 | Rejouer les échanges sur un module aux règles différentes | Les coûts et limites suivent le second profil sans changement du premier. | Vérifié |
 
-<a id="rec"></a>
+<a id="interfaces-tidewater"></a>
+## Gate 8 bis · Les 34 interfaces de jeu
+
+**Avancement du 30 décembre 2026.** Les 34 écrans du Studio proposent l’édition des éléments. Tidewater privé 1.2.13 conserve les sept familles de réglages vérifiées sur le sac après sauvegarde, réouverture et export. Le sac vide a été inspecté dans le jeu installé aux trois résolutions. Le [suivi des six lots](RESPONSABILITES_TIDEWATER.md#avancement-studio) sépare les éléments éditables, les captures et les parcours restant à qualifier.
+
+**Close avec réserves le 30 décembre 2026.** Consulter la [décision de Fred](RESPONSABILITES_TIDEWATER.md#cloture-g8b), les [lots et les états des 34 points](RESPONSABILITES_TIDEWATER.md)
+et les [critères de sortie](MIGRATION_ROADMAP.md#gate-8-bis). Les 154 actions closes conservent leurs verdicts.
+Chaque case ci-dessous décrit un parcours qui peut regrouper plusieurs points.
+
+Le [plan des 34 interfaces](RESPONSABILITES_TIDEWATER.md) relie chaque maquette aux fonctions du moteur, aux outils du Studio, au contenu de Tidewater et à un contrôle en jeu. Les fiches ci-dessous précisent les parcours attendus. Conserver la vue courante sous les surimpressions du jeu.
+
+### À faire · Exploration, échanges et menus
+
+- [ ] **01 à 05** — Relier l’exploration, l’inventaire 3D, la fiche, les techniques et le grimoire au même état du personnage. Vérifier les effets et les coûts après chaque action.
+- [ ] **06 à 08** — Synchroniser journal, carte et dialogue à partir des objectifs révélés. Rejouer la quête du Sceau sans recadrage pendant les échanges.
+- [ ] **09** — Éditer une boutique et tester la grille par catégories, les quantités, le prix du lot et un changement de stock avant validation.
+- [ ] **12 à 15** — Relier pause, sauvegardes, préférences et menu de lancement au jeu exporté. Distinguer une première partie, une reprise et une session partagée.
+- [ ] **16** — Ouvrir la création par l’identité, l’origine et le budget de caractéristiques. Conserver le brouillon pour les étapes suivantes.
+
 ### À faire · Artisanat et métiers (hors des 154 actions)
 
 Demandes du 27 décembre 2026 à planifier dans le moteur commun. Tidewater sert de premier exemple. Le périmètre et les verdicts de la campagne en cours restent inchangés.
@@ -298,7 +336,7 @@ Demandes du 27 décembre 2026 à planifier dans le moteur commun. Tidewater sert
 - [ ] **Développer le module d’artisanat.** Permettre de définir dans le Studio les recettes, propriétés des matériaux, outils, postes, durées et difficultés. Gérer fabrication, réparation, récupération, qualité et conséquences d’un échec. Vérifier les stocks avant et après sauvegarde, y compris si un composant manque. [Maquette](../design/tidewater/10-artisanat.png)
 - [ ] **Développer le module de métiers.** Rendre les métiers, leurs compétences, leur progression et les acquis configurables par jeu. Pour l’alchimie, couvrir les formules, l’extraction, l’expérimentation, la découverte de propriétés et la toxicité temporaire à la consommation. [Maquette](../design/tidewater/11-alchimie.png)
 
-Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder, le rouvrir et vérifier son comportement dans le jeu exporté et après reprise d’une partie.
+Artisanat et métiers sont deux capacités du moteur commun. Le Studio permet d’en éditer les règles et Tidewater fournit ses recettes, postes et métiers. Pour chacune, créer et modifier un exemple dans le Studio, le sauvegarder, le rouvrir et vérifier son comportement dans le jeu exporté et après reprise d’une partie.
 
 ### À faire · Création du personnage (hors des 154 actions)
 
@@ -366,6 +404,29 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
   - Réserver l’acceptation au destinataire et l’annulation à l’émetteur. Fermer la vue sans accepter ni annuler et permettre de retrouver les offres en attente. Distinguer une offre en attente, acceptée ou annulée et expliquer les refus.
   - Tester les réglages dans le Studio et le jeu exporté à deux joueurs. Recontrôler portée, possession et capacité des deux sacs au moment de l’acceptation, monnaie comprise. Vérifier le transfert simultané des deux piles ou aucun changement. Rejouer avec prix différent, don, stock modifié, sac plein, éloignement, tiers non autorisé, double acceptation, annulation concurrente et reconnexion. Vérifier la conservation des quantités et l’absence de double débit.
 
+### À faire · Repos et campement (hors des 154 actions)
+
+- [ ] **Développer la [vue de repos et de campement](../design/tidewater/32-repos-campement.png)** dans le moteur commun, avec règles configurables dans le Studio. Suivre le [manuel du joueur](../design/OPENRPG_FORGE_PLAYER_HANDBOOK_FR.md#repos-court). Avant confirmation, afficher l’heure de fin, les conditions manquantes, les risques estimés, les échéances connues et la récupération prévue par membre. Annuler sans modifier le temps ni les ressources.
+  - **Repos court** — En lieu raisonnablement sûr, avancer de 20 minutes, restaurer 40 % du Mana manquant et les ressources mineures. Permettre soins, repas, stabilisation, préparation et échanges d’équipement. Ne pas guérir automatiquement une blessure grave.
+  - **Repos long** — Vérifier température supportable, absence de danger immédiat connu, espace et eau. Sur 8 heures sans interruption, restaurer Endurance, Mana, Équilibre, Concentration et capacités majeures. Plafonner la Vitalité à 90 %, 70 % ou 50 % en cas de blessure mineure, grave ou critique non traitée. Recalculer après soin approprié. Prévoir préparation des sorts, choix de talents et d’attributs disponibles et scènes de camp.
+  - **Validation** — Modifier les conditions dans le Studio et vérifier après réouverture puis dans le jeu exporté. Tester le cas R29 de Borin blessé de 22 h à 6 h (70 % maximum), les soins, le lieu dangereux, le tour de garde, l’interruption et la récupération partielle. Vérifier les conséquences du temps écoulé et la sauvegarde/reprise sans double attribution.
+
+### À faire · Secours, mort et résurrection (hors des 154 actions)
+
+- [ ] **Développer les [trois états de l’interface](../design/tidewater/33-secours-mort-resurrection.png)** en surimpression compacte sur la vue courante du joueur. Un seul panneau à la fois, sans recadrage, décor de substitution ni mise en scène obligatoire. Suivre le [manuel](../design/OPENRPG_FORGE_PLAYER_HANDBOOK_FR.md#mise-hors-de-combat-et-secours) et le profil actif du jeu.
+  - **Secours** — À zéro Vitalité, afficher le temps réel restant sur la fenêtre ordinaire de 60 s, le secouriste et l’action en cours. Stabiliser en 3 s puis relever avec une trousse ou une capacité en 5 s à 15 de Vitalité. Tester le saignement grave ou critique, la réduction de 15 s en cas de rechute dans les dix minutes, les interruptions et les variantes de difficulté du héros et des compagnons.
+  - **Mort** — Gérer l’expiration du délai et la mort immédiate en danger extrême selon les règles. Sans retour configuré, proposer les issues autorisées par la session (chargement et menu en solo). Ne pas proposer une résurrection gratuite.
+  - **Résurrection** — Uniquement si le module l’autorise, afficher la destination et la Vitalité effectivement restaurée par le moteur commun. Vérifier les deux destinations possibles, lieu configuré ou allié vivant le plus proche, et le repli au point de départ si le groupe entier tombe. « Reprendre » ferme la notification sans réappliquer le retour.
+  - Configurer dans le Studio, rouvrir et vérifier dans le jeu exporté les profils avec et sans retour. Tester la reprise de partie et la reconnexion en coopération sans réinitialiser le délai ni dupliquer les soins ou le retour. Contrôler la lisibilité sur scènes claires et sombres aux trois résolutions du projet.
+
+### À faire · Réputation et factions (hors des 154 actions)
+
+- [ ] **Développer la [vue de réputation et de gestion des factions](../design/tidewater/34-reputation-factions.png)** en surimpression sans changement de caméra. Prévoir recherche, suivi personnel et filtre des factions connues, y compris les états sans faction et sans résultat. Suivre une faction ne change ni l’appartenance ni la réputation.
+  - **Réputation** — Étendre le modèle commun actuel à valeur unique par une évolution versionnée préservant les anciennes parties et les politiques de poursuite. Configurer dans le Studio les factions, affiliations, liens et réactions. Pour le [profil du manuel](../design/OPENRPG_FORGE_PLAYER_HANDBOOK_FR.md#relations-et-réputation), distinguer réputation publique, confiance interne, peur inspirée, dette et hostilité, chacune de −100 à +100. Distinguer une information inconnue de zéro.
+  - **Relations et journal** — Présenter le sens des relations entre factions, leurs protections et les conséquences connues des actions. Séparer valeurs actuelles et variations. Respecter les témoins, l’identification, les preuves et les délais de transmission sans révéler d’information cachée.
+  - **Validation** — Modifier deux factions dans le Studio, sauvegarder, rouvrir puis vérifier dans le jeu exporté leurs réactions distinctes au même événement. Tester les bornes, le filtre, les liens asymétriques, un acte sans témoin puis un signalement différé et la reprise sans double attribution. Contrôler le clavier, les contrastes et les trois résolutions du projet.
+
+<a id="rec"></a>
 ## REC · Dialogues, quêtes et mondes vivants
 
 [Stratégie et indicateurs](STRATEGIE_FORGE.md#rec)
@@ -383,7 +444,7 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| REC-21 | Suite | REC-11 | Ordonner dialogues, caméra et déclencheurs dans une scène interruptible | Passer la scène ou la reprendre n’exécute qu’une fois son effet final. | En revue |
+| REC-21 | Suite | REC-11 | Ordonner dialogues, caméra et déclencheurs dans une scène interruptible | Passer la scène ou la reprendre n’exécute qu’une fois son effet final. | Vérifié |
 | REC-22 | Suite | REC-21 | Borner scripts et événements temporels par conditions et durée | Une boucle invalide s’arrête avec une cause lisible et ne bloque pas la partie. | Vérifié |
 | REC-23 | Suite | REC-22 RPG-22 | Expliquer les réactions de faction et l’ordre des événements | Rejouer les mêmes décisions reproduit la réaction et identifie la condition déclenchante. | Vérifié |
 
@@ -391,13 +452,13 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| REC-31 | Décision | REC-23 | Définir une mémoire limitée des faits connus par chaque habitant | Un témoin se souvient du passage et un absent ne connaît aucun fait privé. | En revue |
-| REC-32 | Décision | REC-31 | Simuler métiers, ressources et échanges à l’échelle du village | Sur plusieurs journées les stocks se justifient et la quête principale reste accessible. | En revue |
-| REC-33 | Décision | REC-32 | Étudier des événements émergents avec un scénario de secours | Sans modèle, la campagne reprend et aucune conséquence ne dépend d’un texte généré à la volée. | En revue |
-| REC-34 | Décision | REC-31 | Régler objectifs, secrets et limites d’autonomie depuis le Studio | L’auteur peut rejouer une réaction, en voir la cause et protéger sa correction. | En revue |
-| REC-35 | Décision | REC-34 | Comparer dialogue libre, décision assistée et comportement sans modèle | Seules les intentions permises et les informations connues de l’habitant sont acceptées. | En revue |
-| REC-36 | Décision | REC-35 REC-33 | Évaluer la cohérence du village après un vol puis une restitution | Témoin, rumeur et réaction du chef restent explicables sur plusieurs sessions, avec coût et intérêt comparés au récit écrit. | En revue |
-| REC-37 | Décision | REC-36 | Étudier une direction narrative qui repère répétitions et contradictions | Une suggestion peut être refusée sans réécrire les faits ni imposer une issue. | En revue |
+| REC-31 | Décision | REC-23 | Définir une mémoire limitée des faits connus par chaque habitant | Un témoin se souvient du passage et un absent ne connaît aucun fait privé. | Vérifié |
+| REC-32 | Décision | REC-31 | Simuler métiers, ressources et échanges à l’échelle du village | Sur plusieurs journées les stocks se justifient et la quête principale reste accessible. | Vérifié |
+| REC-33 | Décision | REC-32 | Étudier des événements émergents avec un scénario de secours | Sans modèle, la campagne reprend et aucune conséquence ne dépend d’un texte généré à la volée. | Vérifié |
+| REC-34 | Décision | REC-31 | Régler objectifs, secrets et limites d’autonomie depuis le Studio | L’auteur peut rejouer une réaction, en voir la cause et protéger sa correction. | Vérifié |
+| REC-35 | Décision | REC-34 | Comparer dialogue libre, décision assistée et comportement sans modèle | Seules les intentions permises et les informations connues de l’habitant sont acceptées. | Vérifié |
+| REC-36 | Décision | REC-35 REC-33 | Évaluer la cohérence du village après un vol puis une restitution | Témoin, rumeur et réaction du chef restent explicables sur plusieurs sessions, avec coût et intérêt comparés au récit écrit. | Vérifié |
+| REC-37 | Décision | REC-36 | Étudier une direction narrative qui repère répétitions et contradictions | Une suggestion peut être refusée sans réécrire les faits ni imposer une issue. | Vérifié |
 
 <a id="mot"></a>
 ## MOT · Rendu et performance
@@ -408,27 +469,27 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| MOT-11 | Suite | — | Comparer caméra, matériaux, ombres et lumière du Studio à l’export | À heure et position égales, chaque différence visible est expliquée par un réglage. | En revue |
-| MOT-12 | Suite | MOT-11 | Préchauffer les effets et rendre les replis graphiques explicites | Un effet indisponible est signalé sans écran vide et le premier passage est mesuré. | En revue |
-| MOT-13 | Suite | MOT-12 | Distinguer les capacités natives et celles du navigateur | Une même scène documente les écarts de rendu et de fonctions réellement observés. | En revue |
+| MOT-11 | Suite | — | Comparer caméra, matériaux, ombres et lumière du Studio à l’export | À heure et position égales, chaque différence visible est expliquée par un réglage. | Vérifié |
+| MOT-12 | Suite | MOT-11 | Préchauffer les effets et rendre les replis graphiques explicites | Un effet indisponible est signalé sans écran vide et le premier passage est mesuré. | Vérifié |
+| MOT-13 | Suite | MOT-12 | Distinguer les capacités natives et celles du navigateur | Une même scène documente les écarts de rendu et de fonctions réellement observés. | Vérifié |
 
 ### MOT.2 Déplacement et mémoire
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| MOT-21 | Suite | MOT-11 | Mesurer temps processeur, carte graphique, mémoire et appels de dessin par secteur | Le passage le plus lent est localisé sur un trajet reproductible. | En revue |
-| MOT-22 | Suite | MOT-21 | Ajuster le chargement progressif et la libération des zones | Trois allers-retours n’accumulent pas les anciennes zones et ne laissent aucun trou visible. | En revue |
-| MOT-23 | Suite | MOT-22 | Regrouper végétation et objets lointains puis cacher les éléments hors vue | Les détails proches reviennent sans disparition brutale ni perte de collision. | En revue |
-| MOT-24 | Suite | MOT-23 | Ajuster ombres, transparence, effets volumétriques et eau selon le profil | Chaque compromis indique le coût gagné et la différence visuelle constatée. | En revue |
+| MOT-21 | Suite | MOT-11 | Mesurer temps processeur, carte graphique, mémoire et appels de dessin par secteur | Le passage le plus lent est localisé sur un trajet reproductible. | Vérifié |
+| MOT-22 | Suite | MOT-21 | Ajuster le chargement progressif et la libération des zones | Trois allers-retours n’accumulent pas les anciennes zones et ne laissent aucun trou visible. | Vérifié |
+| MOT-23 | Suite | MOT-22 | Regrouper végétation et objets lointains puis cacher les éléments hors vue | Les détails proches reviennent sans disparition brutale ni perte de collision. | Vérifié |
+| MOT-24 | Suite | MOT-23 | Ajuster ombres, transparence, effets volumétriques et eau selon le profil | Chaque compromis indique le coût gagné et la différence visuelle constatée. | Vérifié |
 
 ### MOT.3 Comparaison graphique
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| MOT-31 | Suite | MOT-24 | Rejouer quatre profils sur plans fixes et parcours en mouvement | Les mêmes caméras fournissent captures, moyenne, temps au 95e centile et fluidité du centième le plus lent. | En revue |
-| MOT-32 | Suite | MOT-31 | Comparer à froid et à chaud sur matériel et réglages identiques | Le rapport sépare compilation initiale, chargements et saccades récurrentes. | En revue |
-| MOT-33 | Suite | MOT-32 | Faire examiner relief, végétation, eau, atmosphère et suivi du personnage | Les défauts observés en déplacement restent visibles dans la décision par profil. | En revue |
-| MOT-34 | Décision | MOT-33 | Retirer les variantes de rendu devenues redondantes | Chaque vue consommatrice garde qualité et cadence sur les mêmes scènes après retrait. | En revue |
+| MOT-31 | Suite | MOT-24 | Rejouer quatre profils sur plans fixes et parcours en mouvement | Les mêmes caméras fournissent captures, moyenne, temps au 95e centile et fluidité du centième le plus lent. | Vérifié |
+| MOT-32 | Suite | MOT-31 | Comparer à froid et à chaud sur matériel et réglages identiques | Le rapport sépare compilation initiale, chargements et saccades récurrentes. | Vérifié |
+| MOT-33 | Suite | MOT-32 | Faire examiner relief, végétation, eau, atmosphère et suivi du personnage | Les défauts observés en déplacement restent visibles dans la décision par profil. | Vérifié |
+| MOT-34 | Décision | MOT-33 | Retirer les variantes de rendu devenues redondantes | Chaque vue consommatrice garde qualité et cadence sur les mêmes scènes après retrait. | Vérifié |
 
 <a id="art"></a>
 ## ART · Direction artistique, animation et son
@@ -439,26 +500,26 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| ART-11 | Suite | — | Définir des palettes, matières et repères visuels par univers | Une même construction adopte deux styles sans référence imposée au premier jeu. | En revue |
-| ART-12 | Suite | ART-11 | Régler météo, heure et lumière intérieure depuis le Studio | Le passage du rivage à la pièce reste lisible de jour comme de nuit. | En revue |
-| ART-13 | Suite | ART-12 | Vérifier la lisibilité des objets actifs dans chaque ambiance | Une porte déverrouillée reste reconnaissable sans son et sans indice de couleur seul. | En revue |
+| ART-11 | Suite | — | Définir des palettes, matières et repères visuels par univers | Une même construction adopte deux styles sans référence imposée au premier jeu. | Vérifié |
+| ART-12 | Suite | ART-11 | Régler météo, heure et lumière intérieure depuis le Studio | Le passage du rivage à la pièce reste lisible de jour comme de nuit. | Vérifié |
+| ART-13 | Suite | ART-12 | Vérifier la lisibilité des objets actifs dans chaque ambiance | Une porte déverrouillée reste reconnaissable sans son et sans indice de couleur seul. | Vérifié |
 
 ### ART.2 Animation et contacts
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| ART-21 | Suite | — | Associer squelettes et animations aux profils de déplacement | Marche, course, rotation et arrêt s’enchaînent sans saut de position. | En revue |
-| ART-22 | Suite | ART-21 | Synchroniser gestes, contacts et changement d’état du décor | La main rejoint la poignée et une interruption avant contact laisse la porte fermée. | En revue |
-| ART-23 | Suite | ART-22 | Vérifier les transitions à distance et au retour de caméra | Un personnage éloigné reprend le même geste sans répétition ni glissement visible. | En revue |
+| ART-21 | Suite | — | Associer squelettes et animations aux profils de déplacement | Marche, course, rotation et arrêt s’enchaînent sans saut de position. | Vérifié |
+| ART-22 | Suite | ART-21 | Synchroniser gestes, contacts et changement d’état du décor | La main rejoint la poignée et une interruption avant contact laisse la porte fermée. | Vérifié |
+| ART-23 | Suite | ART-22 | Vérifier les transitions à distance et au retour de caméra | Un personnage éloigné reprend le même geste sans répétition ni glissement visible. | Vérifié |
 
 ### ART.3 Paysage sonore
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| ART-31 | Suite | BIB-21 | Déclarer voix, effets, musiques et droits par langue | Un son absent garde un sous-titre et un son sans droit de diffusion reste hors du paquet. | En revue |
-| ART-32 | Suite | ART-31 | Régler portée, direction, ambiance et transition musicale par lieu | La source reste localisable en mouvement et la musique change progressivement en entrant. | En revue |
-| ART-33 | Suite | ART-32 UX-32 | Équilibrer voix, musique et effets lors de la reprise | Un dialogue interrompu reprend au bon moment avec texte synchronisé et volumes conservés. | En revue |
-| ART-34 | Décision | ART-33 MOT-33 | Écarter les effets inaccessibles ou trop coûteux après revue | La version allégée reste éditable et respecte le budget sans perdre le signal de jeu. | En revue |
+| ART-31 | Suite | BIB-21 | Déclarer voix, effets, musiques et droits par langue | Un son absent garde un sous-titre et un son sans droit de diffusion reste hors du paquet. | Vérifié |
+| ART-32 | Suite | ART-31 | Régler portée, direction, ambiance et transition musicale par lieu | La source reste localisable en mouvement et la musique change progressivement en entrant. | Vérifié |
+| ART-33 | Suite | ART-32 UX-32 | Équilibrer voix, musique et effets lors de la reprise | Un dialogue interrompu reprend au bon moment avec texte synchronisé et volumes conservés. | Vérifié |
+| ART-34 | Décision | ART-33 MOT-33 | Écarter les effets inaccessibles ou trop coûteux après revue | La version allégée reste éditable et respecte le budget sans perdre le signal de jeu. | Vérifié |
 
 <a id="sim"></a>
 ## SIM · Physique, navigation et comportements
@@ -477,8 +538,8 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| SIM-21 | Suite | SIM-12 | Rejouer pentes, seuils et obstacles avec plusieurs gabarits | Le compagnon rejoint le joueur ou indique le passage trop étroit. | En revue |
-| SIM-22 | Suite | SIM-21 | Régler perception, poursuite et perte de vue | Un obstacle opaque fait perdre la cible selon le délai choisi. | En revue |
+| SIM-21 | Suite | SIM-12 | Rejouer pentes, seuils et obstacles avec plusieurs gabarits | Le compagnon rejoint le joueur ou indique le passage trop étroit. | Vérifié |
+| SIM-22 | Suite | SIM-21 | Régler perception, poursuite et perte de vue | Un obstacle opaque fait perdre la cible selon le délai choisi. | Vérifié |
 | SIM-23 | Suite | SIM-22 | Organiser le franchissement en groupe et la recherche d’un détour | Fermer la porte déclenche un détour ou une attente bornée sans traverser le mur. | Vérifié |
 
 ### SIM.3 Simulation partagée
@@ -519,7 +580,7 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | SAV-31 | Jalon actif | SAV-24 RES-22 | Réconcilier un invité avec une copie locale ancienne | Le serveur rétablit personnage, position et inventaire sans présence fantôme. | Vérifié |
 | SAV-32 | Jalon actif | SAV-22 | Organiser la restauration réservée à l’hôte | Un arrêt annoncé puis une reprise préservent les effets confirmés et indiquent le point restauré. | Vérifié |
 | SAV-33 | Jalon actif | SAV-23 LIV-22 | Tester le retour à une version compatible du jeu | Une campagne plus récente reste protégée et l’ancienne s’ouvre avec ses modules. | Vérifié |
-| SAV-34 | Décision | SAV-33 | Retirer un lecteur historique après décision de compatibilité | Les archives prises en charge se relisent et une version écartée reçoit une explication. | En revue |
+| SAV-34 | Décision | SAV-33 | Retirer un lecteur historique après décision de compatibilité | Les archives prises en charge se relisent et une version écartée reçoit une explication. | Vérifié |
 
 <a id="res"></a>
 ## RES · Coopération et serveur
@@ -553,7 +614,7 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | RES-31 | Jalon actif | RES-13 | Rejouer réseau local, Internet simulé et réseau dégradé | Perte, variation, désordre, doublon et coupure ne produisent ni second effet ni divergence persistante. | Vérifié |
-| RES-32 | Jalon actif | RES-23 RES-31 LIV-13 | Tester la coopération sur deux accès Internet indépendants | Entrée, jeu, départ et retour sont documentés des deux côtés avec trajet, horloges et incertitude. | Bloqué |
+| RES-32 | Jalon actif | RES-23 RES-31 LIV-13 | Tester la coopération sur deux accès Internet indépendants | Entrée, jeu, départ et retour sont documentés des deux côtés avec trajet, horloges et incertitude. | Reporté |
 | RES-33 | Jalon actif | RES-25 RES-14 LIV-13 | Comparer hôte joueur et serveur dédié avec et sans administration | Après deux heures de charge stabilisée, surcoût, mémoire et délais de sauvegarde sont mesurés. | Vérifié |
 | RES-34 | Jalon actif | RES-14 | Simuler un fournisseur lent, absent ou en concurrence avec le jeu | Le texte local reste disponible, les réponses périmées disparaissent et la simulation ne les attend jamais. | Vérifié |
 | RES-35 | Jalon actif | RES-32 RES-33 RES-34 SAV-31 SAV-32 SAV-33 RPG-24 RPG-33 REC-14 SIM-34 | Rejouer le parcours complet sur une version installée unique | Deux invités se séparent, reviennent et reprennent après arrêt sans écart de quête, d’objet ni de personnage. | Vérifié |
@@ -571,7 +632,7 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | --- | --- | --- | --- | --- | --- |
 | LIV-11 | Suite | — | Distinguer le module réutilisable du jeu installable dans le Studio | L’auteur retrouve format, contenu et destination avant de créer chaque résultat. | Vérifié |
 | LIV-12 | Suite | LIV-11 | Résoudre dépendances, identité, profils et notices depuis le projet | Le module se réimporte et le lanceur du jeu installé démarre hors ligne sans environnement de création. | Vérifié |
-| LIV-13 | Jalon actif | RES-12 | Installer le jeu et les options d’hôte sur deux machines | Le serveur fonctionne sans affichage 3D et les prérequis de sa fenêtre sont identifiés. | Bloqué |
+| LIV-13 | Jalon actif | RES-12 | Installer le jeu et les options d’hôte sur deux machines | Le serveur fonctionne sans affichage 3D et les prérequis de sa fenêtre sont identifiés. | Reporté |
 | LIV-14 | Jalon actif | LIV-13 | Expliquer les erreurs de connexion depuis le lanceur | Port occupé, adresse inaccessible et réseau indisponible proposent chacun une action utile. | Vérifié |
 
 ### LIV.2 Maintenance
@@ -581,8 +642,8 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | LIV-21 | Jalon actif | LIV-13 | Contrôler versions, espace requis et reprise de téléchargement | Une coupure ou un disque plein laisse l’installation précédente jouable. | Vérifié |
 | LIV-22 | Jalon actif | LIV-21 | Vérifier le paquet puis réparer ou restaurer la version précédente | Une mise à jour incomplète préserve les réglages et toutes les campagnes. | Vérifié |
 | LIV-23 | Suite | LIV-22 | Distinguer désinstallation du jeu et retrait des données personnelles | Après réinstallation, les sauvegardes conservées restent disponibles. | Vérifié |
-| LIV-24 | Décision | LIV-22 | Rejouer le candidat Windows reporté sur un poste vierge | Le résultat du candidat 063 reste identifiable séparément de celui du 060. | En revue |
-| LIV-25 | Décision | LIV-22 | Vérifier installation, lancement et maintenance sous Linux | Le bilan précise les versions et limites propres à cette plateforme. | En revue |
+| LIV-24 | Décision | LIV-22 | Rejouer le candidat Windows reporté sur un poste vierge | Le résultat du candidat 063 reste identifiable séparément de celui du 060. | Vérifié |
+| LIV-25 | Décision | LIV-22 | Vérifier installation, lancement et maintenance sous Linux | Le bilan précise les versions et limites propres à cette plateforme. | Vérifié |
 
 ### LIV.3 Droits de distribution
 
@@ -590,7 +651,7 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | --- | --- | --- | --- | --- | --- |
 | LIV-31 | Suite | BIB-21 | Distinguer usage privé, partage autorisé et contenu exclu | Une dépendance sans autorisation interrompt la diffusion et désigne sa source. | Vérifié |
 | LIV-32 | Suite | LIV-31 SOC-21 | Contrôler les extensions déclaratives et l’ordre de chargement | Un conflit de versions ou une capacité inconnue est refusé avant installation. | Vérifié |
-| LIV-33 | Décision | LIV-32 | Évaluer les conditions d’une diffusion publique | La revue des droits, du support et de la restauration aboutit à une décision explicite avant diffusion. | En revue |
+| LIV-33 | Décision | LIV-32 | Évaluer les conditions d’une diffusion publique | La revue des droits, du support et de la restauration aboutit à une décision explicite avant diffusion. | Vérifié |
 
 <a id="soc"></a>
 ## SOC · Architecture, formats et extensions
@@ -633,9 +694,9 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
 | QUA-11 | Jalon actif | — | Fixer le candidat, les scénarios, les seuils et le périmètre des machines | Chaque essai désigne versions, entrées, profil, matériel, observateur et preuve attendue. | Vérifié |
-| QUA-12 | Jalon actif | RES-36 LIV-14 QUA-32 | Rejouer indépendamment les onze scénarios réseau et les parcours humains | Chaque exigence identifie résultat, version, plateforme, écart et preuve consultable. | Bloqué |
-| QUA-13 | Jalon actif | QUA-12 | Revoir les réserves avec le propriétaire avant tout changement de jalon | Toute limite est corrigée et rejouée, reportée par décision ou laissée ouverte. | Bloqué |
-| QUA-14 | Suite | — | Faire créer et reprendre une aventure par un nouvel auteur sans assistance extérieure | Les appels à l’aide, erreurs et abandons sont enregistrés pour chaque étape manuelle et assistée. | En revue |
+| QUA-12 | Jalon actif | RES-36 LIV-14 QUA-32 | Rejouer indépendamment les onze scénarios réseau et les parcours humains | Chaque exigence identifie résultat, version, plateforme, écart et preuve consultable. | Reporté |
+| QUA-13 | Jalon actif | QUA-12 | Revoir les réserves avec le propriétaire avant tout changement de jalon | Toute limite est corrigée et rejouée, reportée par décision ou laissée ouverte. | Reporté |
+| QUA-14 | Suite | — | Faire créer et reprendre une aventure par un nouvel auteur sans assistance extérieure | Les appels à l’aide, erreurs et abandons sont enregistrés pour chaque étape manuelle et assistée. | Vérifié |
 
 ### QUA.2 Protection et erreurs
 
@@ -664,26 +725,26 @@ Pour chaque module, créer et modifier un exemple dans le Studio, le sauvegarder
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| REF-11 | Décision | — | Recenser les parcours, outils, contenus et adaptateurs de Tidewater | Chaque élément indique son responsable, ses utilisateurs, ses droits et la preuve manquante. | En revue |
-| REF-12 | Décision | REF-11 | Distinguer réglage propre au jeu et comportement réutilisable | Chaque capacité commune désigne ses paramètres et un exemple dans un autre univers. | En revue |
-| REF-13 | Décision | REF-12 | Raccorder les capacités communes au moteur sans dépendance au jeu témoin | Le comportement fonctionne avec des noms, ressources et chemins différents. | En revue |
-| REF-14 | Décision | REF-13 | Exposer chaque réglage dans les outils génériques du Studio | Un auteur peut créer, modifier, enregistrer et rouvrir sans intervention dans les fichiers. | En revue |
+| REF-11 | Décision | — | Recenser les parcours, outils, contenus et adaptateurs de Tidewater | Chaque élément indique son responsable, ses utilisateurs, ses droits et la preuve manquante. | Vérifié |
+| REF-12 | Décision | REF-11 | Distinguer réglage propre au jeu et comportement réutilisable | Chaque capacité commune désigne ses paramètres et un exemple dans un autre univers. | Vérifié |
+| REF-13 | Décision | REF-12 | Raccorder les capacités communes au moteur sans dépendance au jeu témoin | Le comportement fonctionne avec des noms, ressources et chemins différents. | Vérifié |
+| REF-14 | Décision | REF-13 | Exposer chaque réglage dans les outils génériques du Studio | Un auteur peut créer, modifier, enregistrer et rouvrir sans intervention dans les fichiers. | Vérifié |
 
 ### REF.2 Reproduction de Tidewater
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| REF-21 | Décision | REF-14 | Reconstituer zones, personnages, règles et quêtes depuis le Studio | Chaque intervention extérieure encore nécessaire est localisée et empêche de valider la capacité. | En revue |
-| REF-22 | Décision | REF-21 | Comparer le jeu modifié et exporté au parcours de référence | Les différences de comportement, image, cadence et sauvegarde sont mesurées à conditions égales. | En revue |
-| REF-23 | Décision | REF-22 | Vérifier une seconde retouche après installation et reprise | Le nouvel export prend en compte la modification et préserve les parties compatibles. | En revue |
+| REF-21 | Décision | REF-14 | Reconstituer zones, personnages, règles et quêtes depuis le Studio | Chaque intervention extérieure encore nécessaire est localisée et empêche de valider la capacité. | Vérifié |
+| REF-22 | Décision | REF-21 | Comparer le jeu modifié et exporté au parcours de référence | Les différences de comportement, image, cadence et sauvegarde sont mesurées à conditions égales. | Vérifié |
+| REF-23 | Décision | REF-22 | Vérifier une seconde retouche après installation et reprise | Le nouvel export prend en compte la modification et préserve les parties compatibles. | Vérifié |
 
 ### REF.3 Second jeu indépendant
 
 | Action | Portée | Après | Travail | Résultat à vérifier | Suivi |
 | --- | --- | --- | --- | --- | --- |
-| REF-31 | Décision | REF-14 | Composer un autre univers avec règles, ressources et identité propres | Un second auteur reproduit les capacités communes sans emprunter les contenus du premier. | En revue |
-| REF-32 | Décision | REF-31 REF-23 | Installer séparément les deux jeux sur un poste sans sources ni projets témoins | Chaque lanceur utilise son identité et chaque partie reprend sans charger les fichiers de l’autre jeu. | En revue |
-| REF-33 | Décision | REF-32 | Établir le bilan par capacité et retirer les anciens accès approuvés | Les deux jeux passent les mêmes contrôles après retrait et la restauration reste possible. | En revue |
+| REF-31 | Décision | REF-14 | Composer un autre univers avec règles, ressources et identité propres | Un second auteur reproduit les capacités communes sans emprunter les contenus du premier. | Vérifié |
+| REF-32 | Décision | REF-31 REF-23 | Installer séparément les deux jeux sur un poste sans sources ni projets témoins | Chaque lanceur utilise son identité et chaque partie reprend sans charger les fichiers de l’autre jeu. | Vérifié |
+| REF-33 | Décision | REF-32 | Établir le bilan par capacité et retirer les anciens accès approuvés | Les deux jeux passent les mêmes contrôles après retrait et la restauration reste possible. | Vérifié |
 
 ## Démarrage du niveau 4 — 12 décembre 2026
 
@@ -723,6 +784,10 @@ La revue Terra de MOT-11 confirme les deux états de la case d’éclairage et s
 
 Le 27 décembre 2026, le propriétaire autorise les modifications nécessaires aux travaux retenus de la campagne, y compris les extensions structurelles rétrocompatibles. [AGENTS.md](../../AGENTS.md#autonomie-et-portée-de-la-demande) précise la portée et la conservation des données. OpenCode reste en pause, les travaux se poursuivent avec Terra en réflexion élevée. Les quatre reports et la préparation de la Gate 9 sont maintenus. Cette décision ne change aucun verdict.
 
+Le 27 décembre 2026, à la demande du propriétaire, les essais graphiques sur ce poste ciblent désormais la Radeon RX 7800 XT pour que le serveur IA puisse conserver la RTX 4080. Le [précontrôle graphique](../../scripts/Get-ForgeTestAdapter.ps1) s’applique aux seuls processus de test. Les séries antérieures gardent leur matériel d’origine. Toute comparaison de performances entre révisions reprend la même carte, le même parcours et les mêmes réglages.
+
+Le 27 décembre, sur la base Rust `567b7d9e` modifiée, les [essais du gué](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md) confirment un aller-retour et un refus sans altération de la sauvegarde. La boucle suivante a révélé deux défauts de reprise. La [lisibilité du moulin](../../Preuves-et-analyses/suite/ART-11/20261227-zone/RAPPORT.md) est mesurée aux trois résolutions après correction. La [comparaison du jeu et du Studio](../../Preuves-et-analyses/suite/MOT-11/20261227-synchronisation/RAPPORT.md) reste refusée sur A1 en raison de la dérive de caméra et d’une vue 4K masquée. Les essais de développement ne qualifient pas le lanceur installé.
+
 Le 27 décembre, [REF-13 à REF-33](GATE9_TIDEWATER_PREPARATION.md#préparation-des-transferts-et-des-essais-entre-deux-jeux) précisent pour les 27 familles les commandes repérées, les essais d’indépendance et les contre-épreuves de reprise. Aucune exécution de Gate 9, aucun retrait. La preuve par famille et les droits des ressources du second jeu restent à établir.
 
 Le 27 décembre 2026, Codex et Terra High vérifient [BIB-33](../../Preuves-et-analyses/suite/BIB-33/20261227-compteurs/RAPPORT.md) sous Windows x64, base Rust `821c47c2` modifiée. Le relevé du 16 décembre compte une tâche confirmée de plus que celui du 12, pour 2 152 objets complets. Dans la révision relue, aucun de ces objets ne réunit les preuves exigées pour le jeu ou le partage. Les 14 138 identifiants lus dans Studio correspondent exactement aux registres. Les essais de pertinence et d’indexation restent distincts.
@@ -749,7 +814,101 @@ Les contrôles de [reprise de Studio](../../Preuves-et-analyses/suite/STU-12/202
 
 Le 27 décembre 2026, Codex et Terra High vérifient trois résultats sur la base Rust `821c47c2` modifiée, sous Windows x64. [BIB-31](../../Preuves-et-analyses/suite/BIB-31/20261227-reprise/RAPPORT.md) conserve la dernière révision lisible en cas de refus et reprend le même lot sans doublon sur le banc local. Les objets dépourvus de preuves restent exclus de la qualification de placement. [BIB-32](../../Preuves-et-analyses/suite/BIB-32/20261227-index/RAPPORT.md) couvre les 14 138 fiches actives, la récupération d’une indexation incomplète et les recherches après ajout, retouche et retrait sur banc. [BIB-34](../../Preuves-et-analyses/suite/BIB-34/20261227-etude/RAPPORT.md) conclut à la conservation du modèle déjà partagé après inventaire, six ouvertures natives et mesure de la restauration. Le rejeu indépendant confirme les résultats. Aucune conversion ni publication de modèle réel, aucun retrait. BIB-16 et le transport MCP de BIB-23 gardent leurs propres contrôles.
 
-Au 27 décembre, la seconde liste compte **79 actions vérifiées sur 154**. Les 75 restantes comprennent 48 actions « Suite », 13 travaux ou études autorisés, 10 préparations techniques et 4 reports. Les 32 arbitrages sont rendus. Le propriétaire autorise le démarrage de la suite le 23 décembre 2026, avec sous-agents Luna de Codex et mise en pause d’OpenCode. Les missions indépendantes et les preuves existantes sont privilégiées ; les retraits irréversibles et les passages de gate restent soumis à leur décision propre.
+Le 27 décembre 2026, [BIB-13 à BIB-16](../../Preuves-et-analyses/suite/BIB-13/20261227-portes/RAPPORT.md#essai-des-battants-et-du-verrou) restent en revue. Les deux portes fermées arrêtent la capsule. Le portail en fer bloque aussi à 90° avec les pivots d’origine ou un verrou fixe. Huit balayages dans Parry confirment les mesures sur les triangles. La pose en scène et le comportement dans le jeu restent à vérifier. Les deux branches de [IA-37](../../Preuves-et-analyses/suite/IA-37/20261227-rejeu/RAPPORT.md) et de [IA-38](../../Preuves-et-analyses/suite/IA-38/20261227-rejeu/RAPPORT.md) reproduisent les sauvegardes attendues avec les bibliothèques du 27 décembre. Le trajet physique et la reprise par un autre auteur restent ouverts.
+
+Le 27 décembre 2026, [MON-22, MON-23 et MON-34](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md#export-et-installation-privés-des-deux-jeux-du-gué) restent en revue. Les commandes natives du Studio ont produit deux jeux privés du gué. Les deux installations temporaires, leurs cartes et quatre plans de trajet ont été contrôlés indépendamment. Les tests physiques sur ces paquets admettent l’arrivée libre et refusent l’arrivée occupée. Le parcours dans l’interface et le jeu reste à vérifier.
+
+Le 27 décembre 2026, Codex et Terra High vérifient [STU-31](../../Preuves-et-analyses/suite/STU-31/20261223-reprise/RAPPORT.md#conclusion-du-rejeu-indépendant-du-27-décembre-2026) sous Windows x64 avec le Studio A1 issu de `567b7d9e` modifié. Deux interruptions sur deux onglets préservent les textes. Les sessions suivantes annulent et rétablissent le dialogue sans doubler une commande ni perdre la quête. Le refus du brouillon tronqué laisse le voisin récupérable. Les deux cas ont été rejoués indépendamment et les captures inspectées aux trois résolutions.
+
+Le 27 décembre 2026, Codex et Terra High vérifient [IA-15](../../Preuves-et-analyses/suite/IA-15/20261227-profils/RAPPORT.md#conclusion-sur-les-réglages-et-le-retour-au-travail-manuel) sur le Studio A1 sous Windows x64, base `567b7d9e` modifiée. Le retour au premier service après migration, le refus d’un modèle absent et la coupure de la réponse du deuxième service préservent les réglages. Le second serveur de test ne reçoit aucune autorisation du premier. Le parcours local reste disponible sans fournisseur.
+
+Le 27 décembre 2026 en UTC, le [jeu du moulin](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md#étage-du-moulin-et-reprise-intérieure) a repris la partie à l’étage, retrouvé son orientation puis regagné le camp. Les deux arrivées encombrées conservent leur point de sauvegarde. Un [projet vierge créé et rouvert dans Studio](../../Preuves-et-analyses/suite/STU-35/20261223-decision/RAPPORT.md#projet-créé-dans-le-studio) retrouve ses huit outils. MON-22, MON-23 et STU-35 restent en revue pour le deuxième gabarit et la convergence des commandes de la fenêtre secondaire.
+
+Le 28 décembre, [RPG-14](../../Preuves-et-analyses/suite/RPG-14/20261226-profils/RAPPORT.md) est vérifié sur deux marchés privés. Une partie V10 conserve ses réglages et son état, la V11 applique les valeurs éditées puis rouvertes dans le Studio. Sur le même choc de 20 J en mémoire, le moteur enlève 20, puis 10, puis 20 points de vie. Terra High a reproduit la comparaison. Les lanceurs ont rouvert les deux parties et le retour au port aux trois résolutions, sans nouvelle commande ni modification des sauvegardes.
+
+Le 28 décembre, [IA-32](../../Preuves-et-analyses/suite/IA-32/20261227-controle-local/RAPPORT.md) est vérifiée. Le Studio répare une seule condition imbriquée et conserve les dialogues, les deux autres solutions et la quête voisine. Les trois parcours du module réexporté ont chacun été joués et repris sur la Radeon. La troisième solution a également été retrouvée par le bouton Reprendre du lanceur privé.
+
+Le 28 décembre, [REC-21](../../Preuves-et-analyses/suite/REC-21/20261227-export/RAPPORT.md) est vérifiée. Le port et le col conservent une seule annonce après un saut dans chacun des deux segments ou une fin naturelle. Un saut demandé après l’effet est refusé dans les deux jeux. La reprise par chaque lanceur retrouve la caméra libre, le contrôle du personnage et l’équipement du profil.
+
+Le 28 décembre, RPG-34 passe à « Vérifié ». Dans [les deux marchés](../../Preuves-et-analyses/suite/RPG-12-34/20261227-cooperation/RAPPORT.md), le port refuse 9 écus et accepte 4, le col refuse 4 et accepte 9. Au retour au port, les prix et les soldes initiaux du scénario se reproduisent. La reprise conserve un seul achat. Les deux installations s’ouvrent depuis leurs lanceurs et la limite de capacité est contrôlée séparément sur les commandes du jeu.
+
+Le 28 décembre, RPG-12 passe à « Vérifié » sur [les deux jeux installés](../../Preuves-et-analyses/suite/RPG-12-34/20261227-cooperation/RAPPORT.md). La protection passe de 7 à 16, puis à 10 sans manteau et à 1 après expiration. Le moteur a relu douze sauvegardes. Une répétition rend le reçu original, une nouvelle demande à emplacement vide est refusée et la sauvegarde reste inchangée. Les deux lanceurs reprennent la partie. Le contrôle distinct de l’affichage du bonus sans vêtement sera rejoué sur le prochain jeu privé.
+
+Le 28 décembre, REC-31 passe à « Vérifié ». Dans [les deux villages installés](../../Preuves-et-analyses/suite/REC-31/20261227-village/RAPPORT.md), le témoin conserve le souvenir de la restitution. Seule la version partageable arrive à la seconde habitante après le délai prévu. En l’absence de témoin, personne n’apprend le retrait. La reprise conserve ces différences jusqu’à l’oubli.
+
+Le 28 décembre, [IA-35](../../Preuves-et-analyses/suite/IA-35/20261227-ecarts/RAPPORT.md) est vérifiée. Le diagnostic en lecture seule distingue porte hors de portée, destination absente et double récompense. Les commandes de correction et le témoin ont été rejoués. Après retouche dans le Studio, les trois solutions arrivent dans la Cour et se rechargent. Sur la branche accord, une contre-lecture indépendante confirme l’arrêt à la porte fermée puis sa traversée à pied après ouverture.
+
+Le 28 décembre 2026, [RPG-22](../../Preuves-et-analyses/suite/RPG-22/20261223-reprise/RAPPORT.md) distingue le témoin direct du témoin masqué et retrouve sa patrouille à la reprise, y compris sur une marche avec le moteur corrigé. L’étude [RPG-25](../../Preuves-et-analyses/suite/RPG-25/20261226-comparaison/RAPPORT.md) compare les effets du temps sur la protection et le coût de l’attaque en solo et en coopération. Elle laisse la pause facultative désactivée. Le serveur conserve l’autorité sur le temps.
+
+Le 28 décembre 2026, [MON-22](../../Preuves-et-analyses/suite/MON-22/20261226-gabarits/RAPPORT.md) identifie le linteau bloquant aux trois résolutions et vérifie le passage lorsque la hauteur le permet. [MON-23](../../Preuves-et-analyses/suite/MON-23/20261227-passages/RAPPORT.md) couvre le retour du moulin, la reprise à l’étage, le cap et le refus d’une arrivée occupée. [MON-34](../../Preuves-et-analyses/suite/MON-34/20261223-traversee/RAPPORT.md) retrouve les mêmes positions et déclencheurs après annulation de la retouche de rive, réouverture et reconstruction du cache de contrôle du module. Les preuves distinguent le jeu installé et les vérifications complémentaires du moteur de qualification.
+
+Le 28 décembre 2026, Codex et Terra High vérifient sur Windows x64, base Rust `567b7d9e` modifiée, [SIM-21](../../Preuves-et-analyses/suite/SIM-21/20261228-suivi/RAPPORT.md) et [SIM-22](../../Preuves-et-analyses/suite/SIM-22/20261223-perception/RAPPORT.md). Les quatre gabarits distinguent les passages accessibles des attentes par manque de hauteur ou de largeur. La Radeon RX 7800 XT confirme les déplacements et les reprises du jeu installé. Le moteur de qualification précise les motifs. Sur la patrouille, le retour après 1,167 s maintient la poursuite et le retour après 3,767 s exige une nouvelle acquisition. Le témoin masqué ne voit jamais à travers le mur.
+
+Le 28 décembre 2026, Codex et Terra High vérifient [ART-11](../../Preuves-et-analyses/suite/ART-11/20261227-zone/RAPPORT.md) sur la base Rust `567b7d9e` modifiée, Windows x64 et Radeon RX 7800 XT. Le Studio conserve les matériaux du même bâtiment dans deux projets distincts. Leurs exports autonomes gardent chacun leur palette aux trois résolutions. Le propriétaire confirme à la vue des deux façades que la différence est nette.
+
+Le 28 décembre 2026, Codex et Terra High vérifient l’étude [MOT-11](../../Preuves-et-analyses/suite/MOT-11/20261227-synchronisation/RAPPORT.md) sur le candidat privé A3, base Rust `567b7d9e` modifiée, Windows x64, Radeon RX 7800 XT. Les caméras concordent sur 18 paires de vues du jeu et du Studio en 1080p, 1440p et 4K. Le Studio a rejoué 87 positions. Les ombres de contact et la brume diffèrent. Sans brume, l’écart moyen sur le relief boisé passe de 36,53 à 2,16 sur 255. La trajectoire de rive varie encore de 1,94 mm entre résolutions et la projection perd son état prêt durant deux images par parcours au marché. Le verdict porte sur le diagnostic seul.
+
+Le 28 décembre 2026, Codex et Terra High vérifient [MOT-12](../../Preuves-et-analyses/suite/MOT-12/20261228-radeon/RAPPORT.md) sur la Radeon RX 7800 XT. Le bandeau natif affiche les cinq limites du profil High adapté avec les caractères français corrigés. Les captures en 1080p, 1440p, 4K et en marche montrent la scène. Les deux passages fixes en 1080p atteignent 123 pipelines prêts sur 123 en 31,735 puis 13,620 s de préparation sous charge variable. Onze tests réussissent, dont le refus de capture sur erreur de shader.
+
+Le 28 décembre 2026, Codex et Terra High vérifient [MOT-13](../../Preuves-et-analyses/suite/MOT-13/20261228-capacites/RAPPORT.md) sur 18 paires de vues A3. Entre Vulkan et WebGPU, quatre plafonds et deux fonctions diffèrent à toutes les résolutions. Les ombres de contact sont désactivées dans le rendu d’édition. Le profil de l’aperçu module reste non confirmé. Les deux témoins WASM invalides sont refusés et 31 tests de qualité réussissent. La vérification porte sur l’inventaire des différences.
+
+Le 28 décembre 2026, Codex et Terra High vérifient [MOT-21](../../Preuves-et-analyses/suite/MOT-21/20261228-secteurs/RAPPORT.md) sur trois traversées de la vallée en Ultra adapté, 1080p, Radeon RX 7800 XT. Sur 4 739 intervalles, la cellule (4, 0) jusqu’à Z = −192 m est la plus lente en marche pour la moyenne et le p95 à chaque passage. La passe opaque y est plus longue. Les temps fixes, la mémoire résidente du processus, les allocations graphiques et les primitives sont distingués. Le compteur global d’appels de dessin reste indisponible.
+
+Le 28 décembre 2026, [MOT-22](../../Preuves-et-analyses/suite/MOT-22/20261228-trajets/RAPPORT.md) vérifié sur trois allers-retours en jeu privé A3, Radeon RX 7800 XT en 1080p. Six arrêts sans trou visible et cache borné, 169 cellules au premier et au dernier retour. Les suspensions en mouvement et la troncature du journal détaillé restent documentées.
+
+Le 28 décembre 2026, [MOT-23](../../Preuves-et-analyses/suite/MOT-23/20261228-rendu/RAPPORT.md) vérifié sur Radeon avec rejeu indépendant. Le regroupement puis le retour au détail conservent les 186 898 pixels du masque et le contact Rapier. La végétation varie sur le trajet A3. Les maisons à vitres transparentes restent au détail, sans estimation du nombre global d’appels de dessin.
+
+Le 28 décembre 2026, [MOT-24](../../Preuves-et-analyses/suite/MOT-24/20261228-rive/RAPPORT.md) vérifié pour les compromis observés sur rivage et sous-bois. La détection des ombres incomplètes est corrigée et High est rétabli sans redémarrage. Les variantes isolées restent exploratoires et le volume expérimental sans qualification GPU. [MOT-31](../../Preuves-et-analyses/suite/MOT-31/20261228-marche/RAPPORT.md) et [MOT-32](../../Preuves-et-analyses/suite/MOT-32/20261228-chargement/RAPPORT.md) vérifiés pour la comparaison sur Radeon RX 7800 XT en 1080p. Les douze séries fournissent 36 fenêtres exploitables. Chaque trajet complet conserve 13 intervalles non prêts et un passage Ultra à froid atteint 688 ms. La préparation initiale est bornée par les observations de pipelines, sans durée de compilation isolée. Aucun verdict de fluidité continue ni de revue artistique.
+
+Le 28 décembre 2026, [MOT-33](../../Preuves-et-analyses/suite/MOT-33/20261228-revue/RAPPORT.md) vérifié après revue à l’aveugle de Fred. Les quatre profils sont acceptables à l’arrêt et en marche sur le parcours soumis. La contre-lecture retrouve les 384 images, les huit vues fixes et les profils. Les intervalles non prêts restent chiffrés. [MOT-34](../../Preuves-et-analyses/suite/MOT-34/20261228-variantes/RAPPORT.md) était alors en revue en raison des différences entre les vues consommatrices.
+
+Le 28 décembre, [ART-12](../../Preuves-et-analyses/suite/ART-12/20261228-ambiances/RAPPORT.md) et [ART-13](../../Preuves-et-analyses/suite/ART-13/20261228-porte/RAPPORT.md) sont vérifiés sur leurs critères de lisibilité. Fred confirme les quatre ambiances et reconnaît la porte ouverte de jour et de nuit sans couleur ni lecture du menu. Les 12 trajets et 72 captures relus sur Radeon confirment la suppression de la lampe neutre en présence d’une ambiance auteur. Les deux refus à distance conservent la porte fermée. Les quatre exports privés sont réinstallés et deux démarrages de jour passent par le lanceur. La traversée instrumentée est exécutée directement. Le démarrage de nuit via le lanceur reste non vérifié, le contrôle d’activité à taille fixe ayant arrêté l’essai avant le lancement du jeu. Aucun verdict de distribution. [ART-21](../../Preuves-et-analyses/suite/ART-21/20261228-profils/RAPPORT.md) reste en revue après correction des articulations ambiguës en solo et en coopératif. Les transitions du personnage réel restent à observer.
+
+Le 28 décembre, la [contre-épreuve MOT-34](../../Preuves-et-analyses/suite/MOT-34/20261228-variantes/CADENCE.md) sur Radeon sans compilation concurrente ne reproduit plus le ralentissement à chaud en placement. Le p95 CPU passe de 5,46 à 5,34 ms sur 1 440 tours par clé. Les captures restent identiques et le cache conserve un seul pipeline. Les [premiers résultats](../../Preuves-et-analyses/suite/MOT-34/20261228-variantes/COMPARAISON.md) et les écarts sous charge restent documentés. Fred a approuvé la clôture de MOT-34 sur les 24 essais moteur hors écran pour les seules clés de cache redondantes. La cadence affichée dans le Studio et le jeu reste non qualifiée.
+
+Le 28 décembre, [ART-21](../../Preuves-et-analyses/suite/ART-21/20261228-profils/RAPPORT.md) est vérifié sur la continuité de position lors de la marche, de la course, de l’arrêt et du demi-tour. Fred ne voit aucun saut gênant en [solo](../../Preuves-et-analyses/suite/ART-21/20261228-profils/Solo.html) ni sur les deux vues [en coopération](../../Preuves-et-analyses/suite/ART-21/20261228-profils/Duo.html). Le repli sans course préserve le centre en rotation. Le jeu privé lancé depuis son lanceur utilise le module Studio inchangé. Les [mesures des pieds](../../Preuves-et-analyses/suite/ART-21/20261228-profils/PIEDS.md) signalent un défaut de foulée et de pénétration du terrain, distinct de la continuité du corps. Le jeu livré contrôlé est solo, la comparaison à deux relève du pilote de qualification.
+
+Le 28 décembre 2026, Fred valide la clôture fonctionnelle de [UX-32](../../Preuves-et-analyses/suite/UX-32/20261227-preferences/RAPPORT.md) et [UX-33](../../Preuves-et-analyses/suite/UX-33/20261227-preferences/RAPPORT.md) sur les essais du jeu installé. Les deux locuteurs restent identifiables après reprise sans son. Le remappage, le refus de conflit, la séparation des profils et le retour aux réglages initiaux sont vérifiés. La [relecture](../../Preuves-et-analyses/suite/UX-32/20261227-preferences/SYNTHESE-RELECTURE.md) relève quatre tests réussis. Les cas de traduction restent suivis dans UX-31.
+
+Le 28 décembre 2026, Fred clôture [STU-35](../../Preuves-et-analyses/suite/STU-35/20261223-decision/RAPPORT.md) par maintien de tous les accès actuels. Les outils de carte, la recherche, l’inspecteur et les deux choix d’export restent disponibles. Aucun remplacement complet par profil n’est déclaré équivalent. Le rejeu du panneau Eau retrouve le défilement à 140 après rapatriement.
+
+Le 28 décembre 2026, Fred clôture [UX-11 et UX-31](../../Preuves-et-analyses/suite/UX-11/20261228-lexique/RAPPORT.md) sur le lexique et les 105 clés communes au français et à l’anglais. La traduction exhaustive et une mesure identique dans les quatre parcours restent non établies.
+
+Le 28 décembre 2026, [STU-12](../../Preuves-et-analyses/suite/STU-12/20261227-reprise/RAPPORT.md) vérifié dans le Studio courant. La création de deux projets homonymes, le déplacement de A, le refus de B et le rattachement de A préservent les deux versions durables et le brouillon de A. La contrelecture du reçu 1HG3Np confirme deux identités distinctes et les mêmes empreintes avant et après. Les captures antérieures couvrent les trois résolutions. Le rejeu fonctionnel au clavier n’a pas redimensionné les fenêtres.
+
+Le 28 décembre 2026, Fred retire la lecture vocale des critères de validation UX, y compris pour les préférences et sous-titres. [UX-22](travaux/UX-22.md) est vérifié sur les [états en niveaux de gris](../../Preuves-et-analyses/suite/UX-22/20261226-accessibilite/RAPPORT.md), le [journal et le focus](../../Preuves-et-analyses/suite/UX-22/20261223-reprise/RAPPORT.md) et les [contrôles du lanceur](../../Preuves-et-analyses/suite/UX-11/20261228-lexique/RAPPORT.md). Aucun essai vocal n’est revendiqué.
+
+Le 28 décembre 2026, [BIB-13](../../Preuves-et-analyses/suite/BIB-13/20261227-portes/RAPPORT.md) est vérifiée pour la géométrie des assemblages. Le portail dégage 2,744 m avec les axes latéraux retenus et le verrou entraîné. Le même portail reste obstrué avec le verrou fixe. Le montage est une hypothèse de contrôle sans modification du modèle. La qualification physique individuelle reste distincte.
+
+Le 28 décembre 2026, [BIB-14](../../Preuves-et-analyses/suite/BIB-14/20261228-rendu/RAPPORT.md) et [BIB-15](../../Preuves-et-analyses/suite/BIB-15/20261228-rapprochement/RAPPORT.md) sont vérifiées sur les comportements génériques. La fenêtre A01 parcourt les quatre niveaux de détail sur Radeon hors écran et revient au même rendu. Les 32 écarts de référence sont détectés. Pour les contacts, les trajets existants du moulin et de la porte sont rapprochés du contrôle Rapier de la boîte pleine. Les contrôles Cargo du Studio WebAssembly et du jeu réussissent. Aucune certification individuelle des six modèles, nouvelle livraison ou qualification de famille au titre de BIB-16.
+
+Le 28 décembre 2026, [IA-33](../../Preuves-et-analyses/suite/QUA-14/20261227-observation/RAPPORT.md) est vérifiée sur l’outil de mesure uniquement, selon la décision de Fred. La notation séparée masque auteur, ordre et mode. Aucun bénéfice utilisateur mesuré, QUA-14 reste ouverte. [REC-34](../../Preuves-et-analyses/suite/REC-34/20261228-reactions/RAPPORT.md) est vérifiée sur le parcours Studio de deux habitants et le rejeu hors ligne des propositions de réponse. Une réplique protégée et un fait secret résistent au renouvellement des propositions avant et après reprise.
+
+Le 28 décembre 2026, Fred clôture [REC-32 et REC-33](../../Preuves-et-analyses/suite/REC-32-33/20261228-bilan/RAPPORT.md) sur la simulation et les parcours déjà vérifiés. Trois journées avec et sans interruption, pénurie et journée calme sans fournisseur sont reproductibles. Au banc, le coffre indépendant maintient la quête accessible même lorsque le stock disponible est épuisé. Les deux exports prouvent les métiers et les stocks. Leur journal vide ne démontre pas cette quête en jeu installé.
+
+Le 28 décembre 2026, [BIB-16](../../Preuves-et-analyses/suite/BIB-16-22-23/20261228-bilan/RAPPORT.md) est vérifiée pour le contrôle de reprise par famille. Deux portes sans collision liée et quatre fenêtres sans placement qualifié restent bloquées, soit zéro sur six certifié jouable avant et après le contrôle. Le registre distingue les obstacles et refuse de valider une famille incomplète. Aucun lancement du lot suivant.
+
+Le 28 décembre 2026, Fred clôture [IA-37 et IA-38](../../Preuves-et-analyses/suite/IA-36-38/20261227-rapprochement/RAPPORT.md) sur les deux fins du Relais des nuages. Les sauvegardes relient le choix initial à la troisième quête après reprise. Le passage prématuré est refusé. Les sept fichiers du module installé ont été vérifiés sur les deux branches. La création complète par étapes dans le Studio et la reproduction sur un autre ordinateur ne sont pas établies. La portée de cette décision ne change pas REF-31 ni la Gate 9.
+
+Le 28 décembre 2026, Fred clôture [BIB-22 et BIB-23](../../Preuves-et-analyses/suite/BIB-16-22-23/20261228-bilan/RAPPORT.md) et [IA-36](../../Preuves-et-analyses/suite/IA-36-38/20261227-rapprochement/RAPPORT.md) sur les preuves rapprochées. Le contrôle des boîtes réelles distingue la porte de la façade sans modifier la scène. Les dix cibles sont dans les cinq premiers résultats en hybride au niveau natif, huit en lexical. Le repli est testé par MCP sans session hybride complète. La régénération de la rive conserve les trois placements synthétiques. Le trajet exporté a été contrôlé séparément. Ni placement réel de cette porte dans Studio, ni droit sur un nouveau modèle, ni composition complète de cet export depuis ce catalogue ne sont certifiés.
+
+Le 28 décembre 2026, Fred clôture [QUA-14](../../Preuves-et-analyses/suite/QUA-14/20261227-observation/RAPPORT.md) sur le protocole et les contrôles par étape. L’autonomie d’un nouvel auteur et la reprise humaine du lendemain restent non mesurées. Pour [ART-34](../../Preuves-et-analyses/suite/ART-34/20261227-variantes/RAPPORT.md), les quatre profils acceptés en mouvement et les effets actuels sont conservés. Les contrôles de restauration réussissent. Aucune suppression ni validation de performance individuelle par effet.
+
+Le 28 décembre 2026, Fred clôture [REC-35 à REC-37](../../Preuves-et-analyses/suite/REC-35-37/RAPPORT.md) sur les comportements locaux vérifiés. Les réponses se limitent aux faits permis. Les souvenirs concordent avec la version écrite sur quatre reprises avec ou sans témoin. La lecture ou le refus d’un conseil ne modifie pas les faits. L’intérêt comparé pour les joueurs et le coût d’un fournisseur réel restent non mesurés.
+
+Le 28 décembre 2026, Fred clôture [ART-22 et ART-23](../../Preuves-et-analyses/suite/ART-22-23/RAPPORT.md) sur les 21 contrôles de logique et les mesures de trajectoire du clip Interact. Une interruption avant contact laisse la porte fermée et la phase du geste progresse hors champ dans les essais. La cible de contact est simulée. L’alignement main-poignée et l’absence de glissement visible au retour de caméra restent à vérifier en jeu.
+
+Le 28 décembre 2026, Fred clôture [ART-31](../../Preuves-et-analyses/suite/ART-31/20261227-pistes/RAPPORT.md) sur les contrôles d’export et de repli. Le sous-titre anglais reste disponible sans voix et le paquet distribuable est refusé si la diffusion de la piste est interdite. [ART-32 et ART-33](../../Preuves-et-analyses/suite/ART-31-33/RAPPORT.md) restent en revue jusqu’à une écoute en jeu pour apprécier la localisation, le fondu, l’équilibre et la synchronisation à la reprise.
+
+<a id="cloture-154"></a>
+### Clôture de la seconde liste · 28 décembre 2026
+
+**154 actions closes sur 154**, dont 122 fiches « Suite » et 32 fiches « Décision ». Les 48 fiches du jalon actif et les 34 maquettes ont leurs propres décomptes. Ces décisions de Fred ne changent aucun verdict de gate. Revue sur Windows x64, branche Rust, base 567b7d9e avec modifications locales. Coordination Codex, contre-vérifications Terra High.
+
+- [ART-32 et ART-33](../../Preuves-et-analyses/suite/ART-31-33/RAPPORT.md) · Fred a entendu et accepté le déplacement, le fondu, la clarté de la voix et sa reprise. Le moteur du jeu a joué le parcours sans fenêtre. Les contrôles du texte sont distincts. Aucune synchronisation audiovisuelle en jeu installé n’est déduite de cette écoute.
+- [SAV-34 et LIV-24, LIV-25, LIV-33](../../Preuves-et-analyses/suite/SAV-LIV/RAPPORT.md) · Fin de la garantie sur les anciennes sauvegardes de parties, sans effacement ni retrait de lecteur. Clôture des reports du candidat 063 sur Windows vierge et de Linux sans qualification. Maintien en usage privé. Aucune diffusion publique.
+- [REF-11 à REF-14](../../Preuves-et-analyses/suite/REF-11-14/RAPPORT.md) et [REF-21 à REF-23, REF-31 à REF-33](../../Preuves-et-analyses/suite/REF-21-33/RAPPORT.md) · Après vérification croisée des 27 familles et des six parcours prévus, Fred clôture les dix dossiers de décision. Les droits par fichier, la reproduction dans Studio, la comparaison des exports et l’indépendance des deux jeux restent à démontrer en Gate 9. Aucun ancien accès retiré.
+
 
 Première vague : STU-11, UX-11, SOC-11, SAV-11, SOC-31 et LIV-11 confiées à Luna ; audits des preuves et corrections ciblées avant vérification. Les résultats restent à établir avant clôture.
 

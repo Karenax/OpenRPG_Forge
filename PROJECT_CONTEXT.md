@@ -3794,8 +3794,7 @@ formeront une tranche distincte du rendu océanique.
 
 ### Gate 8 — Multijoueur autoritaire
 
-Gate ouverte le 18 novembre 2026 par le propriétaire avec objectif de clôture
-sur un jeu coopératif exporté, joué et mesuré. Le
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir. Le
 [suivi de qualification](docs/evidence/gate8/GATE8_PROGRESS_20261118.md)
 consigne l’état des travaux et des preuves.
 
@@ -3823,9 +3822,21 @@ reprendre le personnage associé à cette place dans la campagne.
 Ne commence qu’après stabilité du solo. Transport, synchronisation, reconnexion et sécurité sont
 séparés de la simulation. Une tranche coopérative réelle doit être prouvée avant toute promesse WAN.
 
+### Gate 8 bis — Interfaces de jeu
+
+**Close avec réserves par Fred le 30 décembre 2026, après ouverture le 28 décembre.**
+Le [bilan de clôture](docs/planning/RESPONSABILITES_TIDEWATER.md#cloture-g8b)
+conserve les parcours incomplets, le second export et la coopération après reconnexion.
+Les [34 interfaces](docs/planning/RESPONSABILITES_TIDEWATER.md)
+forment un chantier distinct entre les Gates 8 et 9. Le moteur commun fournit les capacités,
+le Studio permet de les éditer et Tidewater fournit les réglages, contenus et références
+visuelles. La [Gate 8 bis](docs/planning/MIGRATION_ROADMAP.md#gate-8-bis) ne rouvre
+aucune des 154 actions closes et laisse la recréation complète du jeu à la Gate 9.
+
 ### Gate 9 — Tidewater reproductible par les capacités communes
 
-**Décision propriétaire du 7 novembre 2026 — planifiée, non ouverte.** Tidewater doit être
+**Ouverte administrativement le 30 décembre 2026. Développement en pause à la demande de Fred.** Seul un inventaire en lecture seule a été effectué. Le [premier chantier](docs/planning/GATE9_TIDEWATER_PREPARATION.md#demarrage-g9)
+porte sur la jetée et l’accès à ses ressources. Selon la décision du 7 novembre 2026, Tidewater doit être
 un jeu créé avec l'éditeur Forge et exporté avec son propre launcher. Ses cartes, assets,
 réglages et règles de jeu restent ses données ; tous les mécanismes et outils réutilisables
 nécessaires à leur création et à leur exécution appartiennent au moteur et à l'éditeur communs.

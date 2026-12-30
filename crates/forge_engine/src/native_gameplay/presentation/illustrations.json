@@ -1,0 +1,54 @@
+{
+  "schema": "forge.interface-art.v1",
+  "date": "2026-12-29",
+  "scope": "private",
+  "files": [
+    {
+      "file": "cover.png",
+      "role": "Cadre à neuf tranches",
+      "origin": "OpenAI ImageGen",
+      "generation": "5c9212ce-1e25-4a26-9a4f-8ef7c8bfc358",
+      "sha256": "f6b436416f64af6b4c8239727b2accacacf4c5e88a879b3b7a1a4110ca3ddd4d",
+      "license": "LicenseRef-OpenAI-Generated-Output",
+      "transformation": "none",
+      "reference": "docs/design/tidewater/02-inventaire.png"
+    },
+    {
+      "file": "folio.png",
+      "role": "Parchemin et reliure",
+      "origin": "OpenAI ImageGen",
+      "generation": "3f26ad23-d9af-4702-95e2-f9aef18a2382",
+      "sha256": "4750af27f83e9289f90afec87c8e471c6d0f06d00475deb4eee054c8e1eb1839",
+      "license": "LicenseRef-OpenAI-Generated-Output",
+      "transformation": "none",
+      "reference": "docs/design/tidewater/05-grimoire.png"
+    },
+    {
+      "file": "nautical.png",
+      "role": "Atlas des seize emblèmes",
+      "origin": "OpenAI ImageGen",
+      "generation": "7977eadc-38e1-4a7f-b925-747bf732d9d6",
+      "sha256": "283a38e0111282fbfef1b2c1ede3ea4172b572fd1f0f8b557617656b27271ccf",
+      "license": "LicenseRef-OpenAI-Generated-Output",
+      "transformation": "none"
+    },
+    {
+      "file": "harbour.png",
+      "role": "Gravure du journal",
+      "origin": "OpenAI ImageGen",
+      "generation": "6081f996-f91c-4b18-86a0-564172ca34d2",
+      "sha256": "5c7e12bb98f085ff2cbfda032e03f619a5643e78c91b8f3811ed643a1de34c5f",
+      "license": "LicenseRef-OpenAI-Generated-Output",
+      "transformation": "none"
+    },
+    {
+      "file": "items.png",
+      "role": "Objets et équipement · 16 vignettes",
+      "origin": "OpenAI ImageGen",
+      "generation": "104022a1-8958-4b3a-8295-73ddaa4514fa",
+      "sha256": "8de6fc84a9af618b5479427c660a52f98dca19beb98a48155ae3678692b57c65",
+      "license": "LicenseRef-OpenAI-Generated-Output",
+      "transformation": "none"
+    }
+  ]
+}

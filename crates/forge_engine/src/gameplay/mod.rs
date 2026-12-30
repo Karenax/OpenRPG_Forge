@@ -11,7 +11,9 @@ mod door_guard;
 mod projection;
 mod simulation;
 pub mod visuals;
-pub use danger_motion::{DangerMotionActor, DangerMotionState};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use danger_motion::PursuitSamples;
+pub use danger_motion::{DangerMotionActor, DangerMotionState, FollowStatus};
 pub use door_guard::{door_closures_are_clear, newly_closed_doors};
 pub use projection::GameplayProjectionStatus;
 pub use simulation::{actor_near_door_shape, door_shape_is_clear, observe_character_target};
@@ -61,6 +63,12 @@ pub struct GameplayBody {
     pub previous_velocity: Vec3,
 }
 
+enum InteractionFeedback {
+    Hint,
+    Message(String),
+    Acknowledgement(String),
+}
+
 #[derive(Resource)]
 pub struct GameplayRuntime {
     pub(crate) session: GameSession,
@@ -71,7 +79,7 @@ pub struct GameplayRuntime {
     pub(crate) error: Option<String>,
     pub(crate) enabled: bool,
     pub(crate) player_settled: bool,
-    pub(crate) feedback: String,
+    feedback: InteractionFeedback,
 }
 
 impl GameplayRuntime {
@@ -100,7 +108,7 @@ impl GameplayRuntime {
             error: None,
             enabled: false,
             player_settled: false,
-            feedback: "Approchez un objet ou un personnage pour interagir.".into(),
+            feedback: InteractionFeedback::Hint,
         }
     }
     #[must_use]
@@ -111,12 +119,38 @@ impl GameplayRuntime {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+    /// Full acknowledgement retained for playtest reports and sequence checks.
     #[must_use]
     pub fn feedback(&self) -> &str {
-        &self.feedback
+        match &self.feedback {
+            InteractionFeedback::Hint => "Approchez un objet ou un personnage pour interagir.",
+            InteractionFeedback::Message(text) | InteractionFeedback::Acknowledgement(text) => text,
+        }
     }
+
+    /// A specific passage prompt takes precedence over general guidance and acknowledgements.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub(crate) fn interaction_notice(&self, passage_prompt: bool) -> Option<&str> {
+        match &self.feedback {
+            InteractionFeedback::Message(text) => Some(text),
+            InteractionFeedback::Hint if !passage_prompt => Some(self.feedback()),
+            InteractionFeedback::Hint | InteractionFeedback::Acknowledgement(_) => None,
+        }
+    }
+
+    pub(crate) fn acknowledge_action(&mut self, sequence: u64, applied: bool) {
+        let status = if applied {
+            "Action acceptée"
+        } else {
+            "Action déjà appliquée"
+        };
+        self.feedback =
+            InteractionFeedback::Acknowledgement(format!("{status} · étape {sequence}"));
+    }
+
     pub fn report_interaction_error(&mut self, error: String) {
-        self.feedback = error;
+        self.feedback = InteractionFeedback::Message(error);
     }
     #[must_use]
     pub const fn is_ready(&self) -> bool {

@@ -113,6 +113,7 @@ struct Peer {
     door_revision: Option<u64>,
     reliable_input_sequence: u64,
     published_revisions: Option<(u64, u64)>,
+    last_gesture_tick: Option<u64>,
     follows_passages: bool,
     campaign_journal: bool,
     journal_revision: Option<u64>,
@@ -418,6 +419,7 @@ impl Server {
             identity.head,
             config.keys.len(),
         )?;
+        let standing_height = initial.document().player_standing_height_m().to_bits();
         let reachable = reachable_areas(loaded, identity.area);
         let mut prepared = BTreeMap::new();
         let (campaign, state) = Campaign::open(
@@ -445,6 +447,11 @@ impl Server {
                         head.content_hash()?,
                         config.keys.len(),
                     )?;
+                if session.document().player_standing_height_m().to_bits() != standing_height {
+                    return Err(
+                        "La hauteur du joueur diffère entre les cartes de la partie.".into(),
+                    );
+                }
                 prepared.insert(area, (source, area_roster));
                 Ok(session)
             },
@@ -592,6 +599,10 @@ impl Server {
                 allow_actions,
                 self.staged.is_some(),
                 &self.worlds,
+                &self.peers,
+                self.script
+                    .as_ref()
+                    .is_some_and(qualification::Script::is_v2),
             )?;
             self.authority_trace.push(trace);
         }
@@ -788,6 +799,16 @@ impl Server {
         let Some(script) = self.script.as_mut() else {
             return Ok(None);
         };
+        if script.is_v2()
+            && script.cursor < script.steps.len()
+            && self.peers.iter().any(|peer| {
+                peer.seat
+                    .is_some_and(|seat| self.worlds.scripted.contains(&seat))
+                    && peer.party.request.is_some()
+            })
+        {
+            return Err("Une requête de groupe concurrente vise une place scriptée.".into());
+        }
         let mut applied = None;
         while let Some(step) = script.steps.get(script.cursor).cloned() {
             let Some(&area) = self.worlds.residence.get(step.seat) else {
@@ -796,7 +817,11 @@ impl Server {
                     step.seat + 1
                 ));
             };
-            let next = self.worlds.areas[&area]
+            let next = self
+                .worlds
+                .areas
+                .get(&area)
+                .ok_or("La zone de la place scriptée n’est pas hébergée.")?
                 .zone
                 .state()
                 .tick()
@@ -818,18 +843,38 @@ impl Server {
                 && (step.pickup.is_some()
                     || step.attack.is_some()
                     || step.talk.is_some()
-                    || step.dialogue_choice.is_some())
+                    || step.dialogue_choice.is_some()
+                    || step.party.is_some())
             {
                 return Err(format!(
                     "Le pas {} du script de qualification demande une action pendant une sauvegarde de campagne.",
                     step.tick
                 ));
             }
+            qualification::validate_step_context(
+                &self.worlds,
+                &self.peers,
+                area,
+                &step,
+                script.is_v2(),
+            )?;
             let Some(host) = self.worlds.areas.get_mut(&area) else {
                 return Err("La zone de la place scriptée n’est pas hébergée.".into());
             };
             // The script owns this seat; receive_peer ignores its network input.
             qualification::apply_step(&mut host.zone, &step, Instant::now())?;
+            if let Some(intent) = step.party.value {
+                let peer = self
+                    .peers
+                    .iter_mut()
+                    .find(|peer| peer.seat == Some(step.seat))
+                    .ok_or("La connexion de groupe scriptée a disparu.")?;
+                peer.party.request = Some(PartyRequest {
+                    sequence: step.sequence,
+                    page: 0,
+                    intent: Some(intent),
+                });
+            }
             script.cursor += 1;
             applied = Some(next);
         }
@@ -1240,6 +1285,7 @@ fn receive(server: &mut Server) {
                 door_revision: None,
                 reliable_input_sequence: 0,
                 published_revisions: None,
+                last_gesture_tick: None,
                 follows_passages: false,
                 campaign_journal: false,
                 journal_revision: None,
@@ -1631,6 +1677,12 @@ fn send_snapshot(
 ) {
     let mut zone = host.zone.state_mut();
     let tick = zone.tick();
+    let gesture_clock = zone
+        .session
+        .state()
+        .simulation
+        .as_ref()
+        .map(|simulation| simulation.elapsed_ns);
     let presence_revision = *revision;
     let mut slots = [Player::default(); MAX_COOPERATIVE_PLAYERS];
     for (index, (seat, slot)) in zone.seats.iter().zip(&mut slots).enumerate() {
@@ -1655,9 +1707,29 @@ fn send_snapshot(
                 object: pending.door,
                 open: pending.open,
             }),
+            gesture: if host.identity.gesture && seat.online {
+                host.published
+                    .gestures
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .and_then(|mut sample| {
+                        let elapsed = gesture_clock?
+                            .checked_sub(host.published.gesture_clock_ns?)?
+                            / 1_000_000;
+                        sample.elapsed_ms = sample
+                            .elapsed_ms
+                            .saturating_add(u32::try_from(elapsed).unwrap_or(u32::MAX));
+                        sample.revision = tick;
+                        (sample.elapsed_ms < sample.duration_ms).then_some(sample)
+                    })
+            } else {
+                None
+            },
         };
     }
     let players = &slots[..zone.seats.len()];
+    let gesture_active = players.iter().any(|player| player.gesture.is_some());
     let motion = MotionDatagram::State(
         MotionState::new(
             tick,
@@ -1705,12 +1777,16 @@ fn send_snapshot(
             || quests.is_some()
             || journal_changed
             || progression.is_some()
-            || party_due;
+            || party_due
+            || (host.identity.gesture
+                && ((gesture_active && tick.is_multiple_of(6))
+                    || (!gesture_active && peer.last_gesture_tick.is_some())));
         let result = if send_snapshot {
             let combat = (peer.combat_revision != Some(host.combat_revision))
                 .then(|| host.published.combat.clone());
             peer.link.queue(&Response::Snapshot(Snapshot {
                 tick,
+                gesture_revision: host.identity.gesture.then_some(tick),
                 presence_revision: split.then_some(presence_revision),
                 players: players.to_vec(),
                 taken: host.published.taken.clone(),
@@ -1747,6 +1823,9 @@ fn send_snapshot(
         peer.published_quests = projected_quests.cloned();
         peer.published_progression = projected_progression;
         peer.door_revision = Some(door_revision);
+        if send_snapshot {
+            peer.last_gesture_tick = gesture_active.then_some(tick);
+        }
         peer.published_revisions = Some(revisions);
         if journal_changed {
             peer.journal_revision = Some(stamp.revision);
@@ -1825,6 +1904,7 @@ fn party_reply(
 /// `FORGE_COOP_QUALIFY_INPUT_SCRIPT` and `FORGE_COOP_QUALIFY_AUTHORITY_TRACE`.
 #[cfg(feature = "qualification")]
 mod qualification {
+    use super::super::party_wire::{PartyIntent, PartyRequest};
     use super::super::zone::{SeatContacts, Zone};
     use super::super::{ActionResult, CombatView, DialogueChoice, Input, Intent, QuestStates};
     use super::Worlds;
@@ -1841,6 +1921,7 @@ mod qualification {
     };
 
     const SCRIPT_SCHEMA: &str = "forge.cooperative-script.v1";
+    const SCRIPT_SCHEMA_V2: &str = "forge.cooperative-script.v2";
     const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
     const MAX_SCRIPT_STEPS: usize = 20_000;
 
@@ -1876,9 +1957,46 @@ mod qualification {
         pub(super) talk: Option<EntityId>,
         #[serde(default)]
         pub(super) dialogue_choice: Option<DialogueChoice>,
+        // Preserve the difference between an omitted field and an explicit null.
+        #[serde(default, deserialize_with = "present_party")]
+        pub(super) party: PartyField,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct PartyField {
+        present: bool,
+        pub(super) value: Option<PartyIntent>,
+    }
+
+    impl PartyField {
+        pub(super) fn is_some(self) -> bool {
+            self.present
+        }
+
+        #[cfg(test)]
+        pub(super) fn new(value: PartyIntent) -> Self {
+            Self {
+                present: true,
+                value: Some(value),
+            }
+        }
+    }
+
+    fn present_party<'de, D>(deserializer: D) -> Result<PartyField, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Option::<PartyIntent>::deserialize(deserializer).map(|value| PartyField {
+            present: true,
+            value,
+        })
     }
 
     impl Script {
+        pub(super) fn is_v2(&self) -> bool {
+            self.schema == SCRIPT_SCHEMA_V2
+        }
+
         fn read(path: &Path, loaded: &LoadedModuleZone, seats: usize) -> Result<Self, String> {
             if !path.is_absolute() {
                 return Err("Le script de qualification exige un chemin absolu.".into());
@@ -1899,10 +2017,8 @@ mod qualification {
         }
 
         fn validate(&self, loaded: &LoadedModuleZone, seats: usize) -> Result<(), String> {
-            if self.schema != SCRIPT_SCHEMA {
-                return Err(format!(
-                    "Le script de qualification doit déclarer le schéma {SCRIPT_SCHEMA}."
-                ));
+            if self.schema != SCRIPT_SCHEMA && !self.is_v2() {
+                return Err("Schéma du script de qualification non pris en charge.".into());
             }
             if self.module != loaded.manifest.module_id {
                 return Err(
@@ -1916,6 +2032,9 @@ mod qualification {
             }
             if self.steps.is_empty() || self.steps.len() > MAX_SCRIPT_STEPS {
                 return Err("Le script de qualification doit contenir de 1 à 20 000 pas.".into());
+            }
+            if self.is_v2() && self.steps.len() > 512 {
+                return Err("Le script de groupe dépasse 512 pas.".into());
             }
             if self.first_tick == 0 {
                 return Err("Le script de qualification doit commencer au tick 1 ou après.".into());
@@ -1959,7 +2078,9 @@ mod qualification {
                 let intentions = usize::from(step.pickup.is_some())
                     + usize::from(step.attack.is_some())
                     + usize::from(step.talk.is_some())
-                    + usize::from(step.dialogue_choice.is_some());
+                    + usize::from(step.dialogue_choice.is_some())
+                    + usize::from(step.party.is_some());
+                validate_script_party(self.is_v2(), step)?;
                 if intentions > 1 {
                     return Err(format!(
                         "Le pas {} du script de qualification contient plusieurs intentions.",
@@ -1982,6 +2103,30 @@ mod qualification {
         }
     }
 
+    fn validate_script_party(is_v2: bool, step: &ScriptStep) -> Result<(), String> {
+        if step.party.present {
+            let intent = step
+                .party
+                .value
+                .ok_or("Une intention de groupe ne peut pas être nulle.")?;
+            if !is_v2
+                || !matches!(
+                    intent,
+                    PartyIntent::ProposeTrade { .. } | PartyIntent::AcceptTrade { .. }
+                )
+            {
+                return Err("Intention de groupe incompatible avec le script.".into());
+            }
+            PartyRequest {
+                sequence: step.sequence,
+                page: 0,
+                intent: Some(intent),
+            }
+            .validate()?;
+        }
+        Ok(())
+    }
+
     impl ScriptStep {
         fn intent(&self) -> Option<Intent> {
             match (self.pickup, self.attack, self.talk, self.dialogue_choice) {
@@ -1992,6 +2137,106 @@ mod qualification {
                 _ => None,
             }
         }
+    }
+
+    fn validate_party_step(
+        worlds: &Worlds,
+        peers: &[super::Peer],
+        area: AreaId,
+        step: &ScriptStep,
+        intent: PartyIntent,
+    ) -> Result<(), String> {
+        if worlds.areas.values().any(|host| host.effects_pending) {
+            return Err("La campagne attend encore une confirmation.".into());
+        }
+        let peer = peers
+            .iter()
+            .find(|peer| peer.seat == Some(step.seat))
+            .ok_or("La place de groupe scriptée n’est pas connectée.")?;
+        let zone = worlds
+            .areas
+            .get(&area)
+            .ok_or("La zone de la place scriptée n’est pas hébergée.")?
+            .zone
+            .state();
+        let resident = zone
+            .seats
+            .get(step.seat)
+            .ok_or("La place de groupe scriptée est absente.")?;
+        if resident.pending_action.is_some()
+            || peer.party.request.is_some()
+            || peer.party.pending.is_some()
+            || peer.party.handed
+            || step.sequence <= peer.party.sequence
+        {
+            return Err("La place de groupe scriptée n’est pas disponible.".into());
+        }
+        let other = match intent {
+            PartyIntent::ProposeTrade { recipient, .. } => Some(recipient),
+            PartyIntent::AcceptTrade { offer } => zone
+                .session
+                .trade_offers_for(resident.actor)
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|view| view.offer.id == offer)
+                .map(|view| view.offer.sender),
+            _ => None,
+        };
+        if let Some(other) = other {
+            let other_seat = zone
+                .seats
+                .iter()
+                .position(|seat| {
+                    seat.actor == other && seat.body.is_some() && seat.online && !seat.frozen
+                })
+                .ok_or("L’autre acteur n’est pas une place présente.")?;
+            if worlds.residence.get(other_seat) != Some(&area)
+                || peers
+                    .iter()
+                    .filter(|peer| peer.seat == Some(other_seat))
+                    .count()
+                    != 1
+            {
+                return Err("L’autre acteur n’est pas authentifié dans cette zone.".into());
+            }
+        }
+        PartyRequest {
+            sequence: step.sequence,
+            page: 0,
+            intent: Some(intent),
+        }
+        .validate()
+    }
+
+    pub(super) fn validate_step_context(
+        worlds: &Worlds,
+        peers: &[super::Peer],
+        area: AreaId,
+        step: &ScriptStep,
+        is_v2: bool,
+    ) -> Result<(), String> {
+        if is_v2 {
+            let connections = peers
+                .iter()
+                .filter(|peer| peer.seat == Some(step.seat))
+                .count();
+            let resident = worlds
+                .areas
+                .get(&area)
+                .ok_or("La zone de la place scriptée n’est pas hébergée.")?
+                .zone
+                .state()
+                .seats
+                .get(step.seat)
+                .ok_or("La place scriptée est absente.")?;
+            if connections != 1 || resident.body.is_none() || !resident.online || resident.frozen {
+                return Err("La place scriptée n’est pas authentifiée et présente.".into());
+            }
+        }
+        if let Some(intent) = step.party.value {
+            validate_party_step(worlds, peers, area, step, intent)?;
+        }
+        Ok(())
     }
 
     pub(super) fn apply_step(
@@ -2115,11 +2360,14 @@ mod qualification {
         pub(super) quests: QuestStates,
         pub(super) events: Vec<GameplayEvent>,
         pub(super) action_events: Vec<GameplayEvent>,
+        /// Live state only; a staged tick is not a confirmed checkpoint.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(super) party_inventory: Option<Vec<serde_json::Value>>,
     }
 
     impl AreaTrace {
         #[must_use]
-        pub(super) fn capture(area: AreaId, zone: &Zone) -> Self {
+        pub(super) fn capture(area: AreaId, zone: &Zone, include_party: bool) -> Self {
             let state = zone.state();
             let durable = state.durable_view();
             Self {
@@ -2162,6 +2410,11 @@ mod qualification {
                     .filter(|receipt| receipt.tick == state.tick())
                     .flat_map(|receipt| receipt.events.clone())
                     .collect(),
+                party_inventory: include_party.then(|| state.seats.iter().enumerate().map(|(seat, entry)| {
+                    let actor = state.session.state().actors.get(&entry.actor);
+                    serde_json::json!({"seat":seat,"actor":entry.actor,"online":entry.online,
+                        "inventory":actor.map(|value| &value.inventory),"equipped":actor.map(|value| &value.equipped)})
+                }).collect()),
             }
         }
     }
@@ -2172,6 +2425,9 @@ mod qualification {
         pub(super) allow_actions: bool,
         pub(super) staged: bool,
         pub(super) areas: Vec<AreaTrace>,
+        /// Peer results may still be awaiting their campaign checkpoint.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(super) party_results: Option<Vec<serde_json::Value>>,
     }
 
     impl AuthorityTick {
@@ -2180,12 +2436,30 @@ mod qualification {
             allow_actions: bool,
             staged: bool,
             worlds: &Worlds,
+            peers: &[super::Peer],
+            include_party: bool,
         ) -> Result<Self, String> {
+            if include_party
+                && (worlds.areas.len() != 1
+                    || worlds.areas.values().any(|host| {
+                        let state = host.zone.state();
+                        state.seats.iter().any(|seat| {
+                            state
+                                .session
+                                .state()
+                                .actors
+                                .get(&seat.actor)
+                                .is_none_or(|actor| actor.inventory.len() > 32)
+                        })
+                    }))
+            {
+                return Err("La trace de groupe dépasse son périmètre borné.".into());
+            }
             let areas = worlds
                 .areas
                 .iter()
                 .filter(|(_, host)| host.stepped)
-                .map(|(&area, host)| AreaTrace::capture(area, &host.zone))
+                .map(|(&area, host)| AreaTrace::capture(area, &host.zone, include_party))
                 .collect::<Vec<_>>();
             if areas.is_empty() {
                 return Err(
@@ -2202,6 +2476,17 @@ mod qualification {
                 allow_actions,
                 staged,
                 areas,
+                party_results: include_party.then(|| {
+                    peers
+                        .iter()
+                        .filter_map(|peer| {
+                            let seat = peer.seat?;
+                            let pending = peer.party.pending.as_ref()?;
+                            Some(serde_json::json!({"seat":seat,"sequence":pending.sequence,
+                        "outcome":pending.outcome,"confirmed":pending.confirmed}))
+                        })
+                        .collect()
+                }),
             })
         }
 
@@ -2212,7 +2497,8 @@ mod qualification {
                 tick,
                 allow_actions: true,
                 staged: false,
-                areas: vec![AreaTrace::capture(area, zone)],
+                areas: vec![AreaTrace::capture(area, zone, false)],
+                party_results: None,
             }
         }
     }
@@ -2251,7 +2537,56 @@ mod qualification {
                 attack: None,
                 talk: None,
                 dialogue_choice: None,
+                party: PartyField::default(),
             }
+        }
+
+        #[test]
+        fn v2_party_intent_is_optional_versioned_and_exclusive() {
+            let (_fixture, passage, loaded, _) = linked_fixture();
+            let mut action = step(1, 1);
+            action.party = PartyField::new(PartyIntent::AcceptTrade {
+                offer: forge_core::CommandId::deterministic("qualification-offer"),
+            });
+            let mut script = Script {
+                schema: SCRIPT_SCHEMA.into(),
+                module: loaded[0].manifest.module_id,
+                area: passage.source,
+                first_tick: 1,
+                steps: vec![action],
+                cursor: 0,
+            };
+            assert!(script.validate(&loaded[0], 2).is_err());
+            script.schema = SCRIPT_SCHEMA_V2.into();
+            assert!(script.validate(&loaded[0], 2).is_ok());
+            script.steps[0].pickup = Some(forge_core::EntityId::deterministic("pickup"));
+            assert!(script.validate(&loaded[0], 2).is_err());
+        }
+
+        #[test]
+        fn v1_rejects_present_null_party_field() {
+            let (_fixture, passage, loaded, _) = linked_fixture();
+            let mut row =
+                serde_json::json!({"tick":1,"seat":0,"sequence":1,"axis":[0.0,0.0],"heading":0.0});
+            let absent: ScriptStep = serde_json::from_value(row.clone()).unwrap();
+            assert!(!absent.party.is_some());
+            let mut script = Script {
+                schema: SCRIPT_SCHEMA.into(),
+                module: loaded[0].manifest.module_id,
+                area: passage.source,
+                first_tick: 1,
+                steps: vec![absent],
+                cursor: 0,
+            };
+            assert!(script.validate(&loaded[0], 2).is_ok());
+            row["party"] = serde_json::Value::Null;
+            let present_null: ScriptStep = serde_json::from_value(row).unwrap();
+            assert!(present_null.party.is_some());
+            assert!(present_null.party.value.is_none());
+            script.steps[0] = present_null;
+            assert!(script.validate(&loaded[0], 2).is_err());
+            script.schema = SCRIPT_SCHEMA_V2.into();
+            assert!(script.validate(&loaded[0], 2).is_err());
         }
 
         #[test]

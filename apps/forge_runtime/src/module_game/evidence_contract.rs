@@ -241,6 +241,8 @@ pub struct ExpectedProjection {
     pub area_id: AreaId,
     pub source_hash: ContentHash,
     pub functional_hash: ContentHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_id: Option<EntityId>,
     pub visuals: Vec<GameplayVisualBinding>,
     pub manual: Vec<ExpectedManual>,
     #[serde(default, skip_serializing_if = "is_zero_count")]
@@ -360,12 +362,18 @@ pub struct ObservedStaticHlod {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent observations in a backwards-compatible serialized projection report"
+)]
 pub struct ObservedVisual {
     pub entity_id: EntityId,
     pub asset: VisualAssetPin,
     pub transform: Transform,
     pub parent_identity: Option<EntityId>,
     pub parent_is_gameplay_body: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parent_is_local_player: bool,
     pub parent_has_collider: bool,
     pub scene_ready: bool,
     pub mesh_primitives: usize,
@@ -1028,6 +1036,7 @@ pub fn verify(
     if visual_rows.len() != observed.visuals.len() || manual_rows.len() != observed.manual.len() {
         return Err("Duplicate observed model or manual-placement identity".into());
     }
+    let player_id = expected.player_id;
     for expected in &expected.visuals {
         if expected.area_id != observed.area_id.ok_or("Observed area is absent")?
             || !seen.insert(expected.entity_id)
@@ -1040,7 +1049,8 @@ pub fn verify(
         if row.asset != expected.asset
             || row.transform != expected.local_transform
             || row.parent_identity != Some(expected.entity_id)
-            || !row.parent_is_gameplay_body
+            || !(row.parent_is_gameplay_body
+                || (row.parent_is_local_player && player_id == Some(expected.entity_id)))
             || !row.parent_has_collider
             || !row.scene_ready
             || row.mesh_primitives == 0

@@ -34,6 +34,10 @@ mod ocean_fixture;
 mod ocean_packages;
 #[path = "module_builder/origin_companions.rs"]
 mod origin_companions;
+#[path = "module_builder/player_body.rs"]
+mod player_body;
+#[path = "module_builder/player_follow.rs"]
+mod player_follow;
 #[path = "module_builder/rectangular_runtime.rs"]
 mod rectangular_runtime;
 #[path = "module_builder/scene_look.rs"]
@@ -154,6 +158,7 @@ impl Fixture {
             .head()
             .prepare_gameplay_visuals(
                 Some(vec![GameplayVisualBinding {
+                    contact_anchor: None,
                     animation: None,
                     area_id: zone.head().base.terrain.area_id,
                     entity_id: npc,
@@ -1860,6 +1865,7 @@ fn procedural_module_allows_only_a_valid_empty_catalog_without_asset_references(
         sha256: bytes_sha256(b"absent"),
     };
     let binding = GameplayVisualBinding {
+        contact_anchor: None,
         animation: None,
         area_id: area,
         entity_id: npc,

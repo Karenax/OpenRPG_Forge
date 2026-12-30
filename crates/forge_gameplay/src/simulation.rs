@@ -42,6 +42,43 @@ pub struct ObjectState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GameAction {
+    RecruitCompanion {
+        companion: EntityId,
+    },
+    DismissCompanion {
+        companion: EntityId,
+    },
+    PrepareSpell {
+        ability: EntityId,
+        prepared: bool,
+    },
+    BeginLongRest {
+        duration_minutes: u32,
+    },
+    FinishLongRest,
+    InterruptLongRest,
+    Stabilize {
+        target: EntityId,
+    },
+    Raise {
+        target: EntityId,
+    },
+    CreatePlayerCharacter {
+        draft: crate::CharacterDraft,
+    },
+    ConsolidatePractice {
+        skill: String,
+    },
+    BuyCharacterTalent {
+        talent: String,
+    },
+    RaiseCharacterAttribute {
+        attribute: String,
+    },
+    SetTacticalOrder {
+        companion: EntityId,
+        order: Option<crate::TacticalOrder>,
+    },
     SetEquipment {
         slot: crate::EquipmentSlot,
         item: Option<EntityId>,
@@ -73,6 +110,16 @@ pub enum GameAction {
     CancelTrade {
         offer: CommandId,
     },
+    BuyFromShop {
+        vendor: EntityId,
+        quote: crate::ShopQuote,
+    },
+    StartWorkshop {
+        recipe: EntityId,
+        station: EntityId,
+    },
+    CancelWorkshop,
+    FinishWorkshop,
     TransferItem {
         object: EntityId,
         item: EntityId,
@@ -135,6 +182,54 @@ pub struct ActionObservation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GameplayEvent {
+    CompanionRelationChanged {
+        observer: EntityId,
+        subject: EntityId,
+        previous: Option<i16>,
+        current: i16,
+    },
+    CompanionJoined {
+        companion: EntityId,
+    },
+    CompanionLeft {
+        companion: EntityId,
+    },
+    LongRestStarted {
+        actor: EntityId,
+        duration_minutes: u32,
+        position: Vec3,
+        guards: Vec<EntityId>,
+    },
+    LongRestInterrupted {
+        actor: EntityId,
+    },
+    LongRestFinished {
+        actor: EntityId,
+        duration_minutes: u32,
+    },
+    LongRestRecovered {
+        actor: EntityId,
+        before: u32,
+        after: u32,
+    },
+    RescueDowned {
+        actor: EntityId,
+        deadline_ns: u64,
+    },
+    RescueDied {
+        actor: EntityId,
+    },
+    RescueStabilized {
+        actor: EntityId,
+    },
+    RescueRaised {
+        actor: EntityId,
+        vitality: u32,
+    },
+    TacticalTargetLost {
+        companion: EntityId,
+        target: EntityId,
+    },
     EquipmentChanged {
         slot: crate::EquipmentSlot,
         item: Option<EntityId>,
@@ -193,6 +288,22 @@ pub enum GameplayEvent {
         item: EntityId,
         quantity: u32,
         direction: crate::TransferDirection,
+    },
+    ShopPurchased {
+        vendor: EntityId,
+        quote: crate::ShopQuote,
+    },
+    WorkshopStarted {
+        recipe: EntityId,
+        station: EntityId,
+        skill: u32,
+    },
+    WorkshopCancelled {
+        recipe: EntityId,
+    },
+    WorkshopFinished {
+        recipe: EntityId,
+        success: bool,
     },
     ContainerLocked {
         object: EntityId,
@@ -274,6 +385,12 @@ pub struct GameReceipt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameState {
+    /// Discovered places for this zone's solo player. Omitted on historical saves.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub explored_places: std::collections::BTreeSet<EntityId>,
+    /// Player-authored characters; empty for saves predating character creation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub characters: BTreeMap<EntityId, crate::CreatedCharacter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematic: Option<crate::CinematicPlayback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +484,8 @@ impl GameSession {
     fn from_validated(document: GameplayDocument, source_hash: ContentHash) -> Self {
         let zone_presence = crate::EncounterPresence::authored(&document);
         let state = GameState {
+            explored_places: std::collections::BTreeSet::new(),
+            characters: BTreeMap::new(),
             cinematic: None,
             pending_finale: None,
             interrupted_finales: BTreeMap::new(),
@@ -374,6 +493,10 @@ impl GameSession {
                 .simulation
                 .as_ref()
                 .map(|definition| crate::SimulationState {
+                    workshop: definition
+                        .workshop
+                        .as_ref()
+                        .map(crate::WorkshopCatalog::initial_state),
                     party_combat: definition
                         .party_combat
                         .as_ref()

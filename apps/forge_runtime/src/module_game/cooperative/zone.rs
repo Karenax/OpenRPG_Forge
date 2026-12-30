@@ -92,6 +92,9 @@ struct DoorBody {
 }
 
 pub(super) struct DurableView {
+    /// Projected only from the same confirmed gameplay checkpoint as door effects.
+    pub(super) gesture_clock_ns: Option<u64>,
+    pub(super) gestures: Vec<Option<super::gesture_phase::Sample<EntityId>>>,
     pub(super) inventory: Vec<u64>,
     pub(super) action: Vec<Option<ActionResult>>,
     pub(super) door_action: Vec<Option<DoorResult>>,
@@ -131,6 +134,16 @@ impl DurableView {
             }
         }
         Self {
+            gesture_clock_ns: state
+                .simulation
+                .as_ref()
+                .map(|simulation| simulation.elapsed_ns),
+            gestures: seats
+                .iter()
+                .map(|seat| {
+                    super::gesture_server::confirmed_projection(session, seat.actor, state.tick)
+                })
+                .collect(),
             inventory: inventory_counts(session, seats),
             action: seats.iter().map(|seat| seat.action).collect(),
             door_action: seats.iter().map(|seat| seat.last_door).collect(),
@@ -366,10 +379,13 @@ impl Zone {
         buildings.replace(app.world_mut(), head, false)?;
         let mut profile = forge_world::embedded_visual_valley_player_controller_profile()
             .map_err(|error| error.to_string())?;
-        forge_engine::amphibious_player::configure_player_profile_with_motion(
-            &mut profile,
-            super::super::motion_profile()?,
-        );
+        let mut motion = super::super::motion_profile()?;
+        motion.standing_height_m = session.document().player_standing_height_m();
+        motion.eye_height_m *=
+            motion.standing_height_m / forge_engine::amphibious_locomotion::WALK_HEIGHT;
+        profile.camera.pivot_height_m *=
+            motion.standing_height_m / forge_engine::amphibious_locomotion::WALK_HEIGHT;
+        forge_engine::amphibious_player::configure_player_profile_with_motion(&mut profile, motion);
         super::configure_motion_start(&mut profile, "authority")?;
         let seats = roster
             .into_iter()
@@ -1776,7 +1792,9 @@ fn party_observation(
     intent: PartyIntent,
 ) -> ActionObservation {
     let visible = match intent {
-        PartyIntent::UseAbility { target, .. } => party_target_visible(
+        PartyIntent::UseAbility { target, .. }
+        | PartyIntent::Stabilize { target }
+        | PartyIntent::Raise { target } => party_target_visible(
             session, bodies, enemies, poses, context, body, origin, actor, target,
         ),
         PartyIntent::ProposeTrade { recipient, .. } => party_target_visible(
@@ -1852,6 +1870,7 @@ fn party_other_seat(
 ) -> Option<usize> {
     let other = match intent {
         PartyIntent::ProposeTrade { recipient, .. } => recipient,
+        PartyIntent::Stabilize { target } | PartyIntent::Raise { target } => target,
         PartyIntent::AcceptTrade { offer } => party_offer_sender(session, actor, offer)?,
         PartyIntent::CancelTrade { offer } => {
             let view = session

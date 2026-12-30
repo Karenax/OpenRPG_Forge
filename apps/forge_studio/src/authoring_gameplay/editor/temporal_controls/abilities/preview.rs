@@ -7,11 +7,11 @@ use forge_gameplay::{
 use forge_project::authoring::AuthoringState;
 use leptos::prelude::*;
 
-fn reason(error: GameplayError) -> String {
-    if matches!(&error, GameplayError::ActionRefused(message) if message == "target out of range") {
+fn reason(error: &GameplayError) -> String {
+    if matches!(error, GameplayError::ActionRefused(message) if message == "target out of range") {
         return "La cible est hors de portée.".into();
     }
-    if let GameplayError::ActionRefused(message) = &error {
+    if let GameplayError::ActionRefused(message) = error {
         return match message.as_str() {
             "ability: actor has not acquired this ability" => {
                 "Ce personnage n’a pas acquis la capacité."
@@ -77,7 +77,7 @@ fn trial(
     let hash = canonical_json_sha256(&candidate).map_err(|error| error.to_string())?;
     let actor = id(actor)?;
     let target = id(target)?;
-    let mut game = GameSession::new(candidate, hash).map_err(reason)?;
+    let mut game = GameSession::new(candidate, hash).map_err(|error| reason(&error))?;
     let before = game
         .state()
         .actors
@@ -98,7 +98,7 @@ fn trial(
                 ..ActionObservation::default()
             },
         )
-        .map_err(|error| format!("{details} {}", reason(error)))?;
+        .map_err(|error| format!("{details} {}", reason(&error)))?;
     if !receipt
         .events
         .iter()

@@ -17,7 +17,7 @@ use forge_gameplay::{
 };
 use std::collections::BTreeSet;
 
-mod faction_witnesses;
+pub(super) mod faction_witnesses;
 
 type Bodies<'w, 's> = Query<
     'w,
@@ -253,7 +253,9 @@ fn advance_observed_frame(
             )
             .map_err(|error| error.to_string())?;
         events.extend(interrupted.events);
-        runtime.feedback = "Séquence interrompue : un personnage occupe le passage.".into();
+        runtime.report_interaction_error(
+            "Séquence interrompue : un personnage occupe le passage.".into(),
+        );
     }
     let receipt = runtime
         .session
@@ -287,6 +289,31 @@ fn resolve_observed_actions(
     // A frame that reaches an authored cast end only advances the clock.
     // Player requests queued for this tick keep their captured sequence;
     // the due completions then run after that frame and those requests.
+    let actor = runtime.session.document().player;
+    if runtime.session.long_rest_needs_interruption(actor) {
+        let expected_sequence = runtime.session.state().sequence;
+        let request = GameRequest {
+            command_id: CommandId::deterministic(format!(
+                "camp/interrupt/{actor}/{expected_sequence}"
+            )),
+            expected_sequence,
+            actor,
+            action: GameAction::InterruptLongRest,
+        };
+        match runtime.session.execute(
+            &request,
+            ActionObservation {
+                line_of_sight: true,
+                ..default()
+            },
+        ) {
+            Ok(receipt) => {
+                events.extend(receipt.events);
+                runtime.report_interaction_error("Le repos a été interrompu.".into());
+            }
+            Err(error) => runtime.report_interaction_error(error.to_string()),
+        }
+    }
     events.extend(resolve_defeated_players(runtime));
     events.extend(complete_due_casts(
         runtime,
@@ -379,7 +406,7 @@ fn complete_door_gesture(
     match runtime.session.execute(&request, observation) {
         Ok(receipt) => receipt.events,
         Err(error) => {
-            runtime.feedback = error.to_string();
+            runtime.report_interaction_error(error.to_string());
             vec![]
         }
     }
@@ -447,7 +474,9 @@ fn collect_contacts(
 /// Physics defeats enter the same receipt ledger as attack defeats.
 fn resolve_defeated_players(runtime: &mut GameplayRuntime) -> Vec<forge_gameplay::GameplayEvent> {
     let mut events = Vec::new();
-    for actor in runtime.session.defeated_players_requiring_recovery() {
+    let mut defeated = runtime.session.defeated_players_requiring_recovery();
+    defeated.extend(runtime.session.environmental_defeats());
+    for actor in defeated {
         let request = runtime.session.defeat_recovery_request(actor);
         match runtime.session.execute(
             &request,
@@ -457,7 +486,7 @@ fn resolve_defeated_players(runtime: &mut GameplayRuntime) -> Vec<forge_gameplay
             },
         ) {
             Ok(receipt) => events.extend(receipt.events),
-            Err(error) => runtime.feedback = error.to_string(),
+            Err(error) => runtime.report_interaction_error(error.to_string()),
         }
     }
     events
@@ -502,7 +531,7 @@ fn complete_due_casts(
             Ok(_) => (),
             // A transaction refusal leaves the pending cast intact. An invalid
             // current target is recorded as a confirmed interruption by the domain.
-            Err(error) => runtime.feedback = error.to_string(),
+            Err(error) => runtime.report_interaction_error(error.to_string()),
         }
     }
     events
@@ -521,7 +550,9 @@ fn execute_pending_actions(
     while let Some(request) = runtime.pending.pop_front() {
         if matches!(request.action, GameAction::SetDoor { object, open: false } if !door_closing_clear(runtime, context, player_entity, backend, object))
         {
-            runtime.feedback = "Impossible de fermer : un personnage occupe le passage.".into();
+            runtime.report_interaction_error(
+                "Impossible de fermer : un personnage occupe le passage.".into(),
+            );
             continue;
         }
         let observation = action_observation(
@@ -545,7 +576,9 @@ fn execute_pending_actions(
                 door_closing_clear(runtime, context, player_entity, backend, door)
             })
         {
-            runtime.feedback = "Action refusée : un personnage occupe le passage.".into();
+            runtime.report_interaction_error(
+                "Action refusée : un personnage occupe le passage.".into(),
+            );
             continue;
         }
         let previous_sequence = runtime.session.state().sequence;
@@ -554,17 +587,15 @@ fn execute_pending_actions(
             .execute_with_witnesses(&request, observation, &witnesses)
         {
             Ok(receipt) => {
-                if receipt.sequence > previous_sequence {
-                    runtime.feedback = format!("Action acceptée · étape {}", receipt.sequence);
+                let applied = receipt.sequence > previous_sequence;
+                runtime.acknowledge_action(receipt.sequence, applied);
+                if applied {
                     let finale = runtime.session.finale_events(&receipt.events);
                     events.extend(receipt.events);
                     events.extend_from_slice(finale);
-                } else {
-                    runtime.feedback =
-                        format!("Action déjà appliquée · étape {}", receipt.sequence);
                 }
             }
-            Err(error) => runtime.feedback = error.to_string(),
+            Err(error) => runtime.report_interaction_error(error.to_string()),
         }
     }
     events
@@ -1053,6 +1084,16 @@ fn action_observation(
     if matches!(
         request.action,
         GameAction::SetEquipment { .. }
+            | GameAction::CreatePlayerCharacter { .. }
+            | GameAction::PrepareSpell { .. }
+            | GameAction::BuyCharacterTalent { .. }
+            | GameAction::RaiseCharacterAttribute { .. }
+            | GameAction::ConsolidatePractice { .. }
+            | GameAction::CancelWorkshop
+            | GameAction::FinishWorkshop
+            | GameAction::BeginLongRest { .. }
+            | GameAction::FinishLongRest
+            | GameAction::InterruptLongRest
             | GameAction::CancelEffect { .. }
             | GameAction::CancelTrade { .. }
             | GameAction::RecoverDefeated
@@ -1070,7 +1111,10 @@ fn action_observation(
         };
     }
     let target = match request.action {
-        GameAction::UseAbility { target, .. } | GameAction::Attack { target } => target,
+        GameAction::UseAbility { target, .. }
+        | GameAction::Attack { target }
+        | GameAction::Stabilize { target }
+        | GameAction::Raise { target } => target,
         GameAction::ProposeTrade { recipient, .. } => recipient,
         GameAction::AcceptTrade { offer } => runtime
             .session()
@@ -1078,7 +1122,17 @@ fn action_observation(
             .ok()
             .flatten()
             .map_or(request.actor, |view| view.offer.sender),
-        GameAction::SetEquipment { .. }
+        GameAction::CreatePlayerCharacter { .. }
+        | GameAction::PrepareSpell { .. }
+        | GameAction::BuyCharacterTalent { .. }
+        | GameAction::RaiseCharacterAttribute { .. }
+        | GameAction::ConsolidatePractice { .. }
+        | GameAction::CancelWorkshop
+        | GameAction::FinishWorkshop
+        | GameAction::BeginLongRest { .. }
+        | GameAction::FinishLongRest
+        | GameAction::InterruptLongRest
+        | GameAction::SetEquipment { .. }
         | GameAction::CancelEffect { .. }
         | GameAction::CancelTrade { .. }
         | GameAction::RecoverDefeated
@@ -1088,6 +1142,15 @@ fn action_observation(
         | GameAction::InterruptCinematic
         | GameAction::InterruptDoorGesture => request.actor,
         GameAction::ChooseDialogue { speaker, .. } => speaker,
+        GameAction::SetTacticalOrder {
+            order: Some(forge_gameplay::TacticalOrder::Attack { target }),
+            ..
+        } => target,
+        GameAction::RecruitCompanion { companion }
+        | GameAction::DismissCompanion { companion }
+        | GameAction::SetTacticalOrder { companion, .. } => companion,
+        GameAction::StartWorkshop { station, .. } => station,
+        GameAction::BuyFromShop { vendor, .. } => vendor,
         GameAction::Pickup { object }
         | GameAction::TransferItem { object, .. }
         | GameAction::SetContainerLocked { object, .. }

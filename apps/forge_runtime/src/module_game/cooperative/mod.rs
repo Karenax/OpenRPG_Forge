@@ -1,6 +1,9 @@
 //! Native transport and gameplay protocol for the installed cooperative game.
 mod campaign;
 pub(super) mod client;
+mod gesture_phase;
+mod gesture_profile;
+mod gesture_server;
 mod motion;
 mod party_wire;
 mod quic;
@@ -27,11 +30,11 @@ use std::{
 const LIMIT: usize = 16 * 1024;
 const MAX_CONFIG_BYTES: usize = 8 * 1024;
 const CAMPAIGN_IDENTITY_VERSION: u16 = 1;
-// Wire 7/8 predate cooperative door intents and durable door-state messages.
-// Campaign saves keep CAMPAIGN_IDENTITY_VERSION; only the live protocol moves.
-// The previous 7/8 bases occupy versions through 37/38 with movement offsets.
-const TWO_PLAYER_WIRE_VERSION: u16 = 39;
-const PARTY_WIRE_VERSION: u16 = 40;
+// Previous bases 39/40 occupy 39..=70 after all movement offsets. Keep the
+// two parity-separated ranges disjoint when adding rescue intents and roster
+// state. Campaign identity and saves use their own version.
+const TWO_PLAYER_WIRE_VERSION: u16 = 71;
+const PARTY_WIRE_VERSION: u16 = 72;
 const HOST_DISCONNECTED_REASON: &str = "L’hôte vous a déconnecté. Demandez-lui un nouveau code.";
 const PARTY_CLOSED_SAVED_REASON: &str = "Partie fermée. Campagne enregistrée.";
 const PARTY_CLOSED_UNCONFIRMED_REASON: &str = "Arrêt avant confirmation. La campagne n’est peut-être pas enregistrée. Rouvrez la partie pour vérifier.";
@@ -100,7 +103,11 @@ fn wire_version(player_count: usize) -> u16 {
     // join a session that predicts movement with the new acceleration.
     #[cfg(feature = "qualification")]
     if std::env::var_os("FORGE_COOP_QUALIFY_MOTION_START").is_some_and(|mode| mode == "baseline") {
-        return if player_count == 2 { 3 } else { 4 };
+        return if player_count == 2 {
+            TWO_PLAYER_WIRE_VERSION + 32
+        } else {
+            PARTY_WIRE_VERSION + 32
+        };
     }
     let base = if player_count == 2 {
         TWO_PLAYER_WIRE_VERSION
@@ -127,6 +134,8 @@ struct Identity {
     head: ContentHash,
     #[serde(skip)]
     extended: bool,
+    #[serde(skip)]
+    gesture: bool,
 }
 
 impl PartialEq for Identity {
@@ -142,8 +151,10 @@ impl Eq for Identity {}
 impl Identity {
     fn on_wire(self, player_count: usize) -> Self {
         Self {
-            version: feature_wire_version(player_count, self.extended),
+            version: feature_wire_version(player_count, self.extended)
+                + if self.gesture { 256 } else { 0 },
             extended: false,
+            gesture: false,
             ..self
         }
     }
@@ -158,6 +169,16 @@ fn identity(module: &LoadedModuleZone) -> Result<Identity, String> {
         manifest,
         area: head.base.terrain.area_id,
         head: head.content_hash()?,
+        gesture: head
+            .corrections
+            .gameplay
+            .as_deref()
+            .is_some_and(|document| {
+                document
+                    .simulation
+                    .as_ref()
+                    .is_some_and(|simulation| !simulation.door_gestures.is_empty())
+            }),
         extended: head
             .corrections
             .gameplay
@@ -488,6 +509,8 @@ mod compact_vitality {
 struct Snapshot {
     tick: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    gesture_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     presence_revision: Option<u64>,
     players: Vec<Player>,
     /// The only list that grows with the authored object count, hence the
@@ -597,8 +620,7 @@ struct CombatView {
     targets: Vec<Option<EntityId>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Player {
     online: bool,
     position: [f32; 3],
@@ -607,10 +629,168 @@ struct Player {
     motion_started_us: u64,
     inventory: u64,
     action: Option<ActionResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     door: Option<DoorResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_door: Option<DoorIntent>,
+    gesture: Option<gesture_phase::Sample<EntityId>>,
+}
+
+impl<'de> Deserialize<'de> for Player {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Legacy {
+            online: bool,
+            position: [f32; 3],
+            heading: f32,
+            applied: u64,
+            motion_started_us: u64,
+            inventory: u64,
+            action: Option<ActionResult>,
+            #[serde(default)]
+            door: Option<DoorResult>,
+            #[serde(default)]
+            pending_door: Option<DoorIntent>,
+            #[serde(default)]
+            gesture: Option<gesture_phase::Sample<EntityId>>,
+        }
+        type Compact = (
+            bool,
+            [f32; 3],
+            f32,
+            u64,
+            u64,
+            u64,
+            Option<ActionResult>,
+            Option<DoorResult>,
+            Option<DoorIntent>,
+            gesture_phase::Sample<EntityId>,
+        );
+        struct Object(Legacy);
+        impl<'de> Deserialize<'de> for Object {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct MapOnly;
+                impl<'de> serde::de::Visitor<'de> for MapOnly {
+                    type Value = Object;
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("a legacy player object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<Object, A::Error> {
+                        Legacy::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                            .map(Object)
+                    }
+                }
+                deserializer.deserialize_map(MapOnly)
+            }
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Object(Object),
+            Compact(Compact),
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Object(Object(value)) => Ok(Self {
+                online: value.online,
+                position: value.position,
+                heading: value.heading,
+                applied: value.applied,
+                motion_started_us: value.motion_started_us,
+                inventory: value.inventory,
+                action: value.action,
+                door: value.door,
+                pending_door: value.pending_door,
+                gesture: value.gesture,
+            }),
+            Wire::Compact((
+                online,
+                position,
+                heading,
+                applied,
+                motion_started_us,
+                inventory,
+                action,
+                door,
+                pending_door,
+                gesture,
+            )) => Ok(Self {
+                online,
+                position,
+                heading,
+                applied,
+                motion_started_us,
+                inventory,
+                action,
+                door,
+                pending_door,
+                gesture: Some(gesture),
+            }),
+        }
+    }
+}
+
+// The legacy object remains byte-for-byte unchanged when no gesture is present.
+// A gesture uses the separately negotiated wire version and fixed sequences.
+impl Serialize for Player {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Legacy {
+            online: bool,
+            position: [f32; 3],
+            heading: f32,
+            applied: u64,
+            motion_started_us: u64,
+            inventory: u64,
+            action: Option<ActionResult>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            door: Option<DoorResult>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pending_door: Option<DoorIntent>,
+        }
+        if self.gesture.is_some() {
+            let action = self.action.map(|value| {
+                (
+                    value.sequence,
+                    value.accepted,
+                    value.attack_target,
+                    value.dialogue_speaker,
+                )
+            });
+            let door = self
+                .door
+                .map(|value| (value.object, value.open, value.cancelled));
+            return (
+                self.online,
+                self.position,
+                self.heading,
+                self.applied,
+                self.motion_started_us,
+                self.inventory,
+                action,
+                door,
+                self.pending_door,
+                self.gesture,
+            )
+                .serialize(serializer);
+        }
+        Legacy {
+            online: self.online,
+            position: self.position,
+            heading: self.heading,
+            applied: self.applied,
+            motion_started_us: self.motion_started_us,
+            inventory: self.inventory,
+            action: self.action,
+            door: self.door,
+            pending_door: self.pending_door,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl Player {
@@ -852,6 +1032,37 @@ mod tests {
     use forge_gameplay::MAX_GAMEPLAY_ENTRIES;
 
     #[test]
+    fn rescue_protocol_versions_do_not_collide_with_previous_movement_variants() {
+        use std::collections::BTreeSet;
+        let multiplier =
+            u16::from(forge_project::workspace::launcher::PlayerMovement::MAX_MULTIPLIER);
+        let variants = |bases: [u16; 2]| -> BTreeSet<u16> {
+            bases
+                .into_iter()
+                .flat_map(|base| {
+                    (0..multiplier * multiplier).flat_map(move |movement| {
+                        [0, 128, 256, 384]
+                            .into_iter()
+                            .map(move |feature| base + 2 * movement + feature)
+                    })
+                })
+                .collect()
+        };
+        let previous = variants([39, 40]);
+        let current = variants([TWO_PLAYER_WIRE_VERSION, PARTY_WIRE_VERSION]);
+        assert_eq!(current.len(), usize::from(multiplier * multiplier) * 8);
+        assert!(current.is_disjoint(&previous));
+        assert!(!current.contains(&3));
+        assert!(!current.contains(&4));
+        for base in [TWO_PLAYER_WIRE_VERSION + 32, PARTY_WIRE_VERSION + 32] {
+            for feature in [0, 128, 256, 384] {
+                assert!(!current.contains(&(base + feature)));
+                assert!(!previous.contains(&(base + feature)));
+            }
+        }
+    }
+
+    #[test]
     fn optional_coop_features_preserve_campaign_identity_and_separate_wire_versions() {
         let legacy = Identity {
             version: CAMPAIGN_IDENTITY_VERSION,
@@ -859,6 +1070,7 @@ mod tests {
             area: AreaId::deterministic("wire/area"),
             head: ContentHash::from_bytes([2; 32]),
             extended: false,
+            gesture: false,
         };
         let extended = Identity {
             extended: true,
@@ -870,6 +1082,16 @@ mod tests {
         );
         assert_ne!(legacy.on_wire(2).version, extended.on_wire(2).version);
         assert_ne!(legacy.on_wire(8).version, extended.on_wire(8).version);
+        let gesture = Identity {
+            gesture: true,
+            ..extended
+        };
+        assert_ne!(gesture.on_wire(2).version, extended.on_wire(2).version);
+        assert_ne!(gesture.on_wire(8).version, extended.on_wire(8).version);
+        assert_eq!(
+            serde_json::to_vec(&gesture).unwrap(),
+            serde_json::to_vec(&extended).unwrap()
+        );
         assert_eq!(
             serde_json::from_slice::<Identity>(&serde_json::to_vec(&extended).unwrap()).unwrap(),
             extended
@@ -888,6 +1110,7 @@ mod tests {
         };
         let value = serde_json::to_value(player).unwrap();
         assert!(value.get("pending_door").is_none());
+        assert!(value.get("gesture").is_none());
         assert!(value["door"].get("cancelled").is_none());
         let decoded: Player = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), value);
@@ -970,11 +1193,25 @@ mod tests {
                 open: false,
                 cancelled: false,
             }),
-            pending_door: None,
+            pending_door: Some(DoorIntent {
+                object: id,
+                open: true,
+            }),
+            gesture: Some(gesture_phase::Sample {
+                revision: u64::MAX,
+                sequence: u64::MAX,
+                target: id,
+                open: true,
+                elapsed_ms: 59_999,
+                contact_ms: 59_999,
+                duration_ms: 60_000,
+                stage: gesture_phase::Stage::Confirmed,
+            }),
         };
         for count in [2, 4, forge_gameplay::MAX_COOPERATIVE_PLAYERS] {
             let snapshot = Response::Snapshot(Snapshot {
                 tick: u64::MAX,
+                gesture_revision: Some(u64::MAX),
                 presence_revision: Some(u64::MAX),
                 players: vec![player; count],
                 taken: vec![id; 128],
@@ -1012,10 +1249,47 @@ mod tests {
     }
 
     #[test]
+    fn compact_gesture_player_rejects_malformed_sequences_and_keeps_legacy_bytes() {
+        let id = EntityId::deterministic("compact-player");
+        let legacy = Player::default();
+        assert_eq!(
+            serde_json::to_string(&legacy).unwrap(),
+            r#"{"online":false,"position":[0.0,0.0,0.0],"heading":0.0,"applied":0,"motion_started_us":0,"inventory":0,"action":null}"#
+        );
+        let player = Player {
+            gesture: Some(gesture_phase::Sample {
+                revision: 1,
+                sequence: 1,
+                target: id,
+                open: true,
+                elapsed_ms: 1,
+                contact_ms: 2,
+                duration_ms: 3,
+                stage: gesture_phase::Stage::Pending,
+            }),
+            ..legacy
+        };
+        let value = serde_json::to_value(player).unwrap();
+        assert!(value.is_array());
+        let decoded: Player = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(decoded.gesture, player.gesture);
+        let mut missing = value.clone();
+        missing.as_array_mut().unwrap().pop();
+        assert!(serde_json::from_value::<Player>(missing).is_err());
+        let mut extra = value.clone();
+        extra.as_array_mut().unwrap().push(serde_json::Value::Null);
+        assert!(serde_json::from_value::<Player>(extra).is_err());
+        let mut bad = value;
+        bad[9][4] = serde_json::json!("bad time");
+        assert!(serde_json::from_value::<Player>(bad).is_err());
+    }
+
+    #[test]
     fn taken_ids_use_the_compact_wire_form_and_round_trip() {
         let id = EntityId::deterministic("compact-wire");
         let message = Response::Snapshot(Snapshot {
             tick: 1,
+            gesture_revision: None,
             presence_revision: None,
             players: vec![Player::default(); 2],
             taken: vec![id; 65],
@@ -1056,9 +1330,11 @@ mod tests {
             }),
             door: None,
             pending_door: None,
+            gesture: None,
         };
         let mut snapshot = Snapshot {
             tick: 10,
+            gesture_revision: None,
             presence_revision: Some(3),
             players: vec![player; 2],
             taken: vec![EntityId::deterministic("durable-pickup")],

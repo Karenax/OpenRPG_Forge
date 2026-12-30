@@ -138,8 +138,14 @@ impl Fields {
         })
     }
 
+    // Loading a different ability starts with empty adders. The draft
+    // ledger restores any unfinished row when its own ability is revisited.
     fn load(self, current: Option<AbilityDefinition>) {
         self.error.set(None);
+        self.clear_cost_input();
+        self.effect_kind.set("heal".into());
+        self.points.set("25".into());
+        self.timed_effect.set(String::new());
         if let Some(current) = current {
             self.name.set(current.name);
             self.range.set(current.range_m.to_string());
@@ -165,6 +171,11 @@ impl Fields {
         }
     }
 
+    fn clear_cost_input(self) {
+        self.item.set(String::new());
+        self.quantity.set("1".into());
+    }
+
     fn add_cost(self) -> Result<(), String> {
         let item = id(&self.item.get_untracked())?;
         let quantity = integer::<u32>(&self.quantity.get_untracked(), "Quantité consommée")?;
@@ -179,14 +190,22 @@ impl Fields {
         }
         costs.push(QuestConsumption { item, quantity });
         self.costs.set(costs);
+        self.clear_cost_input();
         Ok(())
     }
 
     fn add_effect(self) -> Result<(), String> {
         let effect = match self.effect_kind.get_untracked().as_str() {
-            "heal" => AbilityEffect::Heal {
-                points: integer(&self.points.get_untracked(), "Points de soin")?,
-            },
+            "heal" => {
+                let points = integer(&self.points.get_untracked(), "Points de soin")?;
+                if !(1..=forge_gameplay::MAX_ABILITY_POINTS).contains(&points) {
+                    return Err(format!(
+                        "Indiquez entre 1 et {} points de soin.",
+                        forge_gameplay::MAX_ABILITY_POINTS
+                    ));
+                }
+                AbilityEffect::Heal { points }
+            }
             "timed" => AbilityEffect::Timed {
                 effect: id(&self.timed_effect.get_untracked())?,
             },
@@ -196,8 +215,17 @@ impl Fields {
         if effects.len() >= forge_gameplay::MAX_ABILITY_EFFECTS {
             return Err("Au plus huit effets par capacité.".into());
         }
+        let timed = matches!(effect, AbilityEffect::Timed { .. });
         effects.push(effect);
         self.effects.set(effects);
+        // Keep the other adder and any unsubmitted hidden input intact.
+        // Consume only the values already represented by the new row.
+        if timed {
+            self.timed_effect.set(String::new());
+            self.effect_kind.set("heal".into());
+        } else {
+            self.points.set("25".into());
+        }
         Ok(())
     }
 }

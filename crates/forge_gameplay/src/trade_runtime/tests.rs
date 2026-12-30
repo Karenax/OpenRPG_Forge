@@ -779,3 +779,141 @@ fn module_prices_apply_in_both_directions_and_survive_reopening() {
     assert_eq!((b.1, b.2), (4, 1));
     assert_eq!(run(1), a);
 }
+
+fn pending_capacity_profile(capacity: u32) -> (GameSession, Ids, TradeOffer) {
+    let (mut document, ids) = fixture();
+    document.module_id =
+        ModuleId::deterministic(format!("trade-tests/pending-capacity/{capacity}"));
+    document.area_id = AreaId::deterministic(format!("trade-tests/pending-area/{capacity}"));
+    document.actors[0].inventory_capacity = capacity;
+    let filler_pickup = EntityId::deterministic("trade-tests/pending-filler");
+    document.objects.push(ObjectDefinition {
+        id: filler_pickup,
+        name: "Filler pickup".into(),
+        position: Vec3::new(1.0, 0.0, 0.0),
+        kind: ObjectKind::Pickup {
+            item: ids.filler,
+            quantity: 1,
+        },
+        physics: ObjectPhysics::default(),
+    });
+    let hash = forge_core::canonical_json_sha256(&document).unwrap();
+    let mut game = GameSession::new_cooperative_party(
+        document,
+        hash,
+        &[(ids.recipient, Vec3::new(1.0, 0.0, 0.0))],
+    )
+    .unwrap();
+    execute(
+        &mut game,
+        ids.sender,
+        GameAction::Pickup {
+            object: ids.token_pickup,
+        },
+    );
+    execute(
+        &mut game,
+        ids.recipient,
+        GameAction::Pickup {
+            object: ids.coin_pickup,
+        },
+    );
+    let offer = offer_from(&execute(
+        &mut game,
+        ids.sender,
+        GameAction::ProposeTrade {
+            recipient: ids.recipient,
+            offered: TradeStack::new(ids.token, 2),
+            requested: Some(TradeStack::new(ids.coin, 1)),
+        },
+    ));
+    assert_eq!(
+        game.trade_offer(offer.id).unwrap().unwrap().status,
+        TradeStatus::Open
+    );
+    // The pending buyer fills their bag with a real, journalled pickup.
+    execute(
+        &mut game,
+        ids.recipient,
+        GameAction::Pickup {
+            object: filler_pickup,
+        },
+    );
+    let bytes = game.save_cooperative_bytes().unwrap();
+    let resumed = game.clone().resume_cooperative(&bytes).unwrap();
+    assert_eq!(resumed.state(), game.state());
+    assert_eq!(
+        resumed.trade_offer(offer.id).unwrap().unwrap().status,
+        TradeStatus::Open
+    );
+    (resumed, ids, offer)
+}
+
+fn run_pending_capacity_profile(capacity: u32) -> (bool, u32, u32, u32, u32) {
+    let (mut game, ids, offer) = pending_capacity_profile(capacity);
+    let before = game.state().clone();
+    let request = next_request(
+        &game,
+        ids.recipient,
+        GameAction::AcceptTrade { offer: offer.id },
+    );
+    let accepted = game.execute(&request, visible()).is_ok();
+    if capacity == 6 {
+        assert!(!accepted);
+        assert_eq!(game.state(), &before);
+        assert_eq!(
+            game.trade_offer(offer.id).unwrap().unwrap().status,
+            TradeStatus::Open
+        );
+        // Transfer one filler through the normal trade protocol; the initial offer remains pending.
+        let gift = offer_from(&execute(
+            &mut game,
+            ids.recipient,
+            GameAction::ProposeTrade {
+                recipient: ids.sender,
+                offered: TradeStack::new(ids.filler, 1),
+                requested: None,
+            },
+        ));
+        execute(
+            &mut game,
+            ids.sender,
+            GameAction::AcceptTrade { offer: gift.id },
+        );
+        assert_eq!(
+            game.trade_offer(offer.id).unwrap().unwrap().status,
+            TradeStatus::Open
+        );
+        execute(
+            &mut game,
+            ids.recipient,
+            GameAction::AcceptTrade { offer: offer.id },
+        );
+    } else {
+        assert!(accepted);
+    }
+    game.validate_trade_journal().unwrap();
+    let saved = game.save_cooperative_bytes().unwrap();
+    let resumed = game.clone().resume_cooperative(&saved).unwrap();
+    assert_eq!(resumed.state(), game.state());
+    assert!(matches!(
+        resumed.trade_offer(offer.id).unwrap().unwrap().status,
+        TradeStatus::Accepted { .. }
+    ));
+    (
+        accepted,
+        inventory(&resumed, ids.sender, ids.token),
+        inventory(&resumed, ids.sender, ids.coin),
+        inventory(&resumed, ids.recipient, ids.token),
+        inventory(&resumed, ids.recipient, ids.coin),
+    )
+}
+
+#[test]
+fn pending_offer_rechecks_module_capacity_after_buyer_fills_inventory_and_resume() {
+    let first = run_pending_capacity_profile(7);
+    let strict = run_pending_capacity_profile(6);
+    assert_eq!(first, (true, 1, 1, 2, 4));
+    assert_eq!(strict, (false, 1, 1, 2, 4));
+    assert_eq!(run_pending_capacity_profile(7), first);
+}

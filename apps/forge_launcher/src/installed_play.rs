@@ -704,22 +704,38 @@ fn launch_request(
                 launch_id: Some(launch_id),
             }
         }
-        Err(reason) => blocked(
-            match request {
-                LaunchRequest::Entry(_) => "entry-launch-failed",
-                LaunchRequest::Module(_) => "module-launch-failed",
-                LaunchRequest::Resume(_) => "resume-failed",
-                LaunchRequest::Cooperative(_, _) => "cooperative-launch-failed",
-                LaunchRequest::Default => "runtime-missing",
-            },
-            if matches!(request, LaunchRequest::Resume(_)) {
-                format!(
-                    "{reason} Une demande de reprise peut rester en attente ; actualisez avant de réessayer."
-                )
-            } else {
-                reason
-            },
-        ),
+        Err(reason) => {
+            let language = forge_delivery::standalone::game_view_for_profile(
+                root,
+                expected,
+                expected_user_root,
+            )
+            .map_or_else(|_| "fr".to_owned(), |view| view.language);
+            let reason =
+                forge_core::localization::opening_error(&language, &reason).unwrap_or(reason);
+            blocked(
+                match request {
+                    LaunchRequest::Entry(_) => "entry-launch-failed",
+                    LaunchRequest::Module(_) => "module-launch-failed",
+                    LaunchRequest::Resume(_) => "resume-failed",
+                    LaunchRequest::Cooperative(_, _) => "cooperative-launch-failed",
+                    LaunchRequest::Default => "runtime-missing",
+                },
+                if matches!(request, LaunchRequest::Resume(_)) {
+                    format!(
+                        "{reason} {}",
+                        forge_core::localization::text(
+                            &language,
+                            "launcher.resume_warning",
+                            &[],
+                            None
+                        )
+                    )
+                } else {
+                    reason
+                },
+            )
+        }
     }
 }
 

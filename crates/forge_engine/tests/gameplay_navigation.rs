@@ -7,7 +7,7 @@ use bevy_rapier3d::prelude::{
 use forge_core::{AreaId, ContentHash, EntityId, ModuleId, Vec3 as CoreVec3};
 use forge_engine::{
     DomainEntityId, PlayerControllerPlugin, PlayerSimulationReady,
-    gameplay::{DangerMotionState, GameplayPlugin, GameplayRuntime},
+    gameplay::{DangerMotionState, FollowStatus, GameplayPlugin, GameplayRuntime},
     navigation::{
         NavigationRuntime, NavigationSet, NavigationStatus, NavigationTileObservation, TileKey,
     },
@@ -336,8 +336,16 @@ fn app_with_terrain(
     group: bool,
     terrain: Option<forge_project::TerrainDocument>,
 ) -> (App, Entity, EntityId) {
+    app_with_document(navigation_document(group), terrain)
+}
+
+fn app_with_document(
+    document: GameplayDocument,
+    terrain: Option<forge_project::TerrainDocument>,
+) -> (App, Entity, EntityId) {
     let npc = id("patrol");
-    let document = navigation_document(group);
+    let spawn = document.actor(document.player).unwrap().position;
+    let player_spawn = Vec3::new(spawn.x, spawn.y, spawn.z);
     let runtime =
         GameplayRuntime::new(document, ContentHash::from_bytes([0x97; 32]), None, false).unwrap();
     let mut app = App::new();
@@ -364,7 +372,7 @@ fn app_with_terrain(
         .add_plugins(
             PlayerControllerPlugin::new(
                 VisualValleyPlayerControllerRecipe.build().unwrap(),
-                Vec3::new(-10.0, 0.95, -12.0),
+                player_spawn,
             )
             .with_interactive_input(false),
         )
@@ -2260,7 +2268,7 @@ fn wall_phase(state: &mut WallReplay, phase: u32) {
     );
     verify_wall_tiles(&current, previous, initial, moved_tiles, old, new, phase);
     if phase == 0 {
-        *moved_tiles.clone_from(&current);
+        moved_tiles.clone_from(&current);
     }
     if phase == 1 {
         assert_wall_crossing(app, actor);
@@ -2309,4 +2317,93 @@ fn assert_wall_crossing(app: &mut App, actor: Entity) {
         pose.x > 11.0
     });
     assert!(crossed, "grounded KCC did not cross the reopened passage");
+}
+
+#[test]
+fn authored_follower_waits_and_resumes_with_two_successive_npc_profiles() {
+    use forge_gameplay::{NpcNavigationProfile, PlayerFollowPolicy, SimulationDefinition};
+    for (height, initially_blocked) in [(1.6_f32, false), (1.9, true)] {
+        let mut document = navigation_document(false);
+        document
+            .actors
+            .iter_mut()
+            .find(|actor| actor.id == id("player"))
+            .unwrap()
+            .position = CoreVec3::new(8.0, 0.95, -6.0);
+        let mut simulation = SimulationDefinition::default();
+        simulation.player_followers.insert(
+            id("patrol"),
+            PlayerFollowPolicy {
+                version: 1,
+                stop_distance_m: 1.5,
+            },
+        );
+        simulation.navigation_profile = Some(NpcNavigationProfile {
+            version: 1,
+            radius_m: 0.3,
+            height_m: height,
+            speed_mps: 2.0,
+            step_m: 0.4,
+            snap_m: 0.1,
+            max_slope_radians: 45.0_f32.to_radians(),
+        });
+        document = document
+            .with_simulation_definition(Some(simulation))
+            .unwrap();
+        let (mut app, door, npc) = app_with_document(document, None);
+        app.world_mut().entity_mut(door).insert(ColliderDisabled);
+        app.world_mut().spawn((
+            RigidBody::Fixed,
+            Collider::compound(vec![
+                (
+                    Vec3::new(0.0, 0.0, -20.4),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.2, 2.0, 19.6),
+                ),
+                (
+                    Vec3::new(0.0, 0.0, 20.4),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.2, 2.0, 19.6),
+                ),
+            ]),
+            Transform::from_xyz(0.0, 2.0, -6.0),
+        ));
+        let lintel = app
+            .world_mut()
+            .spawn((
+                RigidBody::Fixed,
+                Collider::cuboid(0.2, 1.125, 0.8),
+                Transform::from_xyz(0.0, 2.875, -6.0),
+            ))
+            .id();
+        if initially_blocked {
+            step_until(&mut app, Duration::from_secs(30), |app| {
+                let actor = entity(app, npc);
+                app.world()
+                    .get::<DangerMotionState>(actor)
+                    .is_some_and(|motion| motion.follow_status == FollowStatus::Waiting)
+            });
+            let actor = entity(&mut app, npc);
+            assert!(app.world().get::<Transform>(actor).unwrap().translation.x < 0.0);
+            app.world_mut().entity_mut(lintel).insert((
+                Collider::cuboid(0.2, 0.9, 0.8),
+                Transform::from_xyz(0.0, 3.1, -6.0),
+            ));
+        }
+        step_until(&mut app, Duration::from_secs(30), |app| {
+            let actor = entity(app, npc);
+            let position = app.world().get::<Transform>(actor).unwrap().translation;
+            let motion = app.world().get::<DangerMotionState>(actor).unwrap();
+            position.x > 6.35 && motion.follow_status == FollowStatus::Following
+        });
+        let actor = entity(&mut app, npc);
+        for _ in 0..60 {
+            app.update();
+        }
+        let position = app.world().get::<Transform>(actor).unwrap().translation;
+        assert!(
+            (1.35..=1.75).contains(&(8.0 - position.x)),
+            "the follower must settle at the configured distance: {position:?}"
+        );
+    }
 }

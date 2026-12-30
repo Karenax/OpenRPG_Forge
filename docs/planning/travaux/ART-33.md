@@ -2,6 +2,8 @@
 
 Niveau 4 · ART.3 Paysage sonore · [Index](../TRAVAUX_FORGE.md#art) · [Action](../ACTIONS_FORGE.md#art) · [Stratégie](../STRATEGIE_FORGE.md#art)
 
+**[Clôture du 28 décembre 2026](../ACTIONS_FORGE.md#cloture-154)** · Voix et reprise approuvées par Fred sur le moteur sans fenêtre et les contrôles de texte séparés. Aucune mesure simultanée du son et des sous-titres affichés.
+
 **Suite du projet.** Fiche préparée pour une mission ultérieure. Vérifier les prérequis, la priorité et la version confiée avant de commencer. Cette fiche ne déclenche aucun travail sur le produit.
 
 **Résultat à obtenir** — Un dialogue interrompu reprend au bon moment avec texte synchronisé et volumes conservés.

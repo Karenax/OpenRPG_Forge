@@ -3,6 +3,14 @@ use crate::{ActorRole, GameplayDocument, GameplayError, ObjectKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod game_interface;
+mod preparation;
+mod reputation;
+pub use game_interface::{
+    AvatarFit, EquipmentAttachment, GameInterface, InterfaceStyle, ScreenDesign, ScreenPart,
+};
+pub use reputation::{PublicReaction, REPUTATION_AXES, ReputationProfile, ReputationView};
+
 pub const CREATOR_SCHEMA: &str = "forge.creator-configuration";
 pub const CREATOR_VERSION: u32 = 1;
 pub const GAMEPLAY_CREATOR_VERSION: u32 = 2;
@@ -160,6 +168,13 @@ pub struct CreatorConfiguration {
     pub surfaces: Vec<CreatorSurface>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blueprints: Option<crate::ActorBlueprintLibrary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<GameInterface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reputation: Option<ReputationProfile>,
+    /// Optional author-defined character creation rules; absent in legacy games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_creation: Option<crate::CharacterCreationProfile>,
 }
 
 impl GameplayDocument {
@@ -246,6 +261,9 @@ impl GameplayDocument {
                 required_capabilities: GameplayCapability::IMPLEMENTED.to_vec(),
                 surfaces: CreatorSurface::ALL.to_vec(),
                 blueprints: None,
+                interface: None,
+                reputation: None,
+                character_creation: None,
             })
     }
 
@@ -286,8 +304,24 @@ impl GameplayDocument {
                 "required_capabilities lacks {missing:?}; existing content is preserved, including hidden surfaces"
             )));
         }
+        if let Some(profile) = &config.reputation {
+            profile.validate(self)?;
+        }
+        if let Some(interface) = &config.interface {
+            interface.validate(self)?;
+        }
         if let Some(library) = &config.blueprints {
             library.validate(self)?;
+        }
+        if let Some(profile) = &config.character_creation {
+            profile.validate()?;
+            if profile
+                .quest_practice
+                .keys()
+                .any(|quest| self.quest(*quest).is_none())
+            {
+                return Err(invalid("character_creation: unknown practice quest".into()));
+            }
         }
         Ok(())
     }

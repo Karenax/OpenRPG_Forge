@@ -17,6 +17,7 @@ pub(super) fn GameExportControls(
     let version = RwSignal::new("1.0.0".to_owned());
     let publisher = RwSignal::new(String::new());
     let license = RwSignal::new(String::new());
+    let cooperative = RwSignal::new(false);
     let redistributable = RwSignal::new(false);
     let can_redistribute = RwSignal::new(false);
     wasm_bindgen_futures::spawn_local(async move {
@@ -40,6 +41,7 @@ pub(super) fn GameExportControls(
             status.set(String::new());
             error.set(String::new());
             redistributable.set(false);
+            cooperative.set(false);
         }
     });
     let has_game = move || {
@@ -63,6 +65,10 @@ pub(super) fn GameExportControls(
                 on:input=move |event| publisher.set(event_target_value(&event))/></label>
             <label>"Conditions du jeu et de vos retouches"<textarea rows="4" maxlength="32768" prop:value=move || license.get()
                 on:input=move |event| license.set(event_target_value(&event))></textarea></label>
+            <label><input type="checkbox" prop:checked=move || cooperative.get()
+                on:change=move |event| cooperative.set(event_target_checked(&event))/>
+                "Inclure le mode coopératif local"
+            </label>
             <p>"Les droits des médias et contenus importés restent applicables."</p>
             <Show when=move || can_redistribute.get()>
                 <label><input type="checkbox" prop:checked=move || redistributable.get()
@@ -87,7 +93,7 @@ pub(super) fn GameExportControls(
                             version: version.get_untracked(), publisher: publisher.get_untracked(),
                             license_text: license.get_untracked(),
                             redistributable: can_redistribute.get_untracked() && redistributable.get_untracked(),
-                            local_cooperative: false,
+                            local_cooperative: cooperative.get_untracked(),
                         };
                         request.validate()?;
                         Ok::<_, String>(request)

@@ -124,6 +124,16 @@ impl GameSession {
         next.tick = frame.tick;
         next.tick_events_used = 0;
         Self::apply_positions(&mut next, frame)?;
+        if let Some(profile) = self.document.game_interface()
+            && next.explored_places.len() < self.document.places.len()
+            && let Some(actor) = next
+                .actors
+                .get(&self.document.player)
+                .filter(|a| a.active && a.vitality > 0)
+        {
+            let discoveries = profile.nearby_places(&self.document, actor.position);
+            next.explored_places.extend(discoveries);
+        }
         let mut events = self.advance_simulation_clock(&mut next, frame)?;
         let mut contacts = BTreeSet::new();
         let mut pairs = BTreeSet::new();

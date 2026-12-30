@@ -160,6 +160,38 @@ impl GameSession {
         })
     }
 
+    /// Bounded choices derived from the same authorized public fact as the reply.
+    /// Protected responses are kept local and are not offered to a provider.
+    #[must_use]
+    pub fn village_choices(&self, resident: EntityId) -> Vec<VillageReply> {
+        let Some(local) = self.village_reply(resident, None) else {
+            return Vec::new();
+        };
+        if local.origin == ReplyOrigin::Protected {
+            return Vec::new();
+        }
+        [
+            VillageIntent::Report,
+            VillageIntent::Warn,
+            VillageIntent::Reconcile,
+        ]
+        .into_iter()
+        .filter_map(|intent| {
+            self.village_reply(
+                resident,
+                Some(VillageProposal {
+                    resident,
+                    sequence: self.state.sequence,
+                    cause: local.cause,
+                    latency_ms: 0,
+                    suggestion: VillageSuggestion::Intent(intent),
+                }),
+            )
+        })
+        .filter(|reply| reply.origin == ReplyOrigin::ApprovedIntent)
+        .collect()
+    }
+
     /// Relate a potential prompt to a specific state, without changing progression.
     #[must_use]
     pub fn story_advice(&self, quest: EntityId) -> Option<StoryAdvice> {

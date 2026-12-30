@@ -21,18 +21,20 @@ Le jeu s’exécute dans une fenêtre séparée et le Studio conserve votre espa
 
 ## Avancement
 
-**Au 29 décembre 2026**, le parcours de création et d’export a été validé localement sous Windows.
-Deux chantiers sont ouverts en parallèle, le jeu coopératif et les interfaces de jeu.
+**Au 30 décembre 2026**, le parcours de création et d’export a été validé localement sous Windows.
+Les [154 actions complémentaires](docs/planning/ACTIONS_FORGE.md#cloture-154) sont closes.
+La Gate 8 bis est close avec réserves. Le [guide du Studio](docs/design/tidewater/README.md#modifier-les-écrans-dans-le-studio) décrit les commandes d’édition des interfaces.
 
 | Étape | Où en sommes-nous ? |
 |---|---|
 | **Fondations et création · Gates C à 6** | Étapes closes dans leurs périmètres respectifs. Le Studio permet d’éditer le monde et les règles RPG. Les essais couvrent notamment les dialogues, les quêtes, le combat, la sauvegarde, les modules et les commandes accessibles aux assistants IA. |
-| **Distribution · Gate 7** | Le jeu de référence *Le Grand Plateau* a été exporté, installé et repris depuis son lanceur sur le poste Windows de développement. Les essais sur Windows vierge et Linux restent à faire. [Bilan de l’export](docs/evidence/gate7/GATE7_CLOSURE_20261118.md) |
-| **Coopération · Gate 8** | Un invité a rejoint une partie de *Tidewater* depuis un second PC du réseau local et a retrouvé sa place après reconnexion. Il reste à mesurer la latence à l’écran et à tester deux accès Internet distincts. [Suivi des essais](docs/evidence/gate8/GATE8_PROGRESS_20261118.md) |
-| **Interfaces de jeu · Gate 8 bis** | Chantier ouvert le 28 décembre. Les 34 interfaces prévues pour *Tidewater* couvrent notamment la création du personnage, l’artisanat et la gestion du groupe. L’objectif est de rendre leurs fonctions configurables dans le Studio pour d’autres jeux. |
+| **Distribution · Gate 7** | Le jeu de référence *Le Grand Plateau* a été exporté, installé et repris depuis son lanceur sur le poste Windows de développement. Windows vierge et Linux restent non qualifiés. [Bilan de l’export](docs/evidence/gate7/GATE7_CLOSURE_20261118.md) |
+| **Coopération · Gate 8** | Close sur dérogation le 29 décembre, avec 44 actions vérifiées et 4 reportées. La reconnexion d’un invité a été observée sur le réseau local. Le jeu sur deux accès Internet indépendants reste à vérifier. [Détail des réserves](docs/evidence/gate8/GATE8_PROGRESS_20261118.md) |
+| **Interfaces de jeu · Gate 8 bis** | Dans la version privée 1.2.13 de *Tidewater*, le Studio ouvre les 34 écrans. Le moteur fournit 33 aperçus fixes et propose la rotation du personnage ou le feuilletage sur neuf de ces écrans. Le Studio simule le menu principal avec ou sans partie à reprendre. Gate close avec réserves le 30 décembre 2026. Les parcours complets et le second export restent à vérifier. [Avancement et contrôles](docs/planning/RESPONSABILITES_TIDEWATER.md#avancement-studio) |
 
-**Les prochaines étapes** sont planifiées. Nous voulons recréer *Tidewater* entièrement dans le Studio (Gate 9),
-améliorer la création 3D, l’animation et le rendu (Gate 10), puis donner aux habitants des mondes une vie autonome (Gate 11).
+**La [Gate 9](docs/planning/GATE9_TIDEWATER_PREPARATION.md#demarrage-g9) est ouverte depuis le 30 décembre 2026.**
+Son développement reste en pause. Le premier relevé porte sur les ressources de la jetée et leur accès depuis le Studio.
+La création 3D, l’animation et le rendu (Gate 10), puis la vie autonome des habitants (Gate 11) restent planifiés.
 
 [Consulter la feuille de route](docs/planning/MIGRATION_ROADMAP.md) · [Voir le projet sur le site officiel](https://karenax.net/openrpgforge/)
 

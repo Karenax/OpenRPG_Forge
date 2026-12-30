@@ -133,3 +133,75 @@ fn held_queries_follow_moves_disabled_shapes_and_removal_without_stale_hits() {
     }
     assert!(ray(app.world_mut(), false, 20.0, floor).is_none());
 }
+
+#[test]
+fn player_segment_observes_held_registered_obstacles_and_rejects_bad_inputs() {
+    let mut app = app();
+    let segment = [[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+    assert!(cast_player_segment(app.world_mut(), segment, 1.75).unwrap());
+    let wall = app
+        .world_mut()
+        .spawn((
+            Collider::cuboid(0.2, 1.0, 2.0),
+            Transform::from_xyz(0.0, 1.0, 0.0),
+        ))
+        .id();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(!cast_player_segment(app.world_mut(), segment, 1.75).unwrap());
+    app.world_mut().entity_mut(wall).insert(ColliderDisabled);
+    for _ in 0..2 {
+        app.update();
+    }
+    assert!(cast_player_segment(app.world_mut(), segment, 1.75).unwrap());
+    assert!(cast_player_segment(app.world_mut(), segment, f32::NAN).is_err());
+    assert!(cast_player_segment(app.world_mut(), [segment[0], segment[0]], 1.75).is_err());
+}
+
+#[test]
+fn first_segment_blocker_is_not_attributed_when_hits_tie() {
+    let mut app = app();
+    let segment = [[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+    assert_eq!(
+        cast_player_segment_observation(app.world_mut(), segment, 1.75).unwrap(),
+        PlayerSegmentObservation::Clear
+    );
+    let spawn = |world: &mut World, x| {
+        world
+            .spawn((
+                Collider::cuboid(0.2, 1.0, 2.0),
+                Transform::from_xyz(x, 1.0, 0.0),
+            ))
+            .id()
+    };
+    let first = spawn(app.world_mut(), 0.0);
+    let later = spawn(app.world_mut(), 2.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        cast_player_segment_observation(app.world_mut(), segment, 1.75).unwrap(),
+        PlayerSegmentObservation::Blocked(first)
+    );
+    app.world_mut()
+        .get_mut::<Transform>(later)
+        .unwrap()
+        .translation
+        .x = 0.0;
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        cast_player_segment_observation(app.world_mut(), segment, 1.75).unwrap(),
+        PlayerSegmentObservation::Ambiguous
+    );
+    app.world_mut().entity_mut(first).insert(ColliderDisabled);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        cast_player_segment_observation(app.world_mut(), segment, 1.75).unwrap(),
+        PlayerSegmentObservation::Blocked(later)
+    );
+}

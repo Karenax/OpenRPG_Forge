@@ -389,6 +389,7 @@ fn publish(
     mut commands: Commands,
     state: Res<ProfileWarmup>,
     time: Option<Res<Time<Real>>>,
+    #[cfg(not(target_arch = "wasm32"))] fonts: Option<ResMut<Assets<Font>>>,
     mut text: Query<(&mut Text, &mut Visibility), With<PreparationText>>,
 ) {
     if !state.is_changed() && state.phase != ProfileWarmupPhase::Ready {
@@ -411,6 +412,10 @@ fn publish(
             Visibility::Inherited,
             Text::new(label),
             TextFont {
+                #[cfg(not(target_arch = "wasm32"))]
+                font: fonts
+                    .map(|mut fonts| crate::native_gameplay::native_ui_font(&mut fonts))
+                    .unwrap_or_default(),
                 font_size: bevy::text::FontSize::Px(20.0),
                 ..default()
             },
@@ -487,6 +492,27 @@ mod tests {
             state.sample.failed = failed;
         }
         app.world_mut().run_system_once(advance).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_preparation_banner_uses_the_bundled_ui_font() {
+        let mut app = App::new();
+        app.init_resource::<ProfileWarmup>()
+            .init_resource::<Assets<Font>>()
+            .add_systems(Update, publish);
+        app.world_mut().resource_mut::<ProfileWarmup>().request();
+        app.update();
+        let expected = crate::native_gameplay::native_ui_font(
+            &mut app.world_mut().resource_mut::<Assets<Font>>(),
+        );
+        let world = app.world_mut();
+        let (text, font) = world
+            .query_filtered::<(&Text, &TextFont), With<PreparationText>>()
+            .single(world)
+            .unwrap();
+        assert!(text.0.contains("Préparation"));
+        assert_eq!(font.font, expected);
     }
 
     #[test]

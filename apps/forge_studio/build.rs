@@ -12,6 +12,7 @@ fn main() {
             "import_module_package",
             "export_module",
             "export_game",
+            "preview_interface",
             "cancel_export",
             "run_aurora_gameplay",
             "read_asset_library",

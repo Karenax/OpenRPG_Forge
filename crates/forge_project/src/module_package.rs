@@ -42,7 +42,12 @@ pub const MODULE_DOOR_GESTURES_API_VERSION: u32 = 22;
 pub const MODULE_LACKS_ITEM_API_VERSION: u32 = 23;
 pub const MODULE_PASSAGE_QUEST_API_VERSION: u32 = 24;
 pub const MODULE_PLAYER_VISUAL_API_VERSION: u32 = 25;
-pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_PLAYER_VISUAL_API_VERSION;
+/// Optional player height and consistent placement admission.
+pub const MODULE_PLAYER_BODY_API_VERSION: u32 = 26;
+/// Authored per-actor player-following behavior and its runtime explanation.
+pub const MODULE_PLAYER_FOLLOW_API_VERSION: u32 = 28;
+pub const MODULE_VISUAL_CONTACT_API_VERSION: u32 = 29;
+pub const MAX_SUPPORTED_MODULE_API_VERSION: u32 = MODULE_VISUAL_CONTACT_API_VERSION;
 
 /// Admission and multi-area export must agree on every passage in the module.
 #[must_use]
@@ -71,6 +76,13 @@ pub fn minimum_zone_api(session: &crate::zone_authoring::session::ZoneEditSessio
     let mut minimum = 1;
     for change in changes {
         let doc = change.gameplay.as_deref();
+        if change.gameplay_visuals.as_ref().is_some_and(|bindings| {
+            bindings
+                .iter()
+                .any(|binding| binding.contact_anchor.is_some())
+        }) {
+            minimum = minimum.max(MODULE_VISUAL_CONTACT_API_VERSION);
+        }
         if let Some(document) = doc
             && change.gameplay_visuals.as_ref().is_some_and(|bindings| {
                 bindings
@@ -78,7 +90,19 @@ pub fn minimum_zone_api(session: &crate::zone_authoring::session::ZoneEditSessio
                     .any(|binding| binding.entity_id == document.player)
             })
         {
-            return MODULE_PLAYER_VISUAL_API_VERSION;
+            minimum = minimum.max(MODULE_PLAYER_VISUAL_API_VERSION);
+        }
+        if doc
+            .and_then(|d| d.simulation.as_ref())
+            .is_some_and(|s| !s.player_followers.is_empty())
+        {
+            minimum = minimum.max(MODULE_PLAYER_FOLLOW_API_VERSION);
+        }
+        if doc
+            .and_then(|d| d.simulation.as_ref())
+            .is_some_and(|s| s.player_body.is_some())
+        {
+            minimum = minimum.max(MODULE_PLAYER_BODY_API_VERSION);
         }
         if doc.is_some_and(forge_gameplay::GameplayDocument::uses_lacks_item_condition) {
             minimum = minimum.max(MODULE_LACKS_ITEM_API_VERSION);
@@ -382,8 +406,13 @@ impl ModulePackageManifest {
             .iter()
             .map(|zone| zone.area_id)
             .collect::<Vec<_>>();
-        if (self.gameplay_visuals.iter().any(|b| b.animation.is_some())
-            && self.compatibility.module_api_version < MODULE_SCENE_LOOK_API_VERSION)
+        if (self
+            .gameplay_visuals
+            .iter()
+            .any(|b| b.contact_anchor.is_some())
+            && self.compatibility.module_api_version < MODULE_VISUAL_CONTACT_API_VERSION)
+            || (self.gameplay_visuals.iter().any(|b| b.animation.is_some())
+                && self.compatibility.module_api_version < MODULE_SCENE_LOOK_API_VERSION)
             || self.compatibility.module_api_version < minimum_passages_api(&self.passages)
         {
             return Err(ModulePackageError::Compatibility);
@@ -484,6 +513,9 @@ impl ModulePackageManifest {
                 .iter()
                 .any(|(field, minimum)| version < *minimum && raw.get(*field).is_some())
         {
+            return Err(ModulePackageError::Compatibility);
+        }
+        if version < MODULE_VISUAL_CONTACT_API_VERSION && contains_contact_field(raw) {
             return Err(ModulePackageError::Compatibility);
         }
         if version < MODULE_SCENE_LOOK_API_VERSION
@@ -646,6 +678,9 @@ impl ModulePackageManifest {
         {
             return Err(archive_error("archive byte length or hash differs"));
         }
+        if self.compatibility.module_api_version < MODULE_VISUAL_CONTACT_API_VERSION {
+            validate_legacy_contact_fields(bytes)?;
+        }
         let session =
             ZoneEditSession::from_archive_bytes(bytes).map_err(ModulePackageError::Archive)?;
         if self.compatibility.module_api_version < minimum_zone_api(&session) {
@@ -746,6 +781,9 @@ impl ModulePackageManifest {
                 | MODULE_LACKS_ITEM_API_VERSION
                 | MODULE_PASSAGE_QUEST_API_VERSION
                 | MODULE_PLAYER_VISUAL_API_VERSION
+                | MODULE_PLAYER_BODY_API_VERSION
+                | MODULE_PLAYER_FOLLOW_API_VERSION
+                | MODULE_VISUAL_CONTACT_API_VERSION
         ) {
             let sources = session
                 .required_source_blobs()
@@ -1139,6 +1177,41 @@ impl ModulePackageManifest {
         }
         Ok(())
     }
+}
+
+// Even a null contact anchor is a field introduced in API 29. Inspect raw JSON
+// before defaults can erase the distinction between absent and explicit null.
+fn contains_contact_field(value: &serde_json::Value) -> bool {
+    value
+        .get("gameplay_visuals")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|bindings| {
+            bindings
+                .iter()
+                .any(|binding| binding.get("contact_anchor").is_some())
+        })
+}
+
+fn validate_legacy_contact_fields(bytes: &[u8]) -> Result<(), ModulePackageError> {
+    let raw: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| archive_error(&error.to_string()))?;
+    if raw
+        .get("head")
+        .and_then(|head| head.get("corrections"))
+        .is_some_and(contains_contact_field)
+        || raw
+            .get("receipts")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|receipts| {
+                receipts.iter().any(|receipt| {
+                    receipt.get("applied").is_some_and(contains_contact_field)
+                        || receipt.get("inverse").is_some_and(contains_contact_field)
+                })
+            })
+    {
+        return Err(ModulePackageError::Compatibility);
+    }
+    Ok(())
 }
 
 fn archive_error(message: &str) -> ModulePackageError {

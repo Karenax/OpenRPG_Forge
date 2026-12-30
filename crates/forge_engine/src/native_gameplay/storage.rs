@@ -39,6 +39,57 @@ impl GameStorage {
         }
     }
 
+    /// Inspect the admitted slot only on opening the list or replacing a save.
+    /// No resume intent is written until the player explicitly requests one.
+    pub(super) fn resume_summary(&self, runtime: &GameplayRuntime) -> (bool, bool, &'static str) {
+        if self.blocked() {
+            return (
+                false,
+                false,
+                "Terminez le passage pour reprendre la partie.",
+            );
+        }
+        let live = runtime.session();
+        let readable = match self {
+            Self::Single(slot) => slot
+                .resume_candidate(live.document(), live.source_hash(), false)
+                .map(|v| v.is_some()),
+            Self::Linked(linked) => linked.slot.metadata().map(|v| v.is_some()),
+        };
+        match readable {
+            Ok(true) => (
+                true,
+                false,
+                "Partie enregistrée · F9 pour la reprendre au prochain lancement.",
+            ),
+            Ok(false) => (
+                false,
+                false,
+                "Aucune partie enregistrée pour cette aventure.",
+            ),
+            Err(reason) => {
+                if let Self::Single(slot) = self
+                    && matches!(
+                        slot.resume_candidate(live.document(), live.source_hash(), true),
+                        Ok(Some(_))
+                    )
+                {
+                    return (
+                        false,
+                        true,
+                        "Le jeu a été retouché. Choisissez la reprise après retouches compatibles pour continuer.",
+                    );
+                }
+                tracing::warn!(%reason,"Cannot resume current game");
+                (
+                    false,
+                    false,
+                    "Reprise indisponible. La sauvegarde est illisible ou incompatible avec cette version du jeu.",
+                )
+            }
+        }
+    }
+
     pub(super) fn metadata(&self) -> Result<Option<Value>, String> {
         match self {
             Self::Single(slot) => slot.metadata(),

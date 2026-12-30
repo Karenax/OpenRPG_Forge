@@ -34,10 +34,18 @@ pub struct VerifiedGameModule {
 /// Player-facing projection of an admitted game, with no native paths or commands.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GameView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_design: Option<forge_gameplay::ScreenDesign>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_cooperative: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cooperative_places: Option<u8>,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub ui: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_error: Option<String>,
     pub game_id: ProjectId,
     pub title: String,
     pub summary: String,
@@ -650,6 +658,18 @@ pub fn game_view_for_profile(
         }
         let configuration = application.game.configuration();
         let save_root = application.save_root(Path::new(&state.user_root))?;
+        let preference_root = save_root.join("player-preferences");
+        let preferences = crate::manifest::safe_chain(&preference_root)
+            .and_then(|()| forge_core::player_preferences::storage::read(&preference_root));
+        let (language, preference_error) = match preferences {
+            Ok((document, _)) => match document.active_preferences() {
+                Ok(active) => (active.audio.language.clone(), None),
+                Err(error) => ("fr".into(), Some(error)),
+            },
+            Err(error) => ("fr".into(), Some(error)),
+        };
+        let ui = launcher_labels(&language);
+        let mut menu_design = None;
         let mut projected = Vec::with_capacity(configuration.contents.len());
         for content in &configuration.contents {
             let module = modules
@@ -669,6 +689,15 @@ pub fn game_view_for_profile(
                     module_id: content.module_id,
                     area_id: *area_id,
                 };
+                if selection == application.entry() {
+                    menu_design = zone
+                        .head()
+                        .corrections
+                        .gameplay
+                        .as_deref()
+                        .and_then(|d| d.game_interface()?.screen(15))
+                        .cloned();
+                }
                 let (pending_resume, resume, resident_area_id) = inspect_resume(
                     &save_root,
                     &root,
@@ -676,6 +705,7 @@ pub fn game_view_for_profile(
                     *area_id,
                     &zone,
                     application.allows_linked_solo(selection, &module.module),
+                    &language,
                 )?;
                 zones.push(GameViewZone {
                     name,
@@ -692,6 +722,10 @@ pub fn game_view_for_profile(
             });
         }
         Ok(GameView {
+            menu_design,
+            language,
+            ui,
+            preference_error,
             local_cooperative: application.allows_local_cooperation(),
             max_cooperative_places: configuration.max_cooperative_places,
             game_id: application.game.game_id(),
@@ -704,6 +738,43 @@ pub fn game_view_for_profile(
     })
 }
 
+fn launcher_labels(language: &str) -> std::collections::BTreeMap<String, String> {
+    const KEYS: &[&str] = &[
+        "launcher.play",
+        "launcher.play_solo",
+        "launcher.resume",
+        "launcher.ready",
+        "launcher.refresh",
+        "launcher.choose_map",
+        "launcher.map",
+        "launcher.play_map",
+        "launcher.play_map_solo",
+        "launcher.resume_map",
+        "launcher.map_missing",
+        "launcher.pending_unknown",
+        "launcher.pending_missing",
+        "launcher.pending",
+        "launcher.saved",
+        "launcher.pending_area",
+        "launcher.saved_area",
+        "launcher.preferences_error",
+        "launcher.launch_error",
+        "launcher.resume_warning",
+    ];
+    KEYS.iter()
+        .filter_map(|&key| {
+            let label = forge_core::localization::text(
+                language,
+                key,
+                &[("area", "{area}"), ("detail", "{detail}")],
+                None,
+            );
+            // A missing catalog entry must leave the named action available in the WebView.
+            (label != forge_core::localization::UNAVAILABLE).then(|| (key.to_owned(), label))
+        })
+        .collect()
+}
+
 fn inspect_resume(
     save_root: &Path,
     package: &Path,
@@ -711,6 +782,7 @@ fn inspect_resume(
     area: AreaId,
     zone: &ZoneEditSession,
     linked_allowed: bool,
+    language: &str,
 ) -> Result<(Option<bool>, ResumeAvailability, Option<AreaId>)> {
     let module = verified.module_id();
     let directory = save_root.join(module.to_string()).join(area.to_string());
@@ -719,7 +791,7 @@ fn inspect_resume(
         return Ok((
             None,
             ResumeAvailability::Unavailable {
-                reason: "Impossible de vérifier les sauvegardes de cette carte.".into(),
+                reason: forge_core::localization::text(language, "launcher.saves_check", &[], None),
             },
             None,
         ));
@@ -731,7 +803,12 @@ fn inspect_resume(
             return Ok((
                 None,
                 ResumeAvailability::Unavailable {
-                    reason: "Impossible de vérifier la demande de reprise.".into(),
+                    reason: forge_core::localization::text(
+                        language,
+                        "launcher.pending_unknown",
+                        &[],
+                        None,
+                    ),
                 },
                 None,
             ));
@@ -797,7 +874,15 @@ fn inspect_resume(
             eprintln!("Cannot validate saved game: {error}");
             (
                 ResumeAvailability::Unavailable {
-                    reason: "Impossible de vérifier la sauvegarde.".into(),
+                    reason: forge_core::localization::opening_error(language, &error)
+                        .unwrap_or_else(|| {
+                            forge_core::localization::text(
+                                language,
+                                "launcher.save_check",
+                                &[],
+                                None,
+                            )
+                        }),
                 },
                 None,
             )
@@ -1104,4 +1189,23 @@ pub fn validate_game_closure(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod launcher_labels_tests {
+    use super::launcher_labels;
+    #[test]
+    fn language_fallback_and_placeholders_are_preserved() {
+        let fr = launcher_labels("fr");
+        let en = launcher_labels("en");
+        assert_eq!(fr.len(), 20);
+        assert_eq!(en.len(), fr.len());
+        assert_eq!(en["launcher.resume"], "Resume");
+        assert_eq!(
+            launcher_labels("es")["launcher.resume"],
+            fr["launcher.resume"]
+        );
+        assert!(en["launcher.saved_area"].contains("{area}"));
+        assert!(en["launcher.launch_error"].contains("{detail}"));
+    }
 }

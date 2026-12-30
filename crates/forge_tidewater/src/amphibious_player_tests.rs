@@ -9,6 +9,7 @@ use bevy_rapier3d::{
     },
 };
 use forge_core::bytes_sha256;
+use forge_engine::amphibious_locomotion::WALK_HEIGHT;
 use forge_engine::{
     ForgePlayerCharacter, PendingPlayerControlCommand, PlayerControlCommand,
     PlayerControllerPlugin, PlayerRuntimeBindings, PlayerRuntimeSnapshot, PlayerSimulationReady,
@@ -63,6 +64,7 @@ fn initial_water_readiness_requires_an_accepted_sample_for_the_spawn() {
 
 #[test]
 fn shared_player_profile_retains_source_capsule_and_motion_budgets() {
+    assert_eq!(WALK_HEIGHT.to_bits(), 1.75_f32.to_bits());
     let mut profile = VisualValleyPlayerControllerRecipe.build().unwrap();
     configure_player_profile(&mut profile);
     assert_eq!(
@@ -268,7 +270,20 @@ fn real_tidewater_seam_wall_guard_preserves_forward_demand() {
     let rapier = context_state.get(app.world()).expect("context access");
     let context = rapier.single().expect("context");
     let desired = Vec3::new(0.0, -9.81 / 3600.0, -0.05);
-    let constrained = constrain_wall_drive(&context, entity, &controller, desired, &mut candidates);
+    let mut confirmed = Vec::new();
+    let constrained = constrain_wall_drive(
+        &context,
+        entity,
+        &controller,
+        desired,
+        &mut candidates,
+        WALK_HEIGHT,
+        &mut confirmed,
+    );
+    assert!(
+        confirmed.is_empty(),
+        "A recoverable seam or step must not be reported as a wall"
+    );
     eprintln!(
         "real Tidewater guard desired={desired:?}, constrained={constrained:?}, retained={candidates:?}"
     );
@@ -785,9 +800,27 @@ fn blocked_wall_witness_releases_when_collider_is_removed() {
     let (mut app, wall) = prepared_blocked_slope(40.0);
     press_into_wall(&mut app);
     let before = motion(&app).position;
+    let (drive, blocks) = app
+        .world()
+        .resource::<AmphibiousPlayerState>()
+        .walk_drive_evidence();
+    assert!(
+        drive.x > 0.001,
+        "the attempted walk must precede wall projection"
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|(entity, normal)| *entity == wall && normal.x < -0.9)
+    );
     // Door opening removes its collider while retaining the authored entity.
     app.world_mut().entity_mut(wall).remove::<Collider>();
     settle(&mut app, 24);
+    let (_, released) = app
+        .world()
+        .resource::<AmphibiousPlayerState>()
+        .walk_drive_evidence();
+    assert!(!released.iter().any(|(entity, _)| *entity == wall));
     assert!(
         motion(&app).position.x > before.x + 0.6,
         "an opened door must release current casts immediately"
@@ -1411,12 +1444,28 @@ fn prepared_app_on_slope(
 }
 
 fn player_app_with_controller(controller: AmphibiousPlayerPlugin, slope_radians: f32) -> App {
+    player_app_with_motion(
+        controller,
+        slope_radians,
+        crate::amphibious_locomotion::MotionProfile::default(),
+    )
+}
+
+fn player_app_with_motion(
+    controller: AmphibiousPlayerPlugin,
+    slope_radians: f32,
+    motion_profile: crate::amphibious_locomotion::MotionProfile,
+) -> App {
     let mut profile = VisualValleyPlayerControllerRecipe
         .build()
         .expect("valid profile");
-    configure_player_profile(&mut profile);
+    configure_player_profile_with_motion(&mut profile, motion_profile);
     let slope_clearance = RADIUS * (slope_radians.cos().recip() - 1.0);
-    let spawn = Vec3::new(0.0, WALK_HEIGHT * 0.5 + slope_clearance + 0.02, 0.0);
+    let spawn = Vec3::new(
+        0.0,
+        motion_profile.standing_height_m * 0.5 + slope_clearance + 0.02,
+        0.0,
+    );
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_plugins(TransformPlugin)
@@ -1658,7 +1707,20 @@ fn real_tidewater_boardwalk_entry_guard_preserves_recoverable_step() {
     let context = rapier.single().expect("context");
     let desired = Vec3::new(0.0, -9.81 / 3600.0, 0.05);
     let mut candidates = vec![board];
-    let constrained = constrain_wall_drive(&context, entity, &controller, desired, &mut candidates);
+    let mut confirmed = Vec::new();
+    let constrained = constrain_wall_drive(
+        &context,
+        entity,
+        &controller,
+        desired,
+        &mut candidates,
+        WALK_HEIGHT,
+        &mut confirmed,
+    );
+    assert!(
+        confirmed.is_empty(),
+        "A recoverable seam or step must not be reported as a wall"
+    );
     eprintln!(
         "boardwalk entry desired={desired:?} constrained={constrained:?} candidates={candidates:?}"
     );
@@ -2071,4 +2133,41 @@ fn lower_capsule_support_rejects_unwalkable_slope() {
         Vec3::Y * 0.3,
         50.0_f32.to_radians()
     ));
+}
+
+#[test]
+fn customized_height_survives_real_swim_and_return_to_walk() {
+    for height in [1.8_f32, 1.9] {
+        let queries = Queries::default();
+        let terrain = Arc::new(terrain_on_slope(0.0));
+        let motion_profile = crate::amphibious_locomotion::MotionProfile {
+            standing_height_m: height,
+            ..Default::default()
+        };
+        let controller = AmphibiousPlayerPlugin::new(queries.clone(), terrain)
+            .unwrap()
+            .with_interactive_input(false)
+            .with_motion_profile(motion_profile.validate().unwrap());
+        let mut app = player_app_with_motion(controller, 0.0, motion_profile);
+        accept_height(&queries, 1, 3.0);
+        for _ in 0..4 {
+            app.update();
+        }
+        start(&mut app);
+        settle(&mut app, 2);
+        assert_eq!(motion(&app).mode, Mode::Swim);
+        let (_, swimming_segment, _, _) = collider_configuration(&mut app);
+        assert!((swimming_segment - (SWIM_HEIGHT - 2.0 * RADIUS)).abs() < 1e-6);
+        accept_height(&queries, 2, 0.5);
+        for _ in 0..600 {
+            settle(&mut app, 1);
+            if motion(&app).mode == Mode::Walk {
+                break;
+            }
+        }
+        assert_eq!(motion(&app).mode, Mode::Walk);
+        let (_, standing_segment, autostep, snap) = collider_configuration(&mut app);
+        assert!((standing_segment - (height - 2.0 * RADIUS)).abs() < 1e-6);
+        assert!(autostep && snap);
+    }
 }

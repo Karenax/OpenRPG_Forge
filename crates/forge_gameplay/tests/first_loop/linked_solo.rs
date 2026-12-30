@@ -1048,15 +1048,37 @@ fn v2_disk_checkpoint_resumes_then_returns_and_blocked_commit_is_atomic() {
     assert_eq!(target.document().area_id, rules.forward.scope.target);
     let saved = slot.hash().unwrap();
     slot.request_resume().unwrap();
+    assert!(slot.arrival_candidate(&target).is_err());
     drop(slot);
     let path = sandbox.slot(&rules.forward).join("authoring.json");
     let bytes = fs::read(&path).unwrap();
     assert!(Storage::open(&sandbox.0, &rules.forward, StartIntent::Resume(saved)).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    let (mut slot, mut resumed) =
+    let (mut slot, resumed) =
         StorageV2::open(&sandbox.0, &rules, StartIntent::Resume(saved)).unwrap();
     assert_eq!(resumed.state(), target.state());
+    let request = sandbox.slot(&rules.forward).join("resume.json");
+    let requested = fs::read(&request).unwrap();
+    let candidate = slot.arrival_candidate(&resumed).unwrap();
+    assert_eq!(candidate.document().area_id, rules.forward.scope.entry);
+    assert!(slot.save(&resumed).is_err());
+    assert!(slot.preview(&resumed, |_, _| Ok(())).is_err());
+    assert_eq!(fs::read(&request).unwrap(), requested);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    drop(slot);
+    let (mut slot, mut resumed) =
+        StorageV2::open(&sandbox.0, &rules, StartIntent::Resume(saved)).unwrap();
+    let mut altered = requested.clone();
+    altered.push(b' ');
+    fs::write(&request, &altered).unwrap();
+    assert!(slot.arrival_candidate(&resumed).is_err());
+    assert!(slot.consume_resume_request().is_err());
+    assert_eq!(fs::read(&request).unwrap(), altered);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(&request, requested).unwrap();
+    slot.arrival_candidate(&resumed).unwrap();
     slot.consume_resume_request().unwrap();
+    assert!(!request.exists());
     open_door(&mut resumed, &b);
     let return_command = slot.preview(&resumed, |_, _| Ok(())).unwrap();
     let returned = slot
@@ -1232,4 +1254,27 @@ fn exclusive_proofs_survive_passage_and_both_items_refuse_both_choices() {
             visible_choices
         );
     }
+}
+
+#[test]
+fn linked_player_height_disagreement_refuses_before_creating_checkpoint() {
+    let (mut rules, _, _) = route();
+    let mut target = rules.to.simulation.clone().unwrap_or_default();
+    target.player_body = Some(forge_gameplay::PlayerBodyProfile {
+        version: 1,
+        standing_height_m: 1.9,
+    });
+    rules.to = rules
+        .to
+        .with_simulation_definition(Some(target.clone()))
+        .unwrap();
+    let entry = GameSession::new(rules.from.clone(), rules.scope.entry_head).unwrap();
+    assert!(matches!(
+        rules.checkpoint(entry),
+        Err(forge_gameplay::GameplayError::IncompatibleSave(reason))
+            if reason == "player height differs between linked zones"
+    ));
+    rules.from = rules.from.with_simulation_definition(Some(target)).unwrap();
+    let entry = GameSession::new(rules.from.clone(), rules.scope.entry_head).unwrap();
+    assert!(rules.checkpoint(entry).is_ok());
 }

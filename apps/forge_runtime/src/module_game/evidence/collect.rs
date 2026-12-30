@@ -16,7 +16,7 @@ use forge_engine::{
     ManualPlacementCollisionStatus, ManualPlacementPart, ManualPlacementProjection,
     gameplay::{
         GameplayBody, GameplayRuntime,
-        visuals::{GameplayVisualStatus, GovernedGameplayVisual},
+        visuals::{GameplayVisualStatus, GovernedGameplayVisual, PlayerVisualPivot},
     },
 };
 
@@ -451,6 +451,17 @@ fn observe_gameplay(
 }
 
 fn visuals(world: &mut World) -> Vec<ObservedVisual> {
+    let player_id = world
+        .get_resource::<GameplayRuntime>()
+        .map(|runtime| runtime.session().document().player);
+    let mut players = world.query_filtered::<Entity, With<forge_engine::ForgePlayerCharacter>>();
+    let mut matches = players.iter(world);
+    let first = matches.next();
+    let player = if matches.next().is_none() {
+        first.zip(player_id)
+    } else {
+        None
+    };
     let mut query = world.query::<(
         &GovernedGameplayVisual,
         &Transform,
@@ -472,18 +483,55 @@ fn visuals(world: &mut World) -> Vec<ObservedVisual> {
                     .filter(|entity| world.get::<Mesh3d>(*entity).is_some())
                     .count()
             });
+            let (
+                parent_identity,
+                parent_is_gameplay_body,
+                parent_is_local_player,
+                parent_has_collider,
+            ) = visual_parent(world, parent.parent(), visual.target, player);
             ObservedVisual {
                 entity_id: visual.target,
                 asset: visual.pin,
                 transform: domain_transform(*transform),
-                parent_identity: world.get::<DomainEntityId>(parent.parent()).map(|id| id.0),
-                parent_is_gameplay_body: world.get::<GameplayBody>(parent.parent()).is_some(),
-                parent_has_collider: world.get::<Collider>(parent.parent()).is_some(),
+                parent_identity,
+                parent_is_gameplay_body,
+                parent_is_local_player,
+                parent_has_collider,
                 scene_ready,
                 mesh_primitives,
             }
         })
         .collect()
+}
+
+// A player visual may be attached to a heading pivot, but the canonical identity
+// and the collider must still belong to the unique physical player directly above it.
+fn visual_parent(
+    world: &World,
+    parent: Entity,
+    target: forge_core::EntityId,
+    player: Option<(Entity, forge_core::EntityId)>,
+) -> (Option<forge_core::EntityId>, bool, bool, bool) {
+    let body = if world.get::<PlayerVisualPivot>(parent).is_some() {
+        world.get::<ChildOf>(parent).map(ChildOf::parent)
+    } else {
+        Some(parent)
+    };
+    let Some(body) = body else {
+        return (None, false, false, false);
+    };
+    let identity = world.get::<DomainEntityId>(body).map(|id| id.0);
+    let local = player.is_some_and(|(entity, id)| {
+        entity == body && id == target && identity.is_none_or(|value| value == id)
+    });
+    // A heading pivot is allowed only for the local player, never for a different body.
+    let gameplay_body = parent == body && world.get::<GameplayBody>(body).is_some();
+    (
+        identity.or_else(|| local.then_some(target)),
+        gameplay_body,
+        local,
+        world.get::<Collider>(body).is_some(),
+    )
 }
 
 fn manual(world: &mut World) -> Vec<ObservedManual> {
@@ -745,5 +793,63 @@ mod frame_timing_tests {
         assert_eq!(row.rendered_batches, None);
         assert_eq!(row.generation, None);
         assert_eq!(row.pending, None);
+    }
+}
+
+#[cfg(test)]
+mod visual_parent_tests {
+    use super::*;
+    use forge_core::EntityId;
+
+    #[test]
+    fn governed_player_pivot_requires_the_unique_matching_physical_body() {
+        let mut world = World::new();
+        let id = EntityId::deterministic("governed-player");
+        let other = EntityId::deterministic("other-actor");
+        let body = world
+            .spawn((forge_engine::ForgePlayerCharacter, Collider::ball(0.5)))
+            .id();
+        let pivot = world.spawn((PlayerVisualPivot, ChildOf(body))).id();
+        let player = Some((body, id));
+        assert_eq!(
+            visual_parent(&world, pivot, id, player),
+            (Some(id), false, true, true)
+        );
+        assert_eq!(
+            visual_parent(&world, body, id, player),
+            (Some(id), false, true, true)
+        );
+        assert_eq!(
+            visual_parent(&world, pivot, other, player),
+            (None, false, false, true)
+        );
+        assert_eq!(
+            visual_parent(&world, pivot, id, None),
+            (None, false, false, true)
+        );
+        world.entity_mut(body).insert(DomainEntityId(other));
+        assert_eq!(
+            visual_parent(&world, pivot, id, player),
+            (Some(other), false, false, true)
+        );
+        world.entity_mut(body).remove::<Collider>();
+        assert!(!visual_parent(&world, pivot, id, player).3);
+
+        let npc = world
+            .spawn((
+                GameplayBody::default(),
+                DomainEntityId(other),
+                Collider::ball(0.5),
+            ))
+            .id();
+        assert_eq!(
+            visual_parent(&world, npc, other, player),
+            (Some(other), true, false, true)
+        );
+        let wrong_pivot = world.spawn((PlayerVisualPivot, ChildOf(npc))).id();
+        assert_eq!(
+            visual_parent(&world, wrong_pivot, other, player),
+            (Some(other), false, false, true)
+        );
     }
 }

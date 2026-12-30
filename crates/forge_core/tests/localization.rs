@@ -91,3 +91,21 @@ fn catalog_validates_long_translations_and_missing_variables() {
     invalid["languages"]["en"]["action"]["other"] = "".into();
     assert!(Catalog::from_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
 }
+
+#[test]
+fn known_opening_refusal_is_readable_in_both_languages_and_unknown_is_preserved() {
+    let reason = "document is open for editing in another session";
+    assert_eq!(
+        forge_core::localization::opening_error("fr", reason).as_deref(),
+        Some("Ce document est déjà ouvert dans une autre session. Fermez-la, puis réessayez.")
+    );
+    assert_eq!(
+        forge_core::localization::opening_error("en", reason).as_deref(),
+        Some("This document is already open in another session. Close it, then try again.")
+    );
+    assert_eq!(
+        forge_core::localization::opening_error("de", reason),
+        forge_core::localization::opening_error("fr", reason)
+    );
+    assert!(forge_core::localization::opening_error("fr", "autre détail").is_none());
+}

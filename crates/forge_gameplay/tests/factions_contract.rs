@@ -682,7 +682,9 @@ fn pursuit_requires_a_direct_witness_and_stops_tracking_an_occluded_target() {
     let mut memory = PursuitMemory::default();
     let step = Duration::from_millis(250);
     assert_eq!(memory.update(Some(first), false, step), None);
+    assert_eq!(memory.remaining(), None);
     assert_eq!(memory.update(Some(first), true, step), Some(first.position));
+    assert_eq!(memory.remaining(), Some(Duration::from_millis(750)));
     game.observe_position(id("player"), Vec3::new(4.0, 0.0, 3.0))
         .unwrap();
     let moved = game.pursuit_candidate(observer).unwrap();
@@ -693,8 +695,11 @@ fn pursuit_requires_a_direct_witness_and_stops_tracking_an_occluded_target() {
             Some(first.position)
         );
     }
+    assert_eq!(memory.remaining(), Some(step));
     assert_eq!(memory.update(Some(moved), false, step), None);
+    assert_eq!(memory.remaining(), None);
     assert_eq!(memory.update(Some(moved), true, step), Some(moved.position));
+    assert_eq!(memory.remaining(), Some(Duration::from_millis(750)));
     assert_eq!(
         memory.update(Some(first), false, step),
         Some(moved.position)
@@ -756,4 +761,39 @@ fn pursuit_is_opt_in_bounded_and_preserves_legacy_factions() {
         Some(seen.position)
     );
     assert_eq!(memory.update(Some(seen), false, Duration::ZERO), None);
+}
+
+#[test]
+fn public_report_is_bounded_and_survives_reload_without_reapplication() {
+    let doc = fixture();
+    let mut creator = doc.creator_configuration();
+    let mut profile = ReputationProfile::default();
+    let guards = id("guards");
+    profile.public.insert(
+        guards,
+        PublicReaction {
+            initial: [Some(-95), None, Some(0), None, Some(0)],
+            assault: [-10, 0, 3, 0, 4],
+            delay_seconds: 0,
+        },
+    );
+    creator.reputation = Some(profile);
+    let doc = doc.with_creator_configuration(creator).unwrap();
+    let mut game = session(doc.clone());
+    assault(&mut game);
+    let saved = game.save_bytes().unwrap();
+    let resumed = GameSession::resume(doc, game.source_hash(), &saved, false).unwrap();
+    for current in [&game, &resumed] {
+        let view = current.public_reputation(id("player"));
+        assert_eq!(
+            view[&guards].current,
+            [Some(-100), None, Some(3), None, Some(4)]
+        );
+        assert_eq!(view[&guards].changes, [[-5, 0, 3, 0, 4]]);
+        assert!(
+            current.public_reputation(id("victim"))[&guards]
+                .changes
+                .is_empty()
+        );
+    }
 }

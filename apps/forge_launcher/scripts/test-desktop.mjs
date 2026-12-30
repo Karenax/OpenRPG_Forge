@@ -4,13 +4,13 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./desktop.js', import.meta.url), 'utf8');
 class Element {
-  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.value = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {}; this.classList = {remove() {}}; }
+  constructor(tag, doc) { this.tagName = tag.toUpperCase(); this.doc = doc; this.children = []; this.parent = null; this.listeners = {}; this.attrs = {}; this._text = ''; this._html = ''; this.value = ''; this.disabled = false; this.selected = false; this.dataset = {}; this.style = {setProperty(name,value){this[name]=value;}}; this.classList = {remove() {}}; }
   set disabled(value) {
     this._disabled = value;
     if (value && this.doc.activeElement === this) this.doc.activeElement = this.doc.body;
   }
   get disabled() { return this._disabled; }
-  set textContent(value) { this._text = String(value); this.children = []; }
+  set textContent(value) { this.textWrites = (this.textWrites ?? 0) + 1; this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   set innerHTML(value) {
     this._html = String(value);
@@ -22,6 +22,7 @@ class Element {
   setAttribute(name,value) { this.attrs[name] = String(value); }
   removeAttribute(name) { delete this.attrs[name]; }
   append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
+  prepend(child) { child.parent = this; this.children.unshift(child); }
   replaceChildren(...children) {
     const active = this.doc.activeElement;
     for (const child of this.children) child.parent = null;
@@ -77,6 +78,131 @@ const first={module_id:'module-1',area_id:'area-1'};
 const second={module_id:'module-1',area_id:'area-2'};
 const saveHash='a'.repeat(64);
 const game={game_id:'project-1',title:unsafeText,summary:'Deux cartes',entry:first,modules:[{name:'Module',version:'1',zones:[{name:'Port',selection:first,resume:{status:'absent'},pending_resume:false},{name:'Crique',selection:second,resume:{status:'absent'},pending_resume:false}]}]};
+const styled=environment(async (_name,{command})=>command.kind==='game-view'
+  ? {kind:'game-view',runtime_connected:true,game:{...game,menu_design:{
+      title:'',accent:[244,194,71],width_percent:100,show_art:true,
+      parts:{new:{version:1,offset:[-12,31],size:[120,85],layer:3,tint:[37,126,180]}}
+    }}}
+  : {kind:'not-installer'});
+await flush();
+const actionStyle=styled.doc.getElementById('launcher-new-game').style;
+assert.equal(actionStyle.transform,'translate(-1.2vw,3.1vh) scale(1.2,0.85)');
+assert.equal(actionStyle.zIndex,'3');
+assert.equal(actionStyle.color,'rgb(37,126,180)');
+assert.equal(styled.doc.getElementById('launcher-continue').style.transform,undefined);
+const part2 = details => ({version:2, offset:[0,0], size:[100,100], layer:0, ...details});
+const menuV2 = {title:'', accent:[244,194,71], width_percent:100, show_art:true, parts:{
+  title:part2({caption:'La traversée', rotation:-5}),
+  summary:part2({caption:unsafeText, opacity:78}),
+  refresh:part2({caption:'Réexaminer', font_percent:115}),
+  compass:part2({rotation:15, opacity:42, shadow:true, tint:[200,150,20], layer:2}),
+  'new-caption':part2({caption:'Embarquer', rotation:4, opacity:85, shadow:true, font_percent:125}),
+  'new-icon':part2({icon:0, offset:[13,-24], rotation:-25, opacity:55, font_percent:140}),
+  'resume-caption':part2({caption:'Poursuivre'}),
+  'resume-icon':part2({icon:15}),
+  'load-caption':part2({caption:'Ouvrir une sauvegarde'}),
+  'multiplayer-caption':part2({caption:'Équipage'}),
+  'settings-caption':part2({caption:'Préférences'}),
+  'quit-caption':part2({caption:'Partir'}),
+  'settings-icon':{version:1, offset:[5,0], size:[120,120], layer:3, tint:[10,90,120]},
+}};
+const v2Requests=[];
+const v2=environment(async (_name,{command})=>{
+  v2Requests.push(command.kind);
+  if(command.kind==='game-view') return {kind:'game-view',runtime_connected:true,
+    game:{...game,summary:'',local_cooperative:true,menu_design:menuV2}};
+  return {kind:'launch-started',process_id:7,launch_id:1};
+});
+await flush();
+const homeControl = id => v2.doc.getElementById('launcher-' + id);
+const panelV2 = v2.main.find(node=>node.className?.includes('voyage-home'));
+assert.equal(panelV2.style['--rose-transform'],'translate(0vw,0vh) rotate(15deg) scale(1,1)');
+assert.equal(panelV2.style['--rose-layer'],'2');
+assert.equal(panelV2.style['--rose-opacity'],'0.42');
+assert.equal(panelV2.style['--rose-color'],'rgb(200,150,20)');
+assert.ok(panelV2.style['--rose-shadow']);
+assert.equal(panelV2.find(node=>node.tagName==='H1').textContent,'La traversée');
+const summaryV2 = panelV2.find(node=>node.className==='game-summary');
+assert.equal(summaryV2.textContent,unsafeText);
+assert.equal(summaryV2.innerHTML,'');
+assert.equal(summaryV2.style.opacity,'0.78');
+assert.equal(v2.doc.getElementById('refresh-game').textContent,'Réexaminer');
+for (const [id,label] of Object.entries({'new-game':'Embarquer',continue:'Poursuivre',
+  load:'Ouvrir une sauvegarde',multiplayer:'Équipage',settings:'Préférences',quit:'Partir'})) {
+  const command = homeControl(id);
+  assert.equal(command.textContent,label);
+  assert.equal(command.children.length,2);
+  assert.ok(command.children.every(child=>child.tagName==='SPAN' && !('tabindex' in child.attrs)));
+  assert.equal(command.children[0].attrs['aria-hidden'],'true');
+}
+assert.equal(homeControl('continue').hidden,true);
+assert.equal(homeControl('continue').children[0].attrs['data-glyph'],'✉');
+assert.equal(homeControl('settings').children[0].style.color,'rgb(10,90,120)');
+const [actionIcon,actionCaption] = homeControl('new-game').children;
+assert.equal(actionIcon.attrs['data-glyph'],'➤');
+assert.equal(actionIcon.style.transform,'translate(1.3vw,-2.4vh) rotate(-25deg) scale(1,1)');
+assert.equal(actionIcon.style.opacity,'0.55');
+assert.equal(actionIcon.style['--part-font'],'1.4');
+assert.equal(actionCaption.style.opacity,'0.85');
+assert.equal(actionCaption.style['--part-font'],'1.25');
+assert.ok(actionCaption.style.textShadow);
+assert.equal(homeControl('new-game').style.transform,undefined);
+v2.main.fire('click',{target:actionIcon});
+await flush();
+assert.equal(v2Requests.filter(kind=>kind==='request-entry-launch').length,1);
+const plainMenu = environment(async()=>({kind:'game-view',runtime_connected:true,
+  game:{...game,menu_design:{...menuV2,show_art:false}}}));
+await flush();
+assert.equal(plainMenu.main.find(node=>node.className==='menu-symbol'),null);
+assert.equal(plainMenu.doc.getElementById('launcher-new-game').textContent,'Embarquer');
+console.log('PASS menu V1/V2: independent captions, icons, compass and single action targets');
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const part3 = details => part2({version:3, ...details});
+const menuV3 = {...menuV2, parts:{
+  logo:part3({picture:png}),
+  compass:part3({picture:png, motion:3, amplitude:22, period_ms:1920}),
+  summary:part3({hidden:true}),
+  new:part3({hover:[23,198,45],motion:1,amplitude:5,period_ms:600}),
+  'new-caption':part3({caption:'Explorer',font:3,font_percent:110,rotation:3}),
+  'new-icon':part3({picture:png,hover:[10,20,30]}),
+  'load-icon':part3({hidden:true}),
+  'quit-icon':part3({icon:13}),
+  'custom-1':part3({custom:1,caption:unsafeText,offset:[200,-17],font:2,group:12}),
+  'custom-64':part3({custom:2,picture:png,motion:2,amplitude:18,period_ms:800,group:12}),
+  'custom-9':part3({custom:1,caption:'Masqué',hidden:true}),
+  'custom-10':part3({custom:2,picture:'https://example.invalid/icon.png'}),
+  'custom-11':part3({custom:2,picture:'data:image/svg+xml;base64,AAAA'}),
+  'custom-65':part3({custom:1,caption:'Hors limite'}),
+}};
+const v3 = environment(async()=>({kind:'game-view',runtime_connected:true,game:{...game,menu_design:menuV3}}));
+await flush();
+const mainV3 = v3.main.find(node=>node.className?.includes('voyage-home'));
+assert.equal(mainV3.find(node=>node.className==='game-summary'),null);
+assert.equal(mainV3.find(node=>node.className==='game-presentation-logo').src,png);
+assert.equal(mainV3.style['--rose-picture'],`url("${png}")`);
+assert.equal(mainV3.style['--rose-motion'],'menu-sway');
+assert.equal(mainV3.style['--rose-period'],'1920ms');
+const newV3 = v3.doc.getElementById('launcher-new-game');
+assert.equal(newV3.textContent,'Explorer');
+assert.equal(newV3.style['--part-motion'],'menu-breathe');
+assert.equal(newV3.style['--part-hover'],'rgb(23,198,45)');
+assert.equal(newV3.children[0].children[0].src,png);
+assert.equal(newV3.children[1].style.fontFamily,'Consolas, monospace');
+assert.equal(v3.doc.getElementById('launcher-load').children.length,1);
+assert.equal(v3.doc.getElementById('launcher-quit').children[0].attrs['data-glyph'],'⚔');
+const layers = v3.main.children.filter(node=>node.className==='menu-decoration');
+assert.equal(layers.length,2);
+assert.equal(layers[0].textContent,unsafeText);
+assert.equal(layers[0].innerHTML,'');
+assert.equal(layers[0].style.position,'fixed');
+assert.equal(layers[0].style.transform,'translate(-50%,-50%) translate(20vw,-1.7vh) scale(1,1)');
+assert.equal(layers[1].tagName,'IMG');
+assert.equal(layers[1].src,png);
+assert.equal(layers[1].style['--part-motion'],'menu-float');
+assert.equal(layers[1].style['--part-amplitude'],'18');
+v3.location.hash='#reglages'; v3.fireHash();
+assert.equal(v3.main.find(node=>node.className==='menu-decoration'),null);
+console.log('PASS menu V3: visibility, fonts, motion, hover, local PNG and custom layers');
 const requests=[];
 let launchId=0;
 const env=environment(async (_name,{command})=>{
@@ -90,6 +216,10 @@ assert.equal(env.doc.getElementById('launcher-brand').textContent,unsafeText);
 assert.equal(env.main.find(node=>node.tagName==='H1').textContent,unsafeText);
 assert.equal(env.main.find(node=>node.tagName==='H1').innerHTML,'');
 assert.ok(env.doc.querySelectorAll('.main-nav a').find(link=>link.hash==='#multijoueur').hidden);
+assert.equal(env.doc.getElementById('launcher-continue').disabled, true);
+assert.equal(env.doc.getElementById('launcher-load').href, '#aventures');
+assert.equal(env.doc.getElementById('launcher-quit').attrs['aria-controls'], 'launcher-exit-dialog');
+assert.ok(!env.doc.getElementById('launcher-multiplayer'));
 let buttons=env.main.querySelectorAll('button'); assert.equal(buttons.length,3);
 env.main.fire('click',{target:buttons[0]}); await flush();
 assert.equal(requests.at(-1).kind,'request-entry-launch');
@@ -99,7 +229,11 @@ env.location.hash='#aventures'; env.fireHash();
 const select=env.main.find(node=>node.tagName==='SELECT'); assert.equal(select.children[1].textContent,'Crique'); select.selectedIndex=1;
 buttons=env.main.querySelectorAll('button'); env.main.fire('click',{target:buttons.find(button=>button.textContent==='Jouer cette carte')}); await flush();
 assert.equal(requests.at(-1).kind,'request-module-launch'); assert.equal(requests.at(-1).selection.area_id,'area-2');
-env.location.hash='#reglages'; env.fireHash(); assert.match(env.main.textContent,/ne sont pas encore appliqués/);
+env.location.hash='#reglages'; env.fireHash();
+assert.match(env.main.textContent,/réglages graphiques avec F2/);
+assert.match(env.main.textContent,/F11 change le mode d’affichage/);
+assert.match(env.main.textContent,/F3 ouvre les préférences de son, de sous-titres, de caméra et de commandes/);
+assert.doesNotMatch(env.main.textContent,/ne sont pas encore appliqués/);
 const failures=environment(async()=>({kind:'rejected',reason:'archive endommagée'})); await flush();
 assert.match(failures.main.textContent,/indisponible/); assert.match(failures.main.textContent,/archive endommagée/);
 assert.equal(failures.main.find(node=>node.tagName==='P' && node.attrs.role==='alert')!==null,true);
@@ -181,6 +315,7 @@ assert.equal(cooperative.doc.getElementById('cooperative-step').textContent,'1,2
 assert.equal(cooperative.doc.getElementById('cooperative-disk').textContent,'Indisponible');
 assert.equal(cooperative.doc.getElementById('cooperative-rtt').textContent,'Indisponible');
 assert.equal(cooperative.doc.getElementById('cooperative-save').textContent,'Il y a 5 s');
+assert.equal(cooperative.doc.getElementById('cooperative-uptime').textContent,'1 min 6 s');
 assert.deepEqual(serverPanel.dataset,{});
 assert.equal(serverPanel.attrs['aria-description'],undefined);
 assert.equal(cooperative.doc.getElementById('cooperative-timing-diagnostic').hidden,true);
@@ -717,6 +852,7 @@ assert.match(settingsPending.main.textContent,/Ouverture du jeu/);
 rejectAfterNavigation({kind:'launch-blocked',reason:'sauvegarde modifiée'}); await flush();
 assert.match(settingsPending.main.textContent,/sauvegarde modifiée/);
 assert.equal(settingsPending.doc.getElementById('standalone-launch-status').attrs.role,'status');
+assert.doesNotMatch(settingsPending.doc.getElementById('announcer').textContent, /sauvegarde modifiée/);
 const failedLaunch=environment(async (_name,{command})=>command.kind==='game-view'
   ? {kind:'game-view',runtime_connected:true,game:structuredClone(game)}
   : {kind:'launch-blocked',reason:'installation modifiée'});
@@ -827,7 +963,10 @@ const observed=environment(async (_name,{command})=>{
 });
 await flush(); observed.main.fire('click',{target:observed.main.querySelectorAll('button')[0]}); await flush();
 observed.location.hash='#reglages'; observed.fireHash();
+const liveStatus = observed.doc.getElementById('standalone-launch-status');
+const priorWrites = liveStatus.textWrites;
 observed.runTimer(); await flush();
+assert.equal(liveStatus.textWrites, priorWrites, 'Polling the same state must not repeat a live announcement');
 assert.match(observed.main.textContent,/Lancement demandé/); assert.equal(observedViews,1);
 observed.runTimer(); await flush();
 assert.match(observed.main.textContent,/arrêté avec une erreur/); assert.equal(observedViews,2);
@@ -1111,3 +1250,41 @@ const freshCampaign = capacityCommands.findLast(command => command.kind === 'hos
 assert.equal(freshCampaign?.player_count, 8);
 assert.equal(freshCampaign?.new_campaign, true);
 console.log('PASS generic launcher contract fixture; no real UI observed');
+
+// Vérifie les libellés accessibles transmis par le catalogue natif, sans traduire les noms auteur.
+const englishGame=structuredClone(game);
+englishGame.language='en';
+englishGame.ui={'launcher.play':'Play','launcher.resume':'Resume','launcher.ready':'Ready to play.','launcher.refresh':'Refresh','launcher.saved':'A save exists. Choose Resume to preserve your progress.'};
+englishGame.modules[0].zones[0].resume={status:'ready',saved_hash:saveHash};
+const englishLauncher=environment(async (_name,{command})=>command.kind==='game-view'?{kind:'game-view',runtime_connected:true,game:englishGame}:{kind:'rejected',reason:'refus'});
+await flush();
+assert.equal(englishLauncher.doc.documentElement.lang,'en');
+assert.ok(englishLauncher.main.querySelectorAll('button').some(b=>b.textContent==='Resume'));
+assert.match(englishLauncher.main.textContent,/A save exists/);
+assert.ok(englishLauncher.main.textContent.includes(unsafeText));
+console.log('PASS launcher localized accessible labels; DOM mock only');
+
+
+const namedSave = structuredClone(englishGame);
+namedSave.language = 'EN-us';
+namedSave.preference_error = '$& · $1 · {area}';
+namedSave.ui['launcher.saved_area'] = 'Resume in {area}.';
+namedSave.ui['launcher.preferences_error'] = 'Cannot load settings. {detail}';
+namedSave.modules[0].zones[0].resident_area_id = second.area_id;
+namedSave.modules[0].zones[1].name = "Port $& {area} $' <nom>";
+delete namedSave.ui['launcher.resume'];
+namedSave.ui['launcher.refresh'] = '   ';
+const longPlayLabel = 'Play ' + 'the next chapter '.repeat(24) + 'now';
+namedSave.ui['launcher.play'] = longPlayLabel;
+const namedLauncher = environment(async (_name, {command}) => command.kind === 'game-view'
+  ? {kind:'game-view', runtime_connected:true, game:namedSave}
+  : {kind:'rejected', reason:'refus'});
+await flush();
+assert.equal(namedLauncher.doc.documentElement.lang, 'en');
+assert.ok(namedLauncher.main.textContent.includes("Resume in Port $& {area} $' <nom>."));
+assert.ok(namedLauncher.main.textContent.includes('Cannot load settings. $& · $1 · {area}'));
+assert.ok(namedLauncher.main.querySelectorAll('button').some(b => b.textContent === 'Reprendre'));
+assert.ok(!namedLauncher.main.textContent.includes('launcher.resume'));
+assert.equal(namedLauncher.doc.getElementById('refresh-game').textContent, 'Actualiser');
+assert.ok(namedLauncher.main.querySelectorAll('button').some(b => b.textContent === longPlayLabel));
+console.log('PASS literal game names, diagnostic arguments and fallback action');

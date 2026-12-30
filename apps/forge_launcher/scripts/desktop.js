@@ -34,14 +34,18 @@
     exitDialog.close();
     if (previousFocus?.isConnected) previousFocus.focus();
   }
+  function requestExit(focusOrigin) {
+    if (closing || exitDialog.open) return;
+    previousFocus = focusOrigin || document.activeElement;
+    exitError.textContent = '';
+    exitDialog.showModal();
+    exitCancel.focus();
+  }
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.repeat) return;
     event.preventDefault();
     if (exitDialog.open) { cancelExit(); return; }
-    previousFocus = document.activeElement;
-    exitError.textContent = '';
-    exitDialog.showModal();
-    exitCancel.focus();
+    requestExit();
   });
   exitDialog.addEventListener('cancel', event => { event.preventDefault(); cancelExit(); });
   exitCancel.addEventListener('click', cancelExit);
@@ -93,13 +97,14 @@
       : zone.pending_resume === false && zone.resume.status === 'absent');
   }
 
-  function resumeDescription(zone) {
-    if (!zone) return 'Cette carte est indisponible.';
+  function localized(ui, key, fallback) { return typeof ui?.[key] === 'string' && ui[key].trim() ? ui[key] : fallback; }
+  function resumeDescription(zone, ui = {}) {
+    if (!zone) return localized(ui, 'launcher.map_missing', 'Cette carte est indisponible.');
     if (zone.pending_resume === null) return zone.resume.status === 'unavailable'
-      ? zone.resume.reason : 'Impossible de vérifier la demande de reprise.';
-    if (zone.pending_resume && zone.resume.status !== 'ready') return 'Une reprise est en attente mais sa sauvegarde est indisponible.';
-    if (zone.pending_resume) return 'Une reprise est en attente. Choisissez Reprendre.';
-    if (zone.resume.status === 'ready') return 'Une sauvegarde existe. Choisissez Reprendre pour préserver votre progression.';
+      ? zone.resume.reason : localized(ui, 'launcher.pending_unknown', 'Impossible de vérifier la demande de reprise.');
+    if (zone.pending_resume && zone.resume.status !== 'ready') return localized(ui, 'launcher.pending_missing', 'Une reprise est en attente mais sa sauvegarde est indisponible.');
+    if (zone.pending_resume) return localized(ui, 'launcher.pending', 'Une reprise est en attente. Choisissez Reprendre.');
+    if (zone.resume.status === 'ready') return localized(ui, 'launcher.saved', 'Une sauvegarde existe. Choisissez Reprendre pour préserver votre progression.');
     if (zone.resume.status === 'unavailable') return zone.resume.reason;
     return '';
   }
@@ -117,6 +122,7 @@
     let launching = false;
     let trackedLaunch = null;
     let game = null;
+    const tr = (key, fallback) => localized(game?.ui, key, fallback);
     let problem = '';
     let loading = false;
     let generation = 0;
@@ -155,16 +161,16 @@
     // The slot and its reviewed hash stay with the starting map. The resident
     // map is display-only, and must belong to that same admitted module.
     function soloResumeDescription(zone) {
-      if (!zone?.resident_area_id || !canLaunchZone(zone, true)) return resumeDescription(zone);
+      if (!zone?.resident_area_id || !canLaunchZone(zone, true)) return resumeDescription(zone, game?.ui);
       const source = game.modules.find(module => module.zones.includes(zone));
       const matches = source?.zones.filter(candidate =>
         candidate.selection.module_id === zone.selection.module_id &&
         candidate.selection.area_id === zone.resident_area_id);
       const name = matches?.length === 1 ? matches[0].name?.trim() : '';
-      if (!name) return resumeDescription(zone);
+      if (!name) return resumeDescription(zone, game?.ui);
       return zone.pending_resume
-        ? `Une reprise est en attente sur « ${name} ». Choisissez Reprendre.`
-        : `Dernière sauvegarde : « ${name} ». Choisissez Reprendre pour continuer.`;
+        ? tr('launcher.pending_area', 'Une reprise est en attente sur « {area} ». Choisissez Reprendre.').replace('{area}', () => name)
+        : tr('launcher.saved_area', 'Dernière sauvegarde : « {area} ». Choisissez Reprendre pour continuer.').replace('{area}', () => name);
     }
 
     function zoneFor(choice) {
@@ -184,7 +190,147 @@
         control.hidden = resume && zone?.resume.status !== 'ready';
         control.disabled = launching || legacyBusy || trackedLaunch !== null || !canLaunchZone(zone, resume);
       }
+      const newGame = main.querySelector('#launcher-new-game');
+      const continueGame = main.querySelector('#launcher-continue');
+      if (newGame && continueGame) {
+        const entry = entryZone();
+        const canContinue = !!entry && entry.pending_resume !== null && entry.resume.status === 'ready';
+        for (const [control, primary] of [[newGame, !canContinue], [continueGame, canContinue]]) {
+          const classes = String(control.className || '').split(/\s+/).filter(name => name && name !== 'primary');
+          if (primary) classes.push('primary');
+          control.className = classes.join(' ');
+        }
+      }
       showCoopStatus();
+    }
+
+    // Keep this order aligned with the Studio's 16 illustrated menu symbols.
+    const menuGlyphs = ['➤', '✦', '⚓', '♟♟', '⚙', '⏻', '✧', '★', '✚', '◆', '❖', '☀', '☽', '⚔', '♛', '✉'];
+    const menuCommands = ['new', 'resume', 'load', 'multiplayer', 'settings', 'quit'];
+    const menuFonts = ['', 'system-ui, sans-serif', 'Georgia, serif', 'Consolas, monospace'];
+    function menuCaption(part, fallback) {
+      return (part?.version === 2 || part?.version === 3) && typeof part.caption === 'string'
+        ? part.caption.trim() || fallback : fallback;
+    }
+
+    // Dimensions and PNG bytes are checked by the project reader. Keep image
+    // sources local to the project, even in a disconnected launcher preview.
+    function menuPicture(part) {
+      const source = part?.picture;
+      return part?.version === 3 && typeof source === 'string' &&
+        source.length <= 22 + Math.ceil(262144 / 3) * 4 &&
+        /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(source) ? source : null;
+    }
+
+    function menuHidden(part) {
+      return part?.version === 3 && part.hidden === true;
+    }
+
+    function menuMotion(node, part, rose) {
+      const names = ['', 'menu-breathe', 'menu-float', 'menu-sway'];
+      if (!names[part.motion] || !part.amplitude) return;
+      const amplitude = Math.min(30, Math.max(0, part.amplitude));
+      const period = Math.min(10000, Math.max(400, part.period_ms ?? 2000));
+      const prefix = rose ? '--rose-' : '--part-';
+      node.style.setProperty(prefix + 'motion', names[part.motion]);
+      node.style.setProperty(prefix + 'period', period + 'ms');
+      node.style.setProperty(prefix + 'amplitude', String(amplitude));
+      node.setAttribute(rose ? 'data-moving-rose' : 'data-moving', 'true');
+    }
+
+    function styleMenuPart(node, part, {rose = false, free = false} = {}) {
+      if (!node || ![1, 2, 3].includes(part?.version)) return;
+      const [dx, dy] = part.offset ?? [0, 0];
+      const [sx, sy] = part.size ?? [100, 100];
+      const v2 = part.version >= 2;
+      const rotation = v2 && part.rotation ? ` rotate(${part.rotation}deg)` : '';
+      const center = free ? 'translate(-50%,-50%) ' : '';
+      const transform = `${center}translate(${dx / 10}vw,${dy / 10}vh)${rotation} scale(${sx / 100},${sy / 100})`;
+      const color = part.tint ? 'rgb(' + part.tint.join(',') + ')' : null;
+      const opacity = String((v2 ? part.opacity ?? 100 : 100) / 100);
+      if (part.version === 3) {
+        menuMotion(node, part, rose);
+        if (!rose && menuFonts[part.font]) node.style.fontFamily = menuFonts[part.font];
+        if (part.hover && !free) {
+          node.style.setProperty(rose ? '--rose-hover' : '--part-hover', 'rgb(' + part.hover.join(',') + ')');
+          node.setAttribute(rose ? 'data-rose-hover' : 'data-part-hover', 'true');
+        }
+      }
+      if (rose) {
+        const picture = menuPicture(part);
+        if (picture) {
+          node.setAttribute('data-rose-picture', 'true');
+          node.style.setProperty('--rose-picture', `url("${picture}")`);
+        }
+        if (menuHidden(part)) node.setAttribute('data-hide-rose', 'true');
+        node.style.setProperty('--rose-transform', transform);
+        node.style.setProperty('--rose-layer', String(part.layer ?? 0));
+        node.style.setProperty('--rose-opacity', opacity);
+        if (color) node.style.setProperty('--rose-color', color);
+        if (v2 && part.shadow) node.style.setProperty('--rose-shadow', 'drop-shadow(0 3px 4px #000)');
+        return;
+      }
+      node.style.position = free ? 'fixed' : 'relative';
+      node.style.transform = transform;
+      node.style.zIndex = String(part.layer ?? 0);
+      if (color) node.style.color = color;
+      if (v2) {
+        node.style.opacity = opacity;
+        if (part.font_percent) node.style.setProperty('--part-font', String(part.font_percent / 100));
+        if (part.shadow) node.style.textShadow = '0 2px 4px #000, 0 0 1px #000';
+      }
+    }
+
+    function appendMenuDecoration(id, part) {
+      if (part?.version !== 3 || menuHidden(part)) return;
+      let node;
+      if (part.custom === 1 && menuCaption(part, '')) {
+        node = appendText(main, 'span', part.caption, 'menu-decoration');
+      } else if (part.custom === 2 && menuPicture(part)) {
+        node = document.createElement('img');
+        node.className = 'menu-decoration';
+        node.alt = '';
+        node.src = part.picture;
+        main.append(node);
+      } else {
+        return;
+      }
+      node.setAttribute('data-decoration', id);
+      styleMenuPart(node, part, {free:true});
+    }
+
+    function decorateMenu(theme, elements) {
+      const parts = theme?.parts ?? {};
+      // Icons are decorative children, captions supply the accessible name.
+      // Only their existing button or link participates in keyboard navigation.
+      menuCommands.forEach((key, index) => {
+        const control = elements[key];
+        if (!control) return;
+        const label = menuCaption(parts[key + '-caption'], control.textContent);
+        control.textContent = '';
+        const icon = parts[key + '-icon'];
+        if (theme?.show_art !== false && !menuHidden(icon)) {
+          const glyph = (icon?.version === 2 || icon?.version === 3) && Number.isInteger(icon.icon) ? icon.icon : index;
+          const symbol = appendText(control, 'span', '', 'menu-symbol');
+          symbol.setAttribute('aria-hidden', 'true');
+          const picture = menuPicture(icon);
+          if (picture) {
+            const image = document.createElement('img');
+            image.src = picture;
+            image.alt = '';
+            symbol.append(image);
+          } else {
+            symbol.setAttribute('data-glyph', menuGlyphs[glyph] ?? menuGlyphs[index]);
+          }
+          elements[key + '-icon'] = symbol;
+        }
+        elements[key + '-caption'] = appendText(control, 'span', label, 'menu-caption');
+      });
+      for (const [id, node] of Object.entries(elements)) styleMenuPart(node, parts[id]);
+      if (theme?.show_art !== false) styleMenuPart(elements.panel, parts.compass, {rose:true});
+      for (const [id, part] of Object.entries(parts)) {
+        if (/^custom-(?:[1-9]|[1-5]\d|6[0-4])$/.test(id)) appendMenuDecoration(id, part);
+      }
     }
 
     function button(parent, text, className) {
@@ -193,12 +339,19 @@
       return result;
     }
 
+    function menuLink(parent, text, href, className = 'button') {
+      const result = appendText(parent, 'a', text, className);
+      result.href = href;
+      return result;
+    }
+
     function setLaunchStatus(message) {
       if (message === launchStatus) return;
       launchStatus = message;
       const status = document.getElementById('standalone-launch-status');
-      if (status) status.textContent = message;
-      statusText.textContent = message;
+      // A visible live region already announces its own text change.
+      const region = status || statusText;
+      if (region && region.textContent !== message) region.textContent = message;
     }
 
     function scheduleLaunchObservation(launchId, delay = 2000) {
@@ -261,6 +414,7 @@
         return;
       }
       if (!game) {
+        panel.setAttribute('aria-busy', String(loading));
         appendText(panel, 'h1', 'Votre jeu');
         const status = appendText(panel, 'p', loading
           ? 'Vérification du jeu installé…'
@@ -310,8 +464,8 @@
       }
       if (page === 'reglages') {
         appendText(panel, 'h1', 'Réglages');
-        appendText(panel, 'p', 'La qualité graphique se règle dans le jeu avec F2.');
-        appendText(panel, 'p', 'Les réglages audio, d’affichage et d’accessibilité ne sont pas encore appliqués depuis ce launcher.');
+        appendText(panel, 'p', 'En jeu, ouvrez les réglages graphiques avec F2. F11 change le mode d’affichage.');
+        appendText(panel, 'p', 'F3 ouvre les préférences de son, de sous-titres, de caméra et de commandes.');
         renderLegacySave(panel);
         renderRollback(panel);
         renderUninstall(panel);
@@ -322,35 +476,88 @@
         }
         return;
       }
-      appendText(panel, 'h1', page === 'accueil' ? game.title : 'Jouer');
-      if (page === 'accueil' && raster(visuals.logo)) {
-        const logo = document.createElement('img');
-        logo.src = visuals.logo;
+      const home = page === 'accueil';
+      const theme = game.menu_design;
+      if (home) {
+        panel.className = theme?.show_art === false ? 'utility voyage-home' : 'utility voyage-home with-compass';
+        if (theme && panel.style?.setProperty) {
+          panel.style.setProperty('--menu-accent', 'rgb(' + theme.accent.join(',') + ')');
+          panel.style.setProperty('--menu-measure', 'clamp(300px,' + (theme.width_percent * 0.26) + 'vw,1160px)');
+        }
+        if (theme?.title?.trim()) appendText(panel, 'p', game.title, 'game-signature');
+      }
+      const title = appendText(panel, 'h1', home
+        ? menuCaption(theme?.parts?.title, theme?.title?.trim() || game.title)
+        : tr('launcher.load', 'Charger une partie'));
+      if (!home) {
+        menuLink(panel, tr('launcher.main_menu', 'Menu principal'), '#accueil', 'back-results').id = 'launcher-main-menu-link';
+        appendText(panel, 'p', tr('launcher.load_help', 'Choisissez une carte et une sauvegarde compatible.'));
+      }
+      let logo;
+      const logoSource = menuPicture(theme?.parts?.logo) ?? visuals.logo;
+      if (home && !menuHidden(theme?.parts?.logo) && raster(logoSource)) {
+        logo = document.createElement('img');
+        logo.src = logoSource;
         logo.alt = `Logo de ${game.title}`;
         logo.className = 'game-presentation-logo';
         panel.prepend(logo);
       }
-      if (page === 'accueil' && game.summary) appendText(panel, 'p', game.summary);
-      const start = button(panel, game.local_cooperative ? 'Jouer en solo' : 'Jouer', 'button primary');
+      const description = home && !menuHidden(theme?.parts?.summary) && menuCaption(theme?.parts?.summary, game.summary);
+      const summary = description ? appendText(panel, 'p', description, 'game-summary') : null;
+      const menu = home ? appendText(panel, 'nav', '', 'main-menu') : panel;
+      if (home) menu.setAttribute('aria-label', tr('launcher.main_menu', 'Menu principal'));
+      const startLabel = game.local_cooperative
+        ? tr('launcher.play_solo', 'Jouer en solo')
+        : tr('launcher.new_game', tr('launcher.play', 'Nouvelle partie'));
+      const start = button(menu, startLabel, 'button primary');
+      start.id = 'launcher-new-game';
       selections.set(start, null);
-      const resumeEntry = button(panel, 'Reprendre', 'button');
+      const resumeLabel = tr('launcher.continue', tr('launcher.resume', 'Reprendre'));
+      const resumeEntry = button(menu, resumeLabel, 'button');
+      resumeEntry.id = 'launcher-continue';
       selections.set(resumeEntry, {resume: true});
+      if (home) {
+        menuLink(menu, tr('launcher.load', 'Charger une partie'), '#aventures', 'button menu-link').id = 'launcher-load';
+        if (game.local_cooperative) {
+          menuLink(menu, tr('launcher.multiplayer', 'Multijoueur'), '#multijoueur', 'button menu-link').id = 'launcher-multiplayer';
+        }
+        menuLink(menu, tr('launcher.settings', 'Paramètres'), '#reglages', 'button menu-link').id = 'launcher-settings';
+        const quit = menuLink(menu, tr('launcher.quit', 'Quitter'), '#quitter', 'button menu-link');
+        quit.id = 'launcher-quit';
+        quit.setAttribute('role', 'button');
+        quit.setAttribute('aria-haspopup', 'dialog');
+        quit.setAttribute('aria-controls', 'launcher-exit-dialog');
+        quit.addEventListener('keydown', event => {
+          if (event.key !== ' ' || event.repeat) return;
+          event.preventDefault?.();
+          requestExit(quit);
+        });
+      }
+      if (game.preference_error) { const warning = appendText(panel, 'p', tr('launcher.preferences_error', 'Préférences joueur illisibles : {detail}').replace('{detail}', () => game.preference_error)); warning.setAttribute('role', 'alert'); }
       const notice = soloResumeDescription(entryZone());
-      const status = appendText(panel, 'p', launchStatus === 'Prêt à jouer.' && notice ? notice : launchStatus);
+      const status = appendText(panel, 'p', launchStatus === 'Prêt à jouer.' ? (notice || tr('launcher.ready', 'Prêt à jouer.')) : launchStatus);
       status.setAttribute('role', 'status');
       status.id = 'standalone-launch-status';
+      start.setAttribute('aria-describedby', status.id);
+      resumeEntry.setAttribute('aria-describedby', status.id);
       if (notice && launchStatus !== 'Prêt à jouer.') {
         const entryNotice = appendText(panel, 'p', notice);
         entryNotice.setAttribute('role', 'status');
       }
-      const refreshButton = button(panel, 'Actualiser', 'button');
+      const refreshLabel = tr('launcher.refresh', 'Actualiser');
+      const refreshButton = button(panel, home ? menuCaption(theme?.parts?.refresh, refreshLabel) : refreshLabel, 'button');
       refreshButton.id = 'refresh-game';
       refreshButton.addEventListener('click', refreshOnDemand);
-      if (page === 'accueil') {
+      if (home) {
+        decorateMenu(theme, {
+          panel, title, summary, logo, new:start, resume:resumeEntry, status, refresh:refreshButton,
+          load:document.getElementById('launcher-load'), multiplayer:document.getElementById('launcher-multiplayer'),
+          settings:document.getElementById('launcher-settings'), quit:document.getElementById('launcher-quit')
+        });
         updateControls();
         return;
       }
-      appendText(panel, 'h2', 'Choisir une carte');
+      appendText(panel, 'h2', tr('launcher.choose_map', 'Choisir une carte'));
       const list = document.createElement('ul');
       list.className = 'utility-list';
       for (const module of game.modules) {
@@ -358,7 +565,7 @@
         appendText(item, 'h3', module.name);
         const field = document.createElement('div');
         field.className = 'setting';
-        const label = appendText(field, 'label', 'Carte');
+        const label = appendText(field, 'label', tr('launcher.map', 'Carte'));
         const select = document.createElement('select');
         select.id = `game-zone-${list.children.length}`;
         label.htmlFor = select.id;
@@ -371,9 +578,9 @@
         }
         field.append(select);
         item.append(field);
-        const play = button(item, game.local_cooperative ? 'Jouer cette carte en solo' : 'Jouer cette carte', 'button');
+        const play = button(item, game.local_cooperative ? tr('launcher.play_map_solo', 'Jouer cette carte en solo') : tr('launcher.play_map', 'Jouer cette carte'), 'button');
         selections.set(play, {module, select});
-        const resume = button(item, 'Reprendre cette carte', 'button');
+        const resume = button(item, tr('launcher.resume_map', 'Reprendre cette carte'), 'button');
         selections.set(resume, {module, select, resume: true});
         const saveStatus = appendText(item, 'p', soloResumeDescription(module.zones[select.selectedIndex]));
         saveStatus.setAttribute('role', 'status');
@@ -993,7 +1200,7 @@
       if (!choices.length) return;
       appendText(panel, 'h2', 'Ancienne sauvegarde');
       const field = appendText(panel, 'div', '', 'setting');
-      const label = appendText(field, 'label', 'Carte');
+      const label = appendText(field, 'label', tr('launcher.map', 'Carte'));
       const select = document.createElement('select');
       select.id = 'legacy-save-zone';
       label.htmlFor = select.id;
@@ -1196,6 +1403,7 @@
           throw new Error(response.reason || 'La vérification du jeu a échoué.');
         }
         game = response.game;
+        document.documentElement.lang = game.language?.toLowerCase().split('-')[0] === 'en' ? 'en' : 'fr';
         if (guestReturn && guestReturn.gameId !== game.game_id) guestReturn = null;
         legacyInstallationFound = response.legacy_installation_found === true;
         brand.textContent = game.title;
@@ -1224,12 +1432,19 @@
     }
 
     main.addEventListener('click', async event => {
+      const exitLink = event.target.closest('a');
+      if (exitLink?.id === 'launcher-quit') {
+        event.preventDefault?.();
+        requestExit(exitLink);
+        return;
+      }
       const target = event.target.closest('button');
       if (!target || !selections.has(target) || target.disabled || launching || rollbackBusy || uninstallBusy || legacyBusy) return;
       const choice = selections.get(target);
       const zone = zoneFor(choice);
       if (!zone) return;
       launching = true;
+      main.setAttribute('aria-busy', 'true');
       for (const control of main.querySelectorAll('button')) control.disabled = true;
       setLaunchStatus('Ouverture du jeu…');
       try {
@@ -1249,9 +1464,10 @@
         scheduleLaunchObservation(trackedLaunch);
       } catch (error) {
         zone.pending_resume = null;
-        setLaunchStatus(`Le jeu n’a pas pu démarrer : ${String(error)}. Actualisez avant de réessayer.`);
+        setLaunchStatus(tr('launcher.launch_error', 'Le jeu n’a pas pu démarrer : {detail}. Actualisez avant de réessayer.').replace('{detail}', () => String(error)));
       } finally {
         launching = false;
+        main.removeAttribute('aria-busy');
         updateControls();
       }
     });

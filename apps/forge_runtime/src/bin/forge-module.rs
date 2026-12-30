@@ -8,6 +8,12 @@
     )
 )]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--preview-interface")
+    {
+        return forge_runtime::module_game::preview_interface();
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--coop-zone-worker") {
         return forge_runtime::module_game::run_cooperative_zone_worker(args);

@@ -523,6 +523,18 @@ async fn export_module(
 }
 
 #[tauri::command]
+async fn preview_interface(request: String) -> Result<tauri::ipc::Response, String> {
+    if request.len() > 8 * 1024 * 1024 {
+        return Err("La disposition à prévisualiser est trop volumineuse.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        native_game_export::preview_interface(&request).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|error| format!("Aperçu interrompu : {error}"))?
+}
+
+#[tauri::command]
 async fn export_game(
     request: String,
     operation: Option<u32>,
@@ -965,6 +977,7 @@ fn main() -> Result<(), String> {
             import_module_package,
             export_module,
             export_game,
+            preview_interface,
             cancel_export,
             aurora_import::run_aurora_gameplay,
             read_asset_library,
@@ -1295,6 +1308,7 @@ mod tests {
             "import_module_package",
             "export_module",
             "export_game",
+            "preview_interface",
             "cancel_export",
             "read_asset_physics",
             "read_asset_particles",

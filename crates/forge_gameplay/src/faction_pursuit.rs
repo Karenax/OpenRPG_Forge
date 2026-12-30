@@ -67,6 +67,12 @@ pub struct PursuitMemory {
 }
 
 impl PursuitMemory {
+    /// Time left on the last direct sighting, without refreshing it.
+    #[must_use]
+    pub fn remaining(&self) -> Option<Duration> {
+        self.last_seen.map(|(_, _, remaining)| remaining)
+    }
+
     /// `visible` requires both a positive physical line of sight and in-range distance.
     /// The caller supplies simulation time, never elapsed wall-clock time.
     pub fn update(

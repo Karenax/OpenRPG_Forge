@@ -44,6 +44,18 @@ pub fn prepare_cooperative_party(
     if !(MIN_COOPERATIVE_PLAYERS..=MAX_COOPERATIVE_PLAYERS).contains(&player_count) {
         return Err("Une partie coopérative accepte de deux à huit joueurs.".into());
     }
+    if head
+        .corrections
+        .gameplay
+        .as_deref()
+        .and_then(|document| document.simulation.as_ref())
+        .is_some_and(|simulation| !simulation.player_followers.is_empty())
+    {
+        return Err(
+            "Le suivi du joueur est disponible en solo. Désactivez-le pour jouer en coopération."
+                .into(),
+        );
+    }
     let (terrain, _) = head.effective()?;
     let samples = terrain
         .sampled_source

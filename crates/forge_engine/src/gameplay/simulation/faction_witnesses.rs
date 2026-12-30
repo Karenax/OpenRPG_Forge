@@ -4,7 +4,7 @@ use bevy::prelude::Entity;
 use forge_core::EntityId;
 use forge_gameplay::{FactionWitnessObservation, GameAction, GameRequest, MAX_FACTION_WITNESSES};
 
-pub(super) fn collect(
+pub(in crate::gameplay) fn collect(
     runtime: &GameplayRuntime,
     context: &RapierContext,
     player_entity: Entity,

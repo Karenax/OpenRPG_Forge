@@ -52,6 +52,58 @@ pub(super) fn prepare(
 }
 
 impl PreparedOrigin {
+    /// The Studio stores payloads by digest. Party seats in the admitted runtime
+    /// use stable GLB paths, so recover a seat only for the exact imported model.
+    pub(super) fn restore_party_paths(
+        &self,
+        catalog: &mut super::GovernedImportCatalog,
+        payloads: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        for source in &self.module().assets {
+            let path = &source.file_path;
+            let Some(seat) = path
+                .strip_prefix("avatars/party-")
+                .and_then(|v| v.strip_suffix(".glb"))
+            else {
+                continue;
+            };
+            if seat.len() != 2 || !seat.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Some(index) = catalog
+                .assets
+                .iter()
+                .position(|a| a.id == source.asset_id && a.payload.sha256 == source.sha256)
+            else {
+                continue;
+            };
+            let old = catalog.assets[index].payload.path.clone();
+            if old == *path {
+                continue;
+            }
+            if payloads.contains_key(path) {
+                return Err("Party avatar path is already occupied".into());
+            }
+            let shared = catalog
+                .assets
+                .iter()
+                .enumerate()
+                .any(|(i, a)| i != index && a.payload.path == old);
+            let bytes = if shared {
+                payloads.get(&old).cloned()
+            } else {
+                payloads.remove(&old)
+            }
+            .ok_or("Missing imported party model")?;
+            if bytes_sha256(&bytes) != source.sha256 {
+                return Err("Imported party model digest changed".into());
+            }
+            payloads.insert(path.clone(), bytes);
+            catalog.assets[index].payload.path.clone_from(path);
+        }
+        Ok(())
+    }
+
     pub(super) fn module(&self) -> &forge_project::module_package::ModulePackageManifest {
         &self.documents.module
     }

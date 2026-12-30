@@ -8,7 +8,7 @@ Lecture du checkout partagé Rust, base 821c47c2, changements locaux inclus. Les
 
 | Axe | Résultat recherché | Condition de décision |
 | --- | --- | --- |
-| Coopération | Faire vivre une partie privée à plusieurs sur le jeu exporté. | Résoudre en priorité les désaccords d’état, les pertes de progression et les blocages de connexion. Décision de clôture sur le protocole complet de la Gate 8. |
+| Coopération | Faire vivre une partie privée à plusieurs sur le jeu exporté. | Résoudre en priorité les désaccords d’état, les pertes de progression et les blocages de connexion. Gate 8 close sur dérogation le 29 décembre 2026. Quatre contrôles reportés, dont les essais Internet entre amis quand le jeu sera prêt. |
 | Continuité | Préserver le travail d’un auteur du projet à la livraison. | Protéger les parcours touchés par le jalon actif. Étendre le travail transversal selon les autorisations propres à chaque chantier. |
 | Extension | Réutiliser les acquis dans d’autres jeux et enrichir la création. | Sur décision distincte, prouver la reproductibilité et comparer les gains avant d’étendre le périmètre. |
 
@@ -273,6 +273,8 @@ Les axes indiquent le rattachement principal d’un domaine. Ils ne placent pas 
 
 **Indicateurs** · Zéro perte ou duplication d’effet confirmé. Suivre durée, taille et taux de reprise par couple de versions.
 
+**Décision du 28 décembre 2026** · [SAV-34](ACTIONS_FORGE.md#cloture-154) limite la garantie aux formats de parties courants. Plusieurs versions sont encore écrites selon le contenu. Conserver leurs lecteurs et distinguer les archives de projets et de zones.
+
 **Simplification** · Ne retirer un lecteur historique qu’après décision de compatibilité et essai de migration sur copie préservée.
 
 **Liens** · [RES](#res) · [SOC](#soc) · [LIV](#liv) · [REC](#rec) · [Référence — Campagne](../evidence/gate8/GATE8_PROGRESS_20261118.md)
@@ -400,7 +402,7 @@ Le tableau assure le passage des anciennes catégories aux domaines. Le [niveau 
 | [Bibliothèque](../ASSET_STORAGE_POLICY.md) et [révisions](../ADR/ADR-0067-consolidated-owner-model-revisions.md) | BIB, SOC | Contrôler l’intégrité avant mutualisation et l’index après modification. Distinguer une validation sur bibliothèque synthétique d’une publication réelle. |
 | [Refonte proposée](../design/PLAN_REFONTE_STUDIO_20261212.md) et [audit de sécurité](../../Preuves-et-analyses/rapports/suivi-corrections-securite-20261202.md) | STU, UX, QUA | Couvrir accès, sélection, documents, modèles, lancement, export et accessibilité. H1 et H2 restent des risques acceptés le 2 décembre. Ne pas les déclarer corrigés ni réintroduire les travaux écartés. |
 
-### Coopération · lecture du jalon actif
+### Coopération · critères pour les essais reportés
 
 | Décision à éclairer | Références | Preuve à réunir sur le jeu exporté |
 | --- | --- | --- |

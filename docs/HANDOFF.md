@@ -1,6 +1,12 @@
 # Reprendre OpenRPG Forge hors Codex
 
-## Avancement au 27 décembre 2026
+## Reprise au 30 décembre 2026
+
+**Gate 8 close sur dérogation de Fred le 29 décembre 2026.** Sur 48 actions, 44 sont vérifiées et quatre sont reportées. Fred testera la coopération avec ses amis quand le jeu sera prêt. La qualification Internet reste à établir. [Détail des réserves](evidence/gate8/GATE8_PROGRESS_20261118.md). Les [154 autres actions](planning/ACTIONS_FORGE.md#cloture-154) sont closes. La [Gate 8 bis](planning/RESPONSABILITES_TIDEWATER.md#cloture-g8b) est close avec réserves. La [Gate 9](planning/GATE9_TIDEWATER_PREPARATION.md#demarrage-g9) est ouverte. **Développement en pause à la demande de Fred.** Attendre sa demande de reprise avant de poursuivre au-delà du relevé de la jetée. La Gate 10 est en préparation.
+
+**Interfaces · Tidewater privé 1.2.13.** Ouvrir la carte de départ dans le Studio puis suivre le [guide d’édition](design/tidewater/README.md#modifier-les-écrans-dans-le-studio). Le [bilan des 34 écrans](planning/RESPONSABILITES_TIDEWATER.md#avancement-studio) indique les contrôles réalisés et les preuves locales. Consulter le [bilan ciblé](planning/RESPONSABILITES_TIDEWATER.md#criteres-g8b) avant tout nouvel essai. Les contrôles du Sceau sont déjà consignés, ainsi que l’annulation et le rétablissement sur un second module.
+
+## Historique au 27 décembre 2026
 
 Le [registre des actions](planning/ACTIONS_FORGE.md) recense 202 actions, dont 117 vérifiées. Les 32 arbitrages ont été rendus.
 
@@ -242,11 +248,11 @@ commandes du joueur. Vérifier que les deux fenêtres affichent au moins
 deux joueurs connectés avant de tester la réplication du mouvement.
 [Résultat de l’essai LAN](evidence/gate8/GATE8_PROGRESS_20261118.md#lot-80--admission-de-tidewater-sur-deux-pc-du-même-réseau).
 
-**Gate 9 planifiée, non ouverte — 7 novembre.** Tidewater doit être un jeu créé
+**Gate 9 ouverte administrativement le 30 décembre 2026, exécution suspendue.** Tidewater doit être un jeu créé
 avec Studio, reposant sur des capacités génériques de l'éditeur et du moteur,
 reproductibles dans d'autres jeux. L'inventaire et les critères R9-01 à R9-06
 figurent dans la [roadmap](planning/MIGRATION_ROADMAP.md#gate-9--tidewater-reproductible-par-les-capacités-communes).
-Cette décision ne lance pas la gate et ne change pas les verdicts de Gate 7.
+Les verdicts de Gate 7 restent inchangés.
 
 <a id="gate-7-etat-courant"></a>
 

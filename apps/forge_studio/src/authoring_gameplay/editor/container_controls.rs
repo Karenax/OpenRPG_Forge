@@ -25,6 +25,7 @@ pub(super) fn ContainerControls(
     };
     let capacity = RwSignal::new("6".to_owned());
     let key = RwSignal::new(String::new());
+    let corpse = RwSignal::new(String::new());
     let item = RwSignal::new(String::new());
     let quantity = RwSignal::new("1".to_owned());
     let contents = RwSignal::new(BTreeMap::<EntityId, u32>::new());
@@ -40,9 +41,19 @@ pub(super) fn ContainerControls(
             super::draft::Field::new(capacity),
             super::draft::Field::new(contents),
             super::draft::Field::new(key),
+            super::draft::Field::new(corpse),
             super::draft::Field::new(filters),
         ],
         move || {
+            corpse.set(
+                document()
+                    .and_then(|d| {
+                        id(&selected.get())
+                            .ok()
+                            .and_then(|object| d.corpse_source(object))
+                    })
+                    .map_or_else(String::new, |actor| actor.to_string()),
+            );
             if let Some(definition) = document().and_then(|d| {
                 id(&selected.get())
                     .ok()
@@ -89,6 +100,11 @@ pub(super) fn ContainerControls(
                         {move ||document().map(|d|d.items.into_iter().map(|i|view!{<option value=i.id.to_string()>{i.name}</option>}).collect_view())}
                     </select></label>
                     <p>"Une clé choisie rend le conteneur verrouillé au début de la partie. La clé doit être possédée pour ouvrir ou verrouiller ; elle n’est pas consommée."</p>
+                    <label>"Dépouille associée"<select prop:value=move ||corpse.get() on:change=move |e|corpse.set(event_target_value(&e))>
+                        <option value="">"Aucune : coffre ordinaire"</option>
+                        {move ||document().map(|d|d.actors.into_iter().map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}
+                    </select></label>
+                    <p>"Une dépouille n’est accessible qu’après le décès confirmé de ce personnage. La mise hors de combat ne suffit pas."</p>
                     <label>"Objet d’inventaire à préparer"<select prop:value=move ||item.get() on:change=move |e|item.set(event_target_value(&e))>
                         <option value="">"Choisir dans le catalogue"</option>
                         {move ||document().map(|d|d.items.into_iter().map(|i|view!{<option value=i.id.to_string()>{format!("{} · pile max. {}",i.name,i.max_stack)}</option>}).collect_view())}
@@ -119,7 +135,8 @@ pub(super) fn ContainerControls(
                             })/>{item.name}</label>}
                         }).collect_view())}
                     </details>
-                    <p>"Ces champs préparent un candidat. Examiner puis appliquer pour enregistrer dans l’historique. Modifier le contenu initial, le filtre ou la clé peut rendre une sauvegarde de partie incompatible."</p>
+                    <p>"Examinez puis appliquez pour enregistrer dans l’historique."</p>
+                    <p>"Modifier le contenu initial, le filtre ou la clé peut rendre une sauvegarde incompatible."</p>
                     <button on:click=move |_|definition_send.run(edit(state.get_untracked(),move |_,source| {
                         let definition = ContainerDefinition {
                             capacity_units: capacity.get_untracked().trim().parse().map_err(|_|"La capacité doit être un entier positif ou nul.".to_owned())?,
@@ -127,6 +144,14 @@ pub(super) fn ContainerControls(
                             key: if key.get_untracked().is_empty() {None} else {Some(id(&key.get_untracked())?)},
                         };
                         *source = source.with_container_definition(id(&selected.get_untracked())?,definition).map_err(|e|e.to_string())?;
+                        let object = id(&selected.get_untracked())?;
+                        let corpse = corpse.get_untracked();
+                        if !corpse.is_empty() || source.simulation.as_ref().is_some_and(|s| s.corpse_sources.contains_key(&object)) {
+                            let mut simulation = source.simulation.clone().unwrap_or_default();
+                            if corpse.is_empty() { simulation.corpse_sources.remove(&object); }
+                            else { simulation.corpse_sources.insert(object, id(&corpse)?); }
+                            *source = source.with_simulation_definition(Some(simulation)).map_err(|e|e.to_string())?;
+                        }
                         Ok(())
                     }))>"Examiner le conteneur et son contenu initial"</button>
                 </fieldset>

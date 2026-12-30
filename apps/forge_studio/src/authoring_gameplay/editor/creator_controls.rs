@@ -1,9 +1,16 @@
 //! The normal gameplay preview command owns all changes from these controls.
 use super::{Edit, edit};
+include!("creator_controls/interface.rs");
+include!("creator_controls/reputation.rs");
+include!("creator_controls/character.rs");
 use forge_gameplay::{CreatorSurface, GameplayCapability, GameplayDocument};
 use forge_project::authoring::{AuthoringRequest, AuthoringState};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
+
+fn is_managed(state: Option<AuthoringState>) -> bool {
+    state.is_some_and(|state| state.module_creator_context.is_some())
+}
 
 #[component]
 pub(super) fn CreatorControls(
@@ -56,11 +63,7 @@ pub(super) fn CreatorControls(
     let disabled = move || {
         busy.get() || document().is_none() || state.get().is_some_and(|s| s.playtest_hash.is_some())
     };
-    let managed = move || {
-        state
-            .get()
-            .is_some_and(|s| s.module_creator_context.is_some())
-    };
+    let managed = move || is_managed(state.get());
     view! {
         <Show when=move ||document().is_some()>
             <details class="creator-configuration"><summary>{move || if managed() {"Surfaces et capacités du module"} else {"Surfaces et capacités de la carte"}}</summary>
@@ -111,6 +114,9 @@ pub(super) fn CreatorControls(
                 </fieldset>
             </details>
             <RulesControls state=state busy=busy send=send/>
+            <InterfaceControls state=state busy=busy send=send/>
+            <ReputationControls state=state busy=busy send=send/>
+            <CharacterCreationControls state=state busy=busy send=send/>
         </Show>
     }
 }
@@ -214,6 +220,27 @@ fn RulesControls(
                 </details>
             </Show>
     }
+}
+
+/// The simulation clock is a capability. Enabling it does not expose a hidden editor.
+pub(super) fn preview_clock(state: Option<AuthoringState>) -> Edit {
+    creator_edit(state, |source| {
+        let mut config = source.creator_configuration();
+        if config
+            .required_capabilities
+            .contains(&GameplayCapability::Calendar)
+        {
+            return Err("Le calendrier est déjà actif.".into());
+        }
+        config
+            .required_capabilities
+            .push(GameplayCapability::Calendar);
+        config.required_capabilities.sort_unstable();
+        *source = source
+            .with_creator_configuration(config)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
 }
 
 fn creator_edit(

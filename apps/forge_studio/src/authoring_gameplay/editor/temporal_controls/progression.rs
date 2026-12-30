@@ -44,8 +44,7 @@ impl Fields {
             }
             if thresholds.len() + 1 > MAX_RANKS {
                 return Err(format!(
-                    "Seuils d’expérience : prévoir au plus {} rangs.",
-                    MAX_RANKS
+                    "Seuils d’expérience : prévoir au plus {MAX_RANKS} rangs."
                 ));
             }
             let progression =

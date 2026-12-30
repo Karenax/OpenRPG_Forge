@@ -6,6 +6,7 @@ mod actions;
 mod audio;
 mod blueprints;
 mod campaign_inventory;
+mod character_creation;
 mod cinematic_ledger;
 mod cinematic_runtime;
 mod cinematic_validation;
@@ -42,6 +43,7 @@ mod script_runtime;
 mod script_validation;
 mod scripts;
 mod simulation;
+mod standard_character;
 mod temporal;
 mod temporal_clock;
 mod temporal_edit;
@@ -54,13 +56,18 @@ mod village;
 mod village_memory;
 mod village_response;
 mod village_stock;
+mod workshop;
 
 pub use actions::{DialogueOption, DialogueView};
 pub use audio::*;
 pub use blueprints::*;
 pub use campaign_inventory::CampaignInventoryTransfer;
+pub use character_creation::*;
 pub use cinematics::*;
-pub use containers::{ContainerDefinition, ContainerState, MAX_INVENTORY_UNITS, TransferDirection};
+pub use containers::{
+    ContainerContentItem, ContainerContentView, ContainerDefinition, ContainerState,
+    MAX_INVENTORY_UNITS, TransferDirection,
+};
 pub use creator::*;
 pub use dialogue_diagnostics::{
     DialogueDiagnostic, DialogueDiagnosticKind, analyze_dialogue, analyze_dialogue_in,
@@ -90,12 +97,14 @@ pub use scripts::{
     ScriptInstruction, ScriptOperation, ScriptPermissions, ScriptingDefinition,
 };
 pub use simulation::*;
+pub use standard_character::standard_character_profile;
 pub use temporal::*;
 pub use trade_runtime::*;
 pub use village::*;
 pub use village_memory::*;
 pub use village_response::*;
 pub use village_stock::*;
+pub use workshop::*;
 
 use thiserror::Error;
 

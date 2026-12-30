@@ -154,6 +154,11 @@ impl Rules {
     pub(crate) fn check(&self) -> Result<()> {
         self.from.validate()?;
         self.to.validate()?;
+        if self.from.player_standing_height_m().to_bits()
+            != self.to.player_standing_height_m().to_bits()
+        {
+            return Err(bad("player height differs between linked zones"));
+        }
         let s = &self.scope;
         if [&s.game, &s.profile, &s.campaign]
             .iter()

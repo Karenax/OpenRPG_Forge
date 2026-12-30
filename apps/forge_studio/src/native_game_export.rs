@@ -4,6 +4,10 @@ use forge_delivery::game_builder::VerifiedGameKit;
 use forge_studio_frontend::game_export_protocol::{GameExportRequest, GameExportResult};
 
 fn load_kit() -> Result<(VerifiedGameKit, ContentHash), String> {
+    load_kit_with_runtime().map(|(kit, hash, _)| (kit, hash))
+}
+
+fn load_kit_with_runtime() -> Result<(VerifiedGameKit, ContentHash, std::path::PathBuf), String> {
     let bytes =
         super::native_module_export::read_bundled("forge-game-export-v1.json", 8 * 1024 * 1024)?
             .ok_or("Les composants du jeu ne sont pas inclus dans cette version du Studio.")?;
@@ -15,7 +19,273 @@ fn load_kit() -> Result<(VerifiedGameKit, ContentHash), String> {
         .join("game-export-kit");
     let kit = VerifiedGameKit::read(&root, &bytes)
         .map_err(|error| format!("Composants du jeu indisponibles ou altérés : {error}"))?;
-    Ok((kit, bytes_sha256(&bytes)))
+    let manifest: forge_delivery::game_builder::GameKitManifest =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let runtime = forge_delivery::manifest::confined(&root, &manifest.module_runtime)
+        .map_err(|error| format!("Moteur livré introuvable : {error}"))?;
+    Ok((kit, bytes_sha256(&bytes), runtime))
+}
+
+pub(super) fn preview_interface(request: &str) -> Result<Vec<u8>, String> {
+    use forge_project::authoring::AuthoringRequest;
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = BUSY
+        .try_lock()
+        .map_err(|_| "Un aperçu est déjà en cours.")?;
+    let (area_id, interface, screen, band): (
+        forge_core::AreaId,
+        forge_gameplay::GameInterface,
+        u8,
+        usize,
+    ) = serde_json::from_str(request).map_err(|error| format!("Disposition invalide : {error}"))?;
+    let motion =
+        band == usize::from(u16::MAX) && matches!(screen, 2 | 3 | 5 | 6 | 16 | 17 | 19..=21);
+    if !matches!(screen, 1..=14 | 16..=34) || (band >= 64 && !motion) {
+        return Err("Cet écran ou cette série ne peut pas être rendu par le moteur.".into());
+    }
+    // Take a read-only snapshot and release the authoring lock before starting the renderer.
+    let (gameplay, portrait_origin) = super::with_authoring_host(|host| {
+        let head = host
+            .execute(AuthoringRequest::Inspect)?
+            .zone_head
+            .ok_or("Ouvrez une carte avant de demander un aperçu.")?;
+        if head.base.terrain.area_id != area_id {
+            return Err("La carte ouverte a changé. Relancez l’aperçu.".into());
+        }
+        let doc = head
+            .corrections
+            .gameplay
+            .ok_or("Cette carte n’a pas de contenu de jeu.")?;
+        if doc.area_id != area_id {
+            return Err("Les données du jeu ne correspondent pas à la carte ouverte.".into());
+        }
+        let bound = head
+            .corrections
+            .gameplay_visuals
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|binding| binding.area_id == area_id && binding.entity_id == doc.player);
+        let origin = if matches!(screen, 2 | 3 | 16 | 17 | 19..=21) && !bound {
+            host.current_module_origin()
+                .ok()
+                .flatten()
+                .filter(|(module, _)| *module == doc.module_id)
+        } else {
+            None
+        };
+        let gameplay = doc
+            .with_game_interface(Some(interface))
+            .map_err(|error| error.to_string())?;
+        Ok((gameplay, origin))
+    })?;
+    let input = serde_json::to_vec(&(gameplay, screen, band)).map_err(|error| error.to_string())?;
+    if input.len() > 64 * 1024 * 1024 {
+        return Err("Cette carte dépasse la capacité de l’aperçu.".into());
+    }
+    let (_, _, runtime) = load_kit_with_runtime()?;
+    let portrait = portrait_origin.and_then(|(module, pin)| preview_portrait(module, pin).ok());
+    if motion && matches!(screen, 2 | 3 | 16 | 17 | 19..=21) && portrait.is_none() {
+        return Err("Aucun modèle de personnage vérifié pour la rotation.".into());
+    }
+    render_preview(
+        &runtime,
+        motion,
+        input,
+        portrait.as_ref().map(|(root, _)| root.as_path()),
+    )
+}
+
+// Only the module's admitted fallback is available to the isolated portrait renderer.
+// Keep a read handle until the child exits, denying replacement on Windows.
+fn preview_portrait(
+    module: forge_core::ModuleId,
+    pin: forge_project::workspace::ModuleOriginPin,
+) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    use forge_delivery::manifest;
+    use std::io::Read;
+    const AVATAR: &str = "avatars/party-01.glb";
+    let root = forge_studio_frontend::launch_configuration::authoring_root()?
+        .ok_or("Espace auteur absent")?;
+    let payloads = manifest::confined(&root, &format!("module-imports/{module}/payloads"))?;
+    let path = manifest::confined(&payloads, AVATAR)?;
+    manifest::no_links(&path)?;
+    let package =
+        forge_studio_frontend::module_workspace_bootstrap::read_export_origin(&root, module, pin)?;
+    let origin = forge_delivery::orpmod::read_origin_documents(package.package_bytes)?;
+    let mut assets = origin
+        .module
+        .assets
+        .iter()
+        .filter(|a| a.file_path == AVATAR);
+    let asset = assets.next().ok_or("Portrait absent")?;
+    let mut files = origin.module.files.iter().filter(|f| f.path == AVATAR);
+    let entry = files.next().ok_or("Portrait absent de l’inventaire")?;
+    if assets.next().is_some()
+        || files.next().is_some()
+        || entry.role != forge_project::module_package::ModuleFileRole::Asset
+        || entry.sha256 != asset.sha256
+    {
+        return Err("Portrait non conforme à l’inventaire".into());
+    }
+    let length = usize::try_from(entry.bytes).map_err(|error| error.to_string())?;
+    forge_assets::source_graph_glb::SourceGraphGlbReadBudget::LargeDesktop
+        .validate_byte_length(length)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let file = options.open(&path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() != entry.bytes {
+        return Err("Taille du portrait inattendue".into());
+    }
+    let mut bytes = Vec::with_capacity(length);
+    (&file)
+        .take(entry.bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() != length || bytes_sha256(&bytes) != entry.sha256 {
+        return Err("Le portrait a changé depuis son import.".into());
+    }
+    forge_assets::ordinary_texture_roles::validate_bevy_ordinary_glb(&bytes)?;
+    manifest::safe_chain(&path)?;
+    Ok((payloads, file))
+}
+
+const PREVIEW_HEADER: &[u8] = b"FORGE-PREVIEW-1\n";
+const PREVIEW_PIXELS: usize = 1920 * 1080 * 4;
+const PREVIEW_METADATA: usize = 2 * 1024 * 1024;
+
+fn render_preview(
+    runtime: &std::path::Path,
+    motion: bool,
+    input: Vec<u8>,
+    assets: Option<&std::path::Path>,
+) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let expected = if motion {
+        3200 * 1350 * 4
+    } else {
+        PREVIEW_PIXELS
+    };
+    let mut command = Command::new(runtime);
+    command.env_remove("FORGE_PREVIEW_ASSETS");
+    if let Some(root) = assets {
+        command.env("FORGE_PREVIEW_ASSETS", root);
+    }
+    command
+        .current_dir(runtime.parent().ok_or("Dossier du moteur absent.")?)
+        .arg("--preview-interface")
+        .env("RUST_LOG", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Démarrage du moteur impossible : {error}"))?;
+    let result = (|| {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or("Entrée de l’aperçu inaccessible.")?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("Sortie de l’aperçu inaccessible.")?;
+        // Bound both pipe directions by the same deadline, even when the child stops reading.
+        let worker = std::thread::Builder::new()
+            .name("forge-preview".into())
+            .spawn(move || {
+                stdin.write_all(&input)?;
+                drop(stdin);
+                let mut output = Vec::with_capacity(expected + 4096);
+                let limit = PREVIEW_HEADER.len() + PREVIEW_METADATA + 1 + expected;
+                stdout.take((limit + 1) as u64).read_to_end(&mut output)?;
+                Ok::<_, std::io::Error>(output)
+            })
+            .map_err(|error| error.to_string())?;
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                if !status.success() {
+                    return Err(format!("Le moteur n’a pas pu générer l’aperçu ({status})."));
+                }
+                if worker.is_finished() {
+                    break;
+                }
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                return Err(
+                    "Le moteur n’a pas répondu dans la minute. Relancez l’aperçu.".to_owned(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = worker
+            .join()
+            .map_err(|_| "Lecture de l’aperçu interrompue.")?
+            .map_err(|error| format!("Aperçu incomplet : {error}"))?;
+        decode_preview(output, expected)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn decode_preview(mut bytes: Vec<u8>, expected: usize) -> Result<Vec<u8>, String> {
+    let payload = bytes
+        .strip_prefix(PREVIEW_HEADER)
+        .ok_or("Le moteur ne prend pas en charge cet aperçu.")?;
+    let split = payload
+        .iter()
+        .take(PREVIEW_METADATA + 1)
+        .position(|byte| *byte == b'\n')
+        .ok_or("Description de l’aperçu absente.")?;
+    if payload.len() != split + 1 + expected {
+        return Err("Dimensions de l’aperçu incorrectes.".into());
+    }
+    type Bounds = (String, f32, f32, f32, f32);
+    let _: (String, Vec<Bounds>) = serde_json::from_slice(&payload[..split])
+        .map_err(|error| format!("Éléments d’interface illisibles : {error}"))?;
+    bytes.drain(..PREVIEW_HEADER.len());
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn preview_requires_one_bounded_rgba_frame() {
+    let header = br#"["GPU",[["title",100.0,90.0,45.0,30.0]]]"#;
+    let mut packet = PREVIEW_HEADER.to_vec();
+    packet.extend_from_slice(header);
+    packet.push(b'\n');
+    let start = packet.len();
+    packet.resize(start + PREVIEW_PIXELS, 0);
+    packet[start] = b'\n';
+    assert!(
+        decode_preview(packet.clone(), PREVIEW_PIXELS).as_deref()
+            == Ok(&packet[PREVIEW_HEADER.len()..])
+    );
+    packet.push(0);
+    assert!(decode_preview(packet.clone(), PREVIEW_PIXELS).is_err());
+    packet.truncate(start + PREVIEW_PIXELS - 1);
+    assert!(decode_preview(packet.clone(), PREVIEW_PIXELS).is_err());
+    packet.push(0);
+    packet[PREVIEW_HEADER.len()] = b'?';
+    assert!(decode_preview(packet, PREVIEW_PIXELS).is_err());
 }
 
 pub(super) fn execute(

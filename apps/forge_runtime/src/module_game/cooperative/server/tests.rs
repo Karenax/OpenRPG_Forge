@@ -89,6 +89,7 @@ fn scripted_authority_is_window_and_cadence_independent() {
             attack: input.attack,
             talk: input.talk,
             dialogue_choice: input.dialogue_choice,
+            party: super::qualification::PartyField::default(),
         })
         .collect::<Vec<_>>();
     let script = Script {
@@ -1818,4 +1819,509 @@ fn idle_guest_keeps_its_seat_without_freezing_the_authoritative_encounter_clock(
         "RPG-25 guest idle, authority advanced 30 steps in {elapsed:?}, guest still online, guest input {guest_sequence}"
     );
     server.campaign.finish().unwrap();
+}
+
+/// RPG-25 study only: an idle guest does not stop a timed encounter on the authority.
+/// The two prospective attacks run on clones: no attack is injected into the server.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One loopback encounter observes input, elapsed time, expiry and both prospective attacks."
+)]
+fn idle_guest_keeps_encounter_effect_clock_advancing_and_changes_attack_outcome() {
+    use super::super::zone::tests::{LinkedScenario, linked_fixture_for};
+    use forge_gameplay::{EffectEndReason, GameSession, GameplayEvent};
+    let enemy = EntityId::deterministic("coop-worlds/encounter-enemy");
+    let ability = EntityId::deterministic("rpg25/ward");
+    let (fixture, route, loaded, _) = linked_fixture_for(LinkedScenario::CampEncounterTimed(enemy));
+    let campaign = fixture.root.join("guest-timed-encounter");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |s| {
+        s.players.iter().all(|p| p.online)
+    });
+    let admission = await_snapshot(&mut server, &mut guest, |s| {
+        s.players.iter().all(|p| p.online)
+    });
+    let guest_sequence = admission.players[1].applied;
+    for _ in 0..60 {
+        let state = server.worlds.areas[&route.source].zone.state();
+        if state.session.state().actors[&enemy].active
+            && !state.session.state().requires_physics_revalidation
+        {
+            break;
+        }
+        server.advance().unwrap();
+    }
+    let host_actor = server.worlds.areas[&route.source].zone.state().seats[0].actor;
+    let pickup = EntityId::deterministic("coop-worlds/pickup");
+    let item = EntityId::deterministic("coop-worlds/item");
+    host.queue(&Request::Input(Input {
+        sequence: 1,
+        pickup: Some(pickup),
+        ..Default::default()
+    }))
+    .unwrap();
+    // Motion acknowledgement can be visible before the reliable action.
+    let picked = await_snapshot(&mut server, &mut host, |s| {
+        s.players[0]
+            .action
+            .is_some_and(|result| result.sequence == 1)
+    });
+    let owner = server.worlds.areas[&route.source].zone.state();
+    assert!(
+        picked.players[0]
+            .action
+            .is_some_and(|result| result.accepted),
+        "pickup refused at tick {}: player {:?}, token {:?}, projected actors {:?}",
+        owner.session.state().tick,
+        owner.session.state().actors[&host_actor].position,
+        owner.session.state().objects[&pickup].position,
+        owner
+            .session
+            .state()
+            .actors
+            .values()
+            .map(|a| a.position)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(picked.taken, [pickup]);
+    assert_eq!(
+        picked.players[0].inventory, 1,
+        "host must collect the ward cost"
+    );
+    host.queue(&Request::Party(PartyRequest {
+        sequence: 1,
+        page: 0,
+        intent: Some(PartyIntent::UseAbility {
+            ability,
+            target: host_actor,
+        }),
+    }))
+    .unwrap();
+    let reply = await_party(&mut server, &mut host, 1);
+    assert_eq!(reply.outcome, Some(PartyOutcome::Accepted));
+    let initial = server.worlds.areas[&route.source]
+        .zone
+        .state()
+        .session
+        .clone();
+    let time = initial.state().simulation.as_ref().unwrap();
+    assert!(initial.state().actors[&enemy].active);
+    assert_eq!(time.activations.len(), 1);
+    assert_eq!(initial.effective_attack_protection(host_actor), Some(13));
+    assert_eq!(initial.state().actors[&host_actor].stamina, 95);
+    assert_eq!(
+        initial.state().actors[&host_actor].inventory.get(&item),
+        None
+    );
+    let active = time
+        .effects
+        .values()
+        .find(|e| e.target == host_actor)
+        .expect("active ward");
+    let instance = active.id;
+    let start_time = time.elapsed_ns;
+    let expiry = active.expires_at_ns;
+    assert!(expiry > start_time);
+    let start_tick = server.tick;
+    let mut ended = 0;
+    let mut observed_tick = initial.state().tick;
+    let started = Instant::now();
+    for _ in 0..150 {
+        server.advance().unwrap();
+        for response in host.receive::<Response>().unwrap() {
+            assert!(!matches!(response, Response::Refused { .. }));
+        }
+        let state = server.worlds.areas[&route.source].zone.state();
+        if state.session.state().tick > observed_tick {
+            observed_tick = state.session.state().tick;
+            if let Some(frame) = &state.session.state().last_frame {
+                ended += frame.events.iter().filter(|event| matches!(event, GameplayEvent::TimedEffectEnded { instance: id, reason: EffectEndReason::Expired } if *id == instance)).count();
+            }
+        }
+        if state
+            .session
+            .state()
+            .simulation
+            .as_ref()
+            .unwrap()
+            .elapsed_ns
+            >= expiry
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let current = server.worlds.areas[&route.source].zone.state();
+    let continuous = current.session.clone();
+    let now = continuous.state().simulation.as_ref().unwrap();
+    assert!(now.elapsed_ns >= expiry && now.elapsed_ns > start_time);
+    let elapsed_ns = now.elapsed_ns - start_time;
+    assert_eq!(ended, 1);
+    assert_eq!(continuous.effective_attack_protection(host_actor), Some(3));
+    assert_eq!(continuous.state().actors[&host_actor].stamina, 95);
+    assert_eq!(
+        continuous.state().actors[&host_actor].inventory.get(&item),
+        None
+    );
+    assert!(current.seats.iter().take(2).all(|seat| seat.online));
+    assert_eq!(current.seats[1].input.sequence, guest_sequence);
+    let strike = |mut session: GameSession| {
+        let request = GameRequest {
+            command_id: CommandId::deterministic("rpg25/prospective-attack"),
+            expected_sequence: session.state().sequence,
+            actor: enemy,
+            action: GameAction::Attack { target: host_actor },
+        };
+        let receipt = session
+            .execute(
+                &request,
+                ActionObservation {
+                    line_of_sight: true,
+                    confirmed_contact: true,
+                    water_contact: false,
+                },
+            )
+            .unwrap();
+        (receipt.events, session.state().actors[&host_actor].vitality)
+    };
+    let (guarded_events, guarded_vitality) = strike(initial);
+    let (expired_events, expired_vitality) = strike(continuous);
+    assert_eq!((guarded_vitality, expired_vitality), (93, 83));
+    eprintln!(
+        "RPG-25 real QUIC: ticks={}, simulation_ns={}, elapsed_wall={:?}, guarded={guarded_events:?}, expired={expired_events:?}",
+        server.tick - start_tick,
+        elapsed_ns,
+        started.elapsed()
+    );
+    server.campaign.finish().unwrap();
+}
+
+#[cfg(feature = "qualification")]
+fn scripted_party_step(
+    server: &Server,
+    loaded: &LoadedModuleZone,
+    area: forge_core::AreaId,
+    seat: usize,
+    sequence: u64,
+    intent: PartyIntent,
+) -> super::qualification::Script {
+    use super::qualification::{Script, ScriptStep};
+    let tick = server.worlds.areas[&area].zone.state().tick() + 1;
+    Script {
+        schema: "forge.cooperative-script.v2".into(),
+        module: loaded.manifest.module_id,
+        area,
+        first_tick: tick,
+        cursor: 0,
+        steps: vec![ScriptStep {
+            tick,
+            seat,
+            sequence,
+            axis: [0.0, 0.0],
+            heading: 0.0,
+            sprint: false,
+            jump: false,
+            pickup: None,
+            attack: None,
+            talk: None,
+            dialogue_choice: None,
+            party: super::qualification::PartyField::new(intent),
+        }],
+    }
+}
+
+#[cfg(feature = "qualification")]
+fn confirm_scripted_proposal(
+    server: &mut Server,
+    area: forge_core::AreaId,
+    guest: EntityId,
+) -> CommandId {
+    assert!(
+        server.staged.is_some(),
+        "accepted proposal must stage campaign"
+    );
+    assert!(
+        server
+            .authority_trace
+            .last()
+            .unwrap()
+            .party_results
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|value| value["seat"] == 0 && value["outcome"]["kind"] == "accepted")
+    );
+    server.campaign.wait().unwrap();
+    server.confirm_checkpoint().unwrap();
+    server.worlds.areas[&area]
+        .zone
+        .state()
+        .session
+        .trade_offers_for(guest)
+        .unwrap()
+        .iter()
+        .find(|view| view.status == forge_gameplay::TradeStatus::Open)
+        .unwrap()
+        .offer
+        .id
+}
+
+#[cfg(feature = "qualification")]
+fn assert_scripted_offer_open(
+    server: &Server,
+    area: forge_core::AreaId,
+    guest: EntityId,
+    offer: CommandId,
+) {
+    assert!(
+        server.worlds.areas[&area]
+            .zone
+            .state()
+            .session
+            .trade_offers_for(guest)
+            .unwrap()
+            .iter()
+            .any(|view| view.offer.id == offer && view.status == forge_gameplay::TradeStatus::Open)
+    );
+}
+
+#[cfg(feature = "qualification")]
+fn assert_scripted_inventory(
+    server: &Server,
+    area: forge_core::AreaId,
+    seller: EntityId,
+    buyer: EntityId,
+    item: EntityId,
+) {
+    let state = server.worlds.areas[&area].zone.state().session.state();
+    assert_eq!(state.actors[&buyer].inventory.get(&item), Some(&1));
+    assert_eq!(state.actors[&seller].inventory.get(&item), None);
+}
+
+#[cfg(feature = "qualification")]
+#[test]
+fn scripted_party_uses_authenticated_seats_and_survives_checkpoint() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("scripted-party");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign: campaign.clone(),
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    let pickup = EntityId::deterministic("coop-worlds/pickup");
+    let item = EntityId::deterministic("coop-worlds/item");
+    host.queue(&Request::Input(Input {
+        sequence: 1,
+        pickup: Some(pickup),
+        ..Default::default()
+    }))
+    .unwrap();
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players[0].inventory == 1
+    });
+    let host_actor = server.worlds.area_mut(0).zone.state().seats[0].actor;
+    let guest_actor = server.worlds.area_mut(1).zone.state().seats[1].actor;
+    let proposal = scripted_party_step(
+        &server,
+        &loaded[0],
+        route.source,
+        0,
+        10_000,
+        PartyIntent::ProposeTrade {
+            recipient: guest_actor,
+            offered: TradeStack::new(item, 1),
+            requested: None,
+        },
+    );
+    server.install_script(Some(proposal));
+    server.advance().unwrap();
+    let offer = confirm_scripted_proposal(&mut server, route.source, guest_actor);
+    server.campaign.stage(server.worlds.checkpoint()).unwrap();
+    drop(host);
+    drop(guest);
+    let Server { campaign, .. } = server;
+    campaign.finish().unwrap();
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    let mut guest = join(address, &certificate, &config, 1, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    await_snapshot(&mut server, &mut guest, |snapshot| {
+        snapshot.players.iter().all(|p| p.online)
+    });
+    assert_scripted_offer_open(&server, route.source, guest_actor, offer);
+    let acceptance = scripted_party_step(
+        &server,
+        &loaded[0],
+        route.source,
+        1,
+        10_001,
+        PartyIntent::AcceptTrade { offer },
+    );
+    server.install_script(Some(acceptance));
+    server.advance().unwrap();
+    assert!(
+        server.staged.is_some(),
+        "accepted trade must stage campaign"
+    );
+    server.campaign.wait().unwrap();
+    server.confirm_checkpoint().unwrap();
+    assert_scripted_inventory(&server, route.source, host_actor, guest_actor, item);
+    server.campaign.stage(server.worlds.checkpoint()).unwrap();
+    drop(host);
+    drop(guest);
+    let Server { campaign, .. } = server;
+    campaign.finish().unwrap();
+    let (listener, _) = quic::Listener::bind(config.address).unwrap();
+    let reopened = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    assert_scripted_inventory(&reopened, route.source, host_actor, guest_actor, item);
+}
+
+#[cfg(feature = "qualification")]
+#[test]
+fn scripted_party_rejects_an_unauthenticated_seat_without_mutation() {
+    use super::qualification::{Script, ScriptStep};
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("scripted-party-no-peer");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, _) = quic::Listener::bind(config.address).unwrap();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let before = server.worlds.areas[&route.source]
+        .zone
+        .state()
+        .session
+        .save_cooperative_bytes()
+        .unwrap();
+    server.install_script(Some(Script {
+        schema: "forge.cooperative-script.v2".into(),
+        module: loaded[0].manifest.module_id,
+        area: route.source,
+        first_tick: 1,
+        cursor: 0,
+        steps: vec![ScriptStep {
+            tick: 1,
+            seat: 0,
+            sequence: 1,
+            axis: [0.0, 0.0],
+            heading: 0.0,
+            sprint: false,
+            jump: false,
+            pickup: None,
+            attack: None,
+            talk: None,
+            dialogue_choice: None,
+            party: super::qualification::PartyField::new(PartyIntent::AcceptTrade {
+                offer: CommandId::deterministic("absent-offer"),
+            }),
+        }],
+    }));
+    assert!(server.advance().is_err());
+    assert!(server.staged.is_none());
+    assert_eq!(
+        before,
+        server.worlds.areas[&route.source]
+            .zone
+            .state()
+            .session
+            .save_cooperative_bytes()
+            .unwrap()
+    );
+}
+
+#[cfg(feature = "qualification")]
+#[test]
+fn scripted_party_rejects_unconnected_counterparty() {
+    let (fixture, route, loaded, _) = linked_fixture();
+    let campaign = fixture.root.join("scripted-party-offline-target");
+    fs::create_dir(&campaign).unwrap();
+    let config = Config {
+        address: "127.0.0.1:0".parse().unwrap(),
+        keys: vec!["a".repeat(64), "b".repeat(64)],
+        seconds: 10,
+        campaign,
+        stop: None,
+        quic: true,
+        recovery: None,
+    };
+    let (listener, certificate) = quic::Listener::bind(config.address).unwrap();
+    let address = listener.local_addr();
+    let mut server = Server::open(Listener::Quic(listener), &loaded[0], &config, None).unwrap();
+    let mut host = join(address, &certificate, &config, 0, &loaded[0], true);
+    await_snapshot(&mut server, &mut host, |snapshot| {
+        snapshot.players[0].online
+    });
+    let guest = server.worlds.area_mut(1).zone.state().seats[1].actor;
+    let before = server.worlds.areas[&route.source]
+        .zone
+        .state()
+        .session
+        .save_cooperative_bytes()
+        .unwrap();
+    let script = scripted_party_step(
+        &server,
+        &loaded[0],
+        route.source,
+        0,
+        100,
+        PartyIntent::ProposeTrade {
+            recipient: guest,
+            offered: TradeStack::new(EntityId::deterministic("coop-worlds/item"), 1),
+            requested: None,
+        },
+    );
+    server.install_script(Some(script));
+    assert!(server.advance().is_err());
+    assert!(server.staged.is_none());
+    assert_eq!(
+        before,
+        server.worlds.areas[&route.source]
+            .zone
+            .state()
+            .session
+            .save_cooperative_bytes()
+            .unwrap()
+    );
 }

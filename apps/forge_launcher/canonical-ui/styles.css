@@ -186,3 +186,179 @@ dune-ray:has(canvas)+.planned-portrait{display:none}
     outline-offset: 4px;
   }
 }
+
+/* Menu principal du launcher autonome. Les autres profils conservent leur présentation. */
+html[data-forge-launcher="standalone"] .main-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 24px 0;
+}
+html[data-forge-launcher="standalone"] .main-menu .button {
+  width: 100%;
+  margin: 0;
+}
+html[data-forge-launcher="standalone"] .main-menu a.button {
+  text-decoration: none;
+}
+html[data-forge-launcher="standalone"] .main-menu .menu-link {
+  background: #142e27bb;
+  color: #eee8d9;
+}
+html[data-forge-launcher="standalone"] .main-menu .menu-link:hover {
+  background: #29483c;
+}
+@media (max-width: 700px) {
+  html[data-forge-launcher="standalone"] .main-menu {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The admitted entry zone owns the standalone game's menu. */
+html[data-forge-launcher="standalone"] .voyage-home {
+  --menu-accent:#f1ca87;
+  max-width:min(var(--menu-measure,580px),94vw);
+  padding:clamp(24px,3vw,54px);
+  margin:clamp(26px,7vh,100px) auto;
+  text-align:center;
+  background:radial-gradient(ellipse at top,#14444de8,transparent 58%),linear-gradient(160deg,#061721ef,#06131cf5);
+  border:1px solid #aa8550;
+  box-shadow:inset 0 0 0 5px #06141b,inset 0 0 0 6px #92734480,0 30px 90px #0008;
+}
+.voyage-home.with-compass::before {
+  content:"✧  ───   ✦   ───  ✧";
+  display:block;color:var(--menu-accent);font-size:22px;letter-spacing:3px;
+}
+.voyage-home .game-signature { color:#8fe0ce;letter-spacing:.14em;text-transform:uppercase }
+.voyage-home h1 { font:normal clamp(32px,3.8vw,64px)/1.12 Georgia,serif;color:var(--menu-accent);text-wrap:balance;overflow-wrap:anywhere }
+html[data-forge-launcher="standalone"] .voyage-home .main-menu { grid-template-columns:1fr;gap:8px }
+html[data-forge-launcher="standalone"] .voyage-home .main-menu .button {
+  background:linear-gradient(90deg,#0b2630,#123e47,#0b2630);border:1px solid #78694c;
+  color:#faf0da;letter-spacing:.035em;justify-content:center;min-height:44px;
+}
+html[data-forge-launcher="standalone"] .voyage-home .main-menu .button:is(:hover,:focus-visible,.primary) {
+  border-color:var(--menu-accent);color:#fff7e2;background:linear-gradient(90deg,#0e3943,#14616a,#0e3943);
+}
+
+/* Keep the playable menu on the shaded side of the project's artwork. */
+html[data-forge-launcher="standalone"] body:has(.voyage-home) #game-presentation-background::after {
+  background:linear-gradient(90deg,#02121e88,#051a2455 23%,transparent 55%);
+}
+html[data-forge-launcher="standalone"] body:has(.voyage-home) :is(.topbar,.site-footer) {
+  display:none;
+}
+html[data-forge-launcher="standalone"] .voyage-home {
+  margin:0 0 0 4vw;
+  width:min(88vw,var(--menu-measure,clamp(340px,26vw,680px)));
+  padding:clamp(18px,2.2vw,54px);
+  border:1px solid #d5ab62;border-radius:22px 4px;
+  background:radial-gradient(ellipse at 50% 0%,#104050cc,transparent 58%),linear-gradient(105deg,#03131df5,#03151de8 73%,#03151dbb);
+  color:#fff1cf;
+}
+.voyage-home.with-compass::before {content:"───  ✵  ───";font:clamp(24px,2vw,46px) Georgia,serif;text-shadow:0 2px 6px #000}
+.utility.voyage-home h1 {font:italic calc(clamp(40px,3.8vw,155px) * var(--part-font,1))/1.08 Georgia,serif;color:var(--menu-accent);margin:10px 0;text-shadow:0 3px 4px #000}
+.utility.voyage-home p {color:#ebdfc9;line-height:1.45;font-size:calc(clamp(15px,1vw,40px) * var(--part-font,1));overflow-wrap:anywhere}
+html[data-forge-launcher="standalone"] .voyage-home .main-menu {gap:3px}
+html[data-forge-launcher="standalone"] .voyage-home .main-menu .button {
+  background:linear-gradient(90deg,transparent,#11313dbb,transparent);
+  border:0;border-bottom:1px solid transparent;
+  border-image:linear-gradient(90deg,transparent,#dcad62,transparent) 1;
+  font:calc(clamp(18px,1.45vw,60px) * var(--part-font,1))/1.2 Georgia,serif;
+  justify-content:flex-start;padding:clamp(8px,1vh,28px) 8%;text-align:left;
+}
+html[data-forge-launcher="standalone"] .voyage-home .main-menu .button:is(:focus-visible,:hover,.primary) {
+  background:linear-gradient(90deg,#09505e00,#07646b,#05424d66);box-shadow:inset 0 1px #59e9da;
+}
+@media (max-height:840px) {
+  html[data-forge-launcher="standalone"] .voyage-home {margin-block:14px;padding-block:16px}
+  html[data-forge-launcher="standalone"] .voyage-home .main-menu {margin-block:10px}
+}
+
+html[data-forge-launcher="standalone"] main:has(.voyage-home) {
+ display:flex;align-items:center;min-height:100svh;padding:1vh 0;margin:0;width:100%;max-width:none;
+}
+html[data-forge-launcher="standalone"] .voyage-home {
+ background:radial-gradient(ellipse closest-side,#041921fa 50%,#03141df2 85%,#021521e8 100%);
+ border:0;outline:none;box-shadow:0 0 4vw 2vw #021521de;border-radius:22% 12%;
+}
+.voyage-home.with-compass::before {
+ content:"";display:block;width:88%;height:12vh;margin:0 auto;
+ background:center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 340 126'%3E%3Cg fill='none' stroke='%23e3b862' stroke-width='2'%3E%3Cpath d='M1 88 Q46 88 60 72 T103 67 Q78 44 64 58 T79 63 M88 73 Q110 80 135 57 M339 88 Q294 88 280 72 T237 67 Q262 44 276 58 T261 63 M252 73 Q230 80 205 57'/%3E%3Ccircle cx='170' cy='63' r='43'/%3E%3Ccircle cx='170' cy='63' r='38' stroke-width='1'/%3E%3Cpath fill='%23794822' d='M140 33L170 49L200 33L184 63L200 93L170 77L140 93L156 63Z'/%3E%3Cpath fill='%23ffdc83' d='M170 3L181 52L230 63L181 74L170 123L159 74L110 63L159 52Z'/%3E%3Cpath fill='%238f5928' stroke='none' d='M170 5V63L180 53ZM227 63H170L180 73ZM170 121V63L160 73ZM113 63H170L160 53Z'/%3E%3Ccircle cx='170' cy='63' r='10' fill='%23099798'/%3E%3Ccircle cx='168' cy='60' r='3' fill='white'/%3E%3C/g%3E%3C/svg%3E");
+}
+.voyage-home.with-compass h1::after{content:"";display:block;margin:1.6vh auto;width:85%;height:2px;background:linear-gradient(90deg,transparent,#eac382,transparent)}
+.voyage-home .menu-caption {
+  --part-font:1;
+  min-width:0; font-size:calc(1em * var(--part-font)); overflow-wrap:anywhere; white-space:normal;
+}
+.voyage-home .menu-symbol {
+  --part-font:1;
+  width:1.4em; flex:none; margin-right:.65em;
+  font:calc(1.04em * var(--part-font)) Georgia,"Segoe UI Symbol",serif;
+  color:#ffce72; text-shadow:0 2px 3px #8f4b14; text-align:center;
+}
+.voyage-home .menu-symbol[data-glyph]::before {content:attr(data-glyph)}
+.voyage-home .menu-symbol img {display:block;width:100%;height:1.15em;object-fit:contain;pointer-events:none}
+.voyage-home .menu-symbol[data-glyph="♟♟"] {letter-spacing:-.3em;padding-right:.3em}
+.voyage-home #refresh-game{font-size:calc(clamp(14px,.9vw,36px) * var(--part-font,1));color:#e5c690;background:transparent;border:0;text-decoration:underline;text-underline-offset:.25em;overflow-wrap:anywhere;white-space:normal}
+.voyage-home #standalone-launch-status{margin:1vh 0}
+
+.voyage-home.with-compass::before {
+  position:relative;transform:var(--rose-transform, none);z-index:var(--rose-layer,auto);
+  opacity:var(--rose-opacity,1);
+  filter:drop-shadow(0 0 5px var(--rose-color,transparent)) var(--rose-shadow,drop-shadow(0 0 0 transparent));
+}
+.voyage-home.with-compass[data-rose-picture=true]::before {background-image:var(--rose-picture)}
+.voyage-home.with-compass[data-hide-rose=true]::before {display:none}
+.voyage-home.with-compass[data-rose-hover=true]:hover::before {
+  filter:drop-shadow(0 0 5px var(--rose-hover)) var(--rose-shadow,drop-shadow(0 0 0 transparent));
+}
+.voyage-home [data-part-hover=true]:is(:hover,:focus-visible),
+.voyage-home .button:is(:hover,:focus-visible) [data-part-hover=true],
+.voyage-home .button[data-part-hover=true]:is(:hover,:focus-visible) .menu-caption {
+  color:var(--part-hover) !important;
+}
+.voyage-home .button:is(:hover,:focus-visible) .menu-symbol[data-part-hover=true] img,
+.voyage-home .game-presentation-logo[data-part-hover=true]:hover {
+  filter:drop-shadow(0 0 5px var(--part-hover));
+}
+
+/* Free layers have viewport coordinates, independent of the menu's transform.
+   Never cover a game action with a decorative hit target. */
+html[data-forge-launcher="standalone"] .menu-decoration {
+  left:50%; top:50%; margin:0; pointer-events:none; user-select:none;
+  color:#fff1cf; font:calc(100vh * 26 / 1080 * var(--part-font,1))/1.2 Georgia,serif;
+  width:max-content; max-width:100vw; white-space:pre-wrap; overflow-wrap:anywhere;
+  text-align:center;
+}
+html[data-forge-launcher="standalone"] img.menu-decoration {
+  width:auto; height:calc(100vh * 120 / 1080); object-fit:contain;
+}
+
+/* Individual transform properties compose with the static position, angle and size. */
+@media (prefers-reduced-motion:no-preference) {
+  .voyage-home[data-moving=true], .voyage-home [data-moving=true], .menu-decoration[data-moving=true] {
+    --swing:var(--part-amplitude);
+    animation:var(--part-motion) var(--part-period) ease-in-out calc(var(--part-period) / -4) infinite;
+  }
+  .voyage-home.with-compass[data-moving-rose=true]::before {
+    --swing:var(--rose-amplitude);
+    animation:var(--rose-motion) var(--rose-period) ease-in-out calc(var(--rose-period) / -4) infinite;
+  }
+  .voyage-home[data-moving=true]:has(.button:is(:hover,:focus-visible)),
+  .voyage-home .button[data-moving=true]:is(:hover,:focus-visible),
+  .voyage-home .button:is(:hover,:focus-visible) [data-moving=true] {
+    animation-play-state:paused;
+  }
+}
+@keyframes menu-breathe {
+  0%,100% {scale:calc(1 - var(--swing) / 100)}
+  50% {scale:calc(1 + var(--swing) / 100)}
+}
+@keyframes menu-float {
+  0%,100% {translate:0 calc(-100vh * var(--swing) / 1080)}
+  50% {translate:0 calc(100vh * var(--swing) / 1080)}
+}
+@keyframes menu-sway {
+  0%,100% {rotate:calc(-1deg * var(--swing))}
+  50% {rotate:calc(1deg * var(--swing))}
+}

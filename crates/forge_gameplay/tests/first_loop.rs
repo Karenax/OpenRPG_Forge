@@ -412,6 +412,110 @@ fn first_loop_accepts_quest_picks_up_seal_and_turns_it_in() {
 }
 
 #[test]
+fn authored_quest_practice_is_granted_once_and_survives_resume() {
+    let (source, ids) = fixture();
+    let mut profile = standard_character_profile();
+    profile.quest_practice.insert(
+        ids.quest,
+        QuestPracticeRule {
+            skill: "marksmanship".into(),
+            traces: 5,
+            difficulty: Some(18),
+        },
+    );
+    let mut config = source.creator_configuration();
+    config.character_creation = Some(profile.clone());
+    let document = source.with_creator_configuration(config).unwrap();
+    let mut draft = CharacterDraft {
+        name: "Ariane".into(),
+        origin: "À définir".into(),
+        silhouette: "À définir".into(),
+        ..Default::default()
+    };
+    for (attribute, value) in [
+        ("force", 7),
+        ("dexterite", 6),
+        ("constitution", 6),
+        ("intelligence", 6),
+        ("volonte", 5),
+        ("perception", 5),
+        ("presence", 5),
+    ] {
+        draft.attributes.insert(attribute.into(), value);
+    }
+    for skill in [
+        "marksmanship",
+        "athletics",
+        "acrobatics",
+        "climbing",
+        "swimming",
+        "survival",
+    ] {
+        draft.select_skill(&profile, skill, true).unwrap();
+    }
+    for skill in [
+        "stealth",
+        "blades",
+        "impact_weapons",
+        "polearms",
+        "throwing",
+        "unarmed",
+    ] {
+        draft.select_skill(&profile, skill, false).unwrap();
+    }
+    draft.set_bonus("marksmanship").unwrap();
+    let source_hash = ContentHash::from_bytes([91; 32]);
+    let mut game = GameSession::new(document.clone(), source_hash).unwrap();
+    game.execute(
+        &request(
+            "create",
+            0,
+            ids.player,
+            GameAction::CreatePlayerCharacter { draft },
+        ),
+        visible(),
+    )
+    .unwrap();
+    game.execute(
+        &request(
+            "accept-for-practice",
+            1,
+            ids.player,
+            GameAction::ChooseDialogue {
+                speaker: ids.intendant,
+                node: ids.intro_node,
+                choice: ids.accept_choice,
+            },
+        ),
+        visible(),
+    )
+    .unwrap();
+    pickup_seal(&mut game, &ids, "pickup-for-practice");
+    let turn_in = request(
+        "practice-turn-in",
+        game.state().sequence,
+        ids.player,
+        GameAction::ChooseDialogue {
+            speaker: ids.intendant,
+            node: ids.active_node,
+            choice: ids.turn_in_choice,
+        },
+    );
+    let receipt = game.execute(&turn_in, visible()).unwrap();
+    let progress = &game.state().characters[&ids.player].progress;
+    assert_eq!(progress.traces["marksmanship"], 5);
+    assert_eq!(progress.proven_difficulties["marksmanship"], 18);
+    assert_eq!(game.execute(&turn_in, visible()).unwrap(), receipt);
+    assert_eq!(
+        game.state().characters[&ids.player].progress.traces["marksmanship"],
+        5
+    );
+    let save = game.save_bytes().unwrap();
+    let resumed = GameSession::resume(document, source_hash, &save, false).unwrap();
+    assert_eq!(resumed.state().characters, game.state().characters);
+}
+
+#[test]
 fn exact_turn_in_retry_is_idempotent_and_cannot_duplicate_reward() {
     let (document, ids) = fixture();
     let mut session = GameSession::new(document, ContentHash::from_bytes([2; 32])).unwrap();
