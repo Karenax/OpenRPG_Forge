@@ -33,10 +33,12 @@ pub(super) fn decode(images: &mut Assets<Image>, bytes: &[u8]) -> Option<Handle<
         }
     }
 }
+#[must_use]
 pub fn accent(design: &ScreenDesign) -> Color {
     let [r, g, b] = design.accent;
     Color::srgb_u8(r, g, b)
 }
+#[must_use]
 pub fn icon(id: u8) -> u8 {
     match id {
         2 | 28 => 0,
@@ -55,6 +57,7 @@ pub fn icon(id: u8) -> u8 {
         _ => 1,
     }
 }
+#[must_use]
 pub fn tile(texture: &Handle<Image>, index: u8) -> ImageNode {
     let base = Vec2::new(f32::from(index % 4), f32::from(index / 4)) * 313.5;
     ImageNode {
@@ -389,6 +392,10 @@ pub(super) fn inventory(parent: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, sca
         });
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The nested character portrait hierarchy defines paint order"
+)]
 fn dress_player(row: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) {
     let tint = accent(&sheet.design);
     let art = sheet.design.show_art;
@@ -665,6 +672,17 @@ fn fill_satchel(right: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) 
             });
         });
 
+    satchel_items(right, sheet, ui, scale, art, taken > 0);
+}
+
+fn satchel_items(
+    right: &mut ChildrenUi,
+    sheet: &Sheet,
+    ui: &UiFont,
+    scale: f32,
+    art: bool,
+    occupied: bool,
+) {
     let items: Vec<_> = sheet
         .choices
         .iter()
@@ -728,19 +746,20 @@ fn fill_satchel(right: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) 
                         title_face(ui, 27. * scale),
                         TextColor(SEA),
                     ));
-                    if taken > 0 && !sheet.text.is_empty() {
+                    if occupied && !sheet.text.is_empty() {
                         reading_lines(
                             body,
                             sheet,
                             "item-info",
                             "item-line",
-                            face(ui, 18. * scale),
+                            &face(ui, 18. * scale),
                             PEARL,
                         );
                     }
                 });
         });
 }
+
 fn reading_tint(sheet: &Sheet, id: &str, base: Color) -> Color {
     sheet
         .design
@@ -757,7 +776,7 @@ fn reading_lines(
     sheet: &Sheet,
     group: &str,
     prefix: &str,
-    font: TextFont,
+    font: &TextFont,
     base: Color,
 ) {
     let ink = reading_tint(sheet, group, base);
@@ -949,6 +968,10 @@ pub mod chrome {
         clippy::needless_pass_by_value,
         clippy::too_many_arguments,
         reason = "Bevy UI components are optional on each kind of widget"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Layout overrides run in order over one Bevy query with shared mutable components"
     )]
     pub(in crate::native_gameplay) fn apply_layout(
         mut commands: Commands,
@@ -1314,6 +1337,10 @@ pub mod chrome {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The two facing pages and turn overlay form one nested Bevy hierarchy"
+)]
 pub(super) fn book(parent: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) -> bool {
     let Some(texture) = &ui.2 else { return false };
     if !matches!(sheet.page, Page::Journal | Page::Spellbook) || !sheet.design.show_art {
@@ -1517,7 +1544,7 @@ pub(super) fn book(parent: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f
                         sheet,
                         "body",
                         if journal { "quest-line" } else { "spell-line" },
-                        title_face(ui, 23. * scale),
+                        &title_face(ui, 23. * scale),
                         ink,
                     );
                 });
@@ -1541,6 +1568,7 @@ pub(super) fn book(parent: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f
     true
 }
 
+#[must_use]
 pub fn frame(cover: Option<Handle<Image>>) -> ImageNode {
     ImageNode {
         image: cover.unwrap_or_default(),
@@ -1708,12 +1736,11 @@ pub(super) fn object_part(
     ]
     .iter()
     .position(|set| set.split('|').any(|term| name.contains(term)));
-    let image = match index {
-        Some(i) => tile(atlas, u8::try_from(i).unwrap_or_default()),
-        None => {
-            picture_part(p, ui, 0, size, key);
-            return;
-        }
+    let image = if let Some(i) = index {
+        tile(atlas, u8::try_from(i).unwrap_or_default())
+    } else {
+        picture_part(p, ui, 0, size, key);
+        return;
     };
     let mut object = p.spawn((
         image,
@@ -1843,6 +1870,10 @@ fn wing(
         contents(side);
     });
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "The meter layers share one local palette and paint order"
+)]
 fn character_gauges(side: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) {
     let tint = |key: &str, fallback: Color| {
         sheet
@@ -1885,7 +1916,7 @@ fn character_gauges(side: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f3
             g.spawn((
                 part(format!("meter-{n}")),
                 Node {
-                    width: percent(100. * value.min(maximum) as f32 / maximum.max(1) as f32),
+                    width: percent(meter_percent(value, maximum)),
                     ..surface()
                 },
                 BackgroundColor(fill),
@@ -1961,6 +1992,10 @@ fn character_gauges(side: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f3
         });
     }
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "The two page columns share one nested layout and choice callback"
+)]
 pub(super) fn columns(
     p: &mut ChildrenUi,
     sheet: &Sheet,
@@ -2009,7 +2044,7 @@ pub(super) fn columns(
                             icon(sheet.page.screen_id()),
                             108. * scale,
                             Some("illustration".to_owned()),
-                        )
+                        );
                     });
                 }
                 if let Some(id) = sheet.inspect {
@@ -2105,4 +2140,22 @@ pub(super) fn columns(
             },
         );
     });
+}
+
+fn meter_percent(value: u32, maximum: u32) -> f32 {
+    let hundredths = 10_000 * u64::from(value.min(maximum)) / u64::from(maximum.max(1));
+    f32::from(u16::try_from(hundredths).unwrap_or(10_000)) / 100.0
+}
+
+#[test]
+fn meter_percent_handles_empty_and_full_width_counters() {
+    for (value, limit, expected) in [
+        (0, 0, 0.),
+        (3, 0, 0.),
+        (3, 4, 75.),
+        (u32::MAX, 1, 100.),
+        (u32::MAX, u32::MAX, 100.),
+    ] {
+        assert!((meter_percent(value, limit) - expected).abs() < f32::EPSILON);
+    }
 }

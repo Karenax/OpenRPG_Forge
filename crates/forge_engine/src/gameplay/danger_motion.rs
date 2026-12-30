@@ -219,25 +219,23 @@ pub(super) fn drive(
                 .simulation
                 .as_ref()
                 .map(|simulation| simulation.elapsed_ns),
-        ) {
-            if now >= motion.next_tactical_attack_ns {
-                if let (Some(target_entity), Some(target_state)) = (
-                    runtime.entities.get(&target),
-                    runtime.session.state().actors.get(&target),
-                ) {
-                    let observation = super::observe_character_target(
-                        context,
-                        entity,
-                        *target_entity,
-                        engine(target_state.position),
-                        &controller,
-                        None,
-                    );
-                    if observation.line_of_sight && observation.confirmed_contact {
-                        tactical_attacks.push((domain.0, target, now, observation));
-                        motion.next_tactical_attack_ns = now.saturating_add(1_000_000_000);
-                    }
-                }
+        ) && now >= motion.next_tactical_attack_ns
+            && let (Some(target_entity), Some(target_state)) = (
+                runtime.entities.get(&target),
+                runtime.session.state().actors.get(&target),
+            )
+        {
+            let observation = super::observe_character_target(
+                context,
+                entity,
+                *target_entity,
+                engine(target_state.position),
+                &controller,
+                None,
+            );
+            if observation.line_of_sight && observation.confirmed_contact {
+                tactical_attacks.push((domain.0, target, now, observation));
+                motion.next_tactical_attack_ns = now.saturating_add(1_000_000_000);
             }
         }
 
@@ -262,6 +260,28 @@ pub(super) fn drive(
             delta_seconds,
         );
     }
+    execute_tactical_attacks(&mut runtime, context.as_ref(), tactical_attacks);
+    finish_drive(
+        &runtime,
+        &mut navigation,
+        &mut actors,
+        context.as_ref(),
+        follow.escapes,
+        valid_simulation,
+        delta_seconds,
+    );
+}
+
+fn execute_tactical_attacks(
+    runtime: &mut GameplayRuntime,
+    context: Option<&RapierContext>,
+    tactical_attacks: Vec<(
+        forge_core::EntityId,
+        forge_core::EntityId,
+        u64,
+        forge_gameplay::ActionObservation,
+    )>,
+) {
     for (actor, target, now, observation) in tactical_attacks {
         let request = forge_gameplay::GameRequest {
             command_id: forge_core::CommandId::deterministic(format!(
@@ -273,14 +293,13 @@ pub(super) fn drive(
         };
         let previous = runtime.session.state().sequence;
         let witnesses = context
-            .as_ref()
             .and_then(|context| {
                 runtime
                     .entities
                     .get(&runtime.session.document().player)
                     .map(|&player| {
                         super::simulation::faction_witnesses::collect(
-                            &runtime, context, player, &request,
+                            runtime, context, player, &request,
                         )
                     })
             })
@@ -294,15 +313,6 @@ pub(super) fn drive(
             runtime.effects.extend(receipt.events);
         }
     }
-    finish_drive(
-        &runtime,
-        &mut navigation,
-        &mut actors,
-        context.as_ref(),
-        follow.escapes,
-        valid_simulation,
-        delta_seconds,
-    );
 }
 
 struct FollowInput<'a> {
@@ -311,6 +321,19 @@ struct FollowInput<'a> {
     player_feet: Option<Vec3>,
     step: std::time::Duration,
     escapes: Vec<EscapeRequest>,
+}
+
+fn follower_policy(
+    runtime: &GameplayRuntime,
+    id: forge_core::EntityId,
+) -> Option<&forge_gameplay::PlayerFollowPolicy> {
+    runtime
+        .session
+        .document()
+        .simulation
+        .as_ref()
+        .and_then(|simulation| simulation.player_followers.get(&id))
+        .filter(|_| runtime.session.companion_recruited(id))
 }
 
 fn actor_goal(
@@ -336,27 +359,18 @@ fn actor_goal(
         .is_some_and(|candidate| pursuit_visible(runtime, context, entity, position, candidate));
     let sighting = motion.pursuit_memory.update(candidate, seen, input.step);
     let pursuit = sighting.map(engine);
-    let follower = runtime
-        .session
-        .document()
-        .simulation
-        .as_ref()
-        .and_then(|simulation| simulation.player_followers.get(&id))
-        .filter(|_| runtime.session.companion_recruited(id));
+    let follower = follower_policy(runtime, id);
     let order = runtime.session.tactical_order(id);
-    let patrolling = direction == Vec3::ZERO && pursuit.is_none() && follower.is_none();
-    motion.follow_status = if matches!(order, Some(forge_gameplay::TacticalOrder::Hold))
-        && direction == Vec3::ZERO
-        && pursuit.is_none()
-    {
-        FollowStatus::Idle
-    } else if direction == Vec3::ZERO && pursuit.is_none() && follower.is_some() {
+    let available = direction == Vec3::ZERO && pursuit.is_none();
+    let patrolling = available && follower.is_none();
+    let holding = matches!(order, Some(forge_gameplay::TacticalOrder::Hold));
+    motion.follow_status = if available && follower.is_some() && !holding {
         FollowStatus::Following
     } else {
         FollowStatus::Idle
     };
     let follow_target = follower.and_then(|policy| {
-        if matches!(order, Some(forge_gameplay::TacticalOrder::Hold)) {
+        if holding {
             return None;
         }
         if let Some(forge_gameplay::TacticalOrder::Attack { target }) = order {

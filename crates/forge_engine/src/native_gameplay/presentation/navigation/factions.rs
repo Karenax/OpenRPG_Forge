@@ -1,6 +1,6 @@
 //! This list only displays factions published by the author or the player's own.
-use super::{BTreeSet, EntityId, GameSession, Intent, Navigation, Sheet};
-use forge_gameplay::REPUTATION_AXES;
+use super::{BTreeMap, BTreeSet, EntityId, GameSession, Intent, Navigation, Sheet};
+use forge_gameplay::{FactionDefinition, FactionsDefinition, REPUTATION_AXES, ReputationView};
 use std::fmt::Write as _;
 
 pub(super) fn project(session: &GameSession, nav: &Navigation, sheet: &mut Sheet) {
@@ -62,54 +62,7 @@ pub(super) fn project(session: &GameSession, nav: &Navigation, sheet: &mut Sheet
         if nav.selected != Some(faction.id) {
             continue;
         }
-        let _ = writeln!(sheet.text, "{}", faction.name);
-        let verb = if nav.followed.contains(&faction.id) {
-            "Ne plus suivre"
-        } else {
-            "Suivre"
-        };
-        sheet.choices.push((
-            format!("{verb} · {}", faction.name),
-            Intent::FollowFaction(faction.id),
-        ));
-        if let Some(view) = public.get(&faction.id) {
-            for (name, value) in REPUTATION_AXES.iter().zip(view.current) {
-                let _ = writeln!(
-                    sheet.text,
-                    "{name}   {}",
-                    value.map_or_else(|| "Inconnue".into(), |v| format!("{v:+}"))
-                );
-            }
-            for delta in view.changes.iter().rev().take(5) {
-                let changes = REPUTATION_AXES
-                    .iter()
-                    .zip(delta)
-                    .filter(|(_, v)| **v != 0)
-                    .map(|(name, v)| format!("{name} {v:+}"))
-                    .collect::<Vec<_>>();
-                let _ = writeln!(sheet.text, "Signalement   ·   {}", changes.join(", "));
-            }
-        }
-        for relation in &defs.relations {
-            if (relation.from == faction.id || relation.to == faction.id)
-                && known(relation.from)
-                && known(relation.to)
-                && let Some((from, to)) = defs.faction(relation.from).zip(defs.faction(relation.to))
-            {
-                let _ = writeln!(
-                    sheet.text,
-                    "{} → {}   {:+}",
-                    from.name, to.name, relation.value
-                );
-            }
-        }
-        for &protected in &faction.protects_factions {
-            if known(protected)
-                && let Some(other) = defs.faction(protected)
-            {
-                let _ = writeln!(sheet.text, "Protège {}", other.name);
-            }
-        }
+        selected(nav, sheet, defs, &public, faction, doc.player);
     }
     if !found {
         sheet.text.push_str("Aucune faction ne correspond.");
@@ -120,6 +73,66 @@ pub(super) fn project(session: &GameSession, nav: &Navigation, sheet: &mut Sheet
                 format!("Chercher   ·   {}{c}…", nav.search),
                 Intent::Letter(c),
             ));
+        }
+    }
+}
+
+fn selected(
+    nav: &Navigation,
+    sheet: &mut Sheet,
+    defs: &FactionsDefinition,
+    public: &BTreeMap<EntityId, ReputationView>,
+    faction: &FactionDefinition,
+    player: EntityId,
+) {
+    let own = defs.actor_faction(player).map(|f| f.id);
+    let known = |id: EntityId| own == Some(id) || public.contains_key(&id);
+    let _ = writeln!(sheet.text, "{}", faction.name);
+    let verb = if nav.followed.contains(&faction.id) {
+        "Ne plus suivre"
+    } else {
+        "Suivre"
+    };
+    sheet.choices.push((
+        format!("{verb} · {}", faction.name),
+        Intent::FollowFaction(faction.id),
+    ));
+    if let Some(view) = public.get(&faction.id) {
+        for (name, value) in REPUTATION_AXES.iter().zip(view.current) {
+            let _ = writeln!(
+                sheet.text,
+                "{name}   {}",
+                value.map_or_else(|| "Inconnue".into(), |v| format!("{v:+}"))
+            );
+        }
+        for delta in view.changes.iter().rev().take(5) {
+            let changes = REPUTATION_AXES
+                .iter()
+                .zip(delta)
+                .filter(|(_, v)| **v != 0)
+                .map(|(name, v)| format!("{name} {v:+}"))
+                .collect::<Vec<_>>();
+            let _ = writeln!(sheet.text, "Signalement   ·   {}", changes.join(", "));
+        }
+    }
+    for relation in &defs.relations {
+        if (relation.from == faction.id || relation.to == faction.id)
+            && known(relation.from)
+            && known(relation.to)
+            && let Some((from, to)) = defs.faction(relation.from).zip(defs.faction(relation.to))
+        {
+            let _ = writeln!(
+                sheet.text,
+                "{} → {}   {:+}",
+                from.name, to.name, relation.value
+            );
+        }
+    }
+    for &protected in &faction.protects_factions {
+        if known(protected)
+            && let Some(other) = defs.faction(protected)
+        {
+            let _ = writeln!(sheet.text, "Protège {}", other.name);
         }
     }
 }

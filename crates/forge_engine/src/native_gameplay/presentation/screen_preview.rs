@@ -14,16 +14,21 @@ use std::time::Duration;
 // The animation request uses the same scene, UI and 1920 × 1080 layout as
 // the still. Only the readback is reduced for transport to the webview.
 const MOTION_BAND: usize = 65535;
-const FRAME_WIDTH: usize = 800;
-const FRAME_HEIGHT: usize = 450;
-const COLUMNS: usize = 4;
-const ROWS: usize = 3;
-const FRAME_COUNT: usize = COLUMNS * ROWS;
-const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * 4;
+const FRAME_WIDTH: u32 = 800;
+const FRAME_HEIGHT: u32 = 450;
+const COLUMNS: u16 = 4;
+const ROWS: u16 = 3;
+const FRAME_COUNT: u16 = COLUMNS * ROWS;
+const FRAME_BYTES: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 4;
 
 #[derive(Resource, Default)]
 struct ResultFrame(Option<Vec<u8>>);
 
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Bevy system parameters"
+)]
 fn populate(
     mut commands: Commands,
     panels: Query<Entity, With<Panel>>,
@@ -48,7 +53,7 @@ fn populate(
     }
     if matches!(sheet.page, Page::Dialogue | Page::Explore) {
         for (id, mut t) in &mut hud {
-            t.0 = sheet.hud.clone();
+            t.0.clone_from(&sheet.hud);
             commands.entity(id).insert(Visibility::Visible);
         }
     }
@@ -80,17 +85,19 @@ fn populate(
     }
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "Bevy observer parameter")]
 fn captured(event: On<ScreenshotCaptured>, mut frame: ResMut<ResultFrame>) {
     if let Ok(image) = event.image.clone().try_into_dynamic() {
         frame.0 = Some(image.into_rgba8().into_raw());
     }
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "Bevy observer parameter")]
 fn captured_motion(event: On<ScreenshotCaptured>, mut frame: ResMut<ResultFrame>) {
     if let Ok(image) = event.image.clone().try_into_dynamic() {
         frame.0 = Some(
             image
-                .thumbnail_exact(FRAME_WIDTH as u32, FRAME_HEIGHT as u32)
+                .thumbnail_exact(FRAME_WIDTH, FRAME_HEIGHT)
                 .into_rgba8()
                 .into_raw(),
         );
@@ -98,17 +105,16 @@ fn captured_motion(event: On<ScreenshotCaptured>, mut frame: ResMut<ResultFrame>
 }
 
 fn place_frame(atlas: &mut [u8], index: usize, pixels: &[u8]) -> Result<(), String> {
-    if index >= FRAME_COUNT
-        || pixels.len() != FRAME_BYTES
-        || atlas.len() != FRAME_COUNT * FRAME_BYTES
-    {
+    let frames = usize::from(FRAME_COUNT);
+    if index >= frames || pixels.len() != FRAME_BYTES || atlas.len() != frames * FRAME_BYTES {
         return Err("Dimensions de la séquence incorrectes.".into());
     }
-    let stride = FRAME_WIDTH * 4;
-    let left = (index % COLUMNS) * stride;
-    let top = (index / COLUMNS) * FRAME_HEIGHT;
+    let stride = FRAME_WIDTH as usize * 4;
+    let columns = usize::from(COLUMNS);
+    let left = (index % columns) * stride;
+    let top = (index / columns) * FRAME_HEIGHT as usize;
     for (row, line) in pixels.chunks_exact(stride).enumerate() {
-        let start = (top + row) * stride * COLUMNS + left;
+        let start = (top + row) * stride * columns + left;
         atlas[start..start + stride].copy_from_slice(line);
     }
     Ok(())
@@ -147,7 +153,7 @@ fn render_motion(
         serde_json::to_vec(&(name, Vec::<()>::new())).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     let offset = bytes.len();
-    bytes.resize(offset + FRAME_BYTES * FRAME_COUNT, 0);
+    bytes.resize(offset + FRAME_BYTES * usize::from(FRAME_COUNT), 0);
     let mut previous: Option<Vec<u8>> = None;
     let mut transitions = 0;
     for i in 0..FRAME_COUNT {
@@ -158,25 +164,28 @@ fn render_motion(
                 return Err("Le personnage 3D du module n’est pas chargé.".into());
             };
             angle.0 = (if in_sheet { 0.23 } else { 0. })
-                + std::f32::consts::TAU * i as f32 / FRAME_COUNT as f32;
+                + std::f32::consts::TAU * f32::from(i) / f32::from(FRAME_COUNT);
             // Publish the new camera pose before capturing the composite.
             app.update();
         } else if i != 0 {
             // Two substeps respect the gameplay animation's 60 ms delta cap.
             // Frame zero is the resting book. The other eleven intervals must
             // reach the end of the fade before the Studio pauses playback.
-            let step = Duration::from_secs_f32(page_turn::SECONDS / (2 * (FRAME_COUNT - 1)) as f32);
+            let step =
+                Duration::from_secs_f32(page_turn::SECONDS / f32::from(2 * (FRAME_COUNT - 1)));
             app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
             app.update();
             app.update();
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         }
         let pixels = read_motion_frame(app, target)?;
-        place_frame(&mut bytes[offset..], i, &pixels)?;
+        place_frame(&mut bytes[offset..], usize::from(i), &pixels)?;
         if let Some(last) = &previous
             && pixels
-                .chunks_exact(4)
-                .zip(last.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(last.as_chunks::<4>().0)
                 .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 12))
                 .take(64)
                 .count()
@@ -190,6 +199,141 @@ fn render_motion(
         return Err("L’animation demandée n’est pas visible sur cet écran.".into());
     }
     Ok(bytes)
+}
+
+/// Page of the shared navigation demonstrated by a non-custom preview screen.
+fn page_for(screen: u8) -> Option<Page> {
+    Some(match screen {
+        1 => Page::Explore,
+        2 => Page::Bag,
+        3 => Page::Character,
+        4 => Page::Techniques,
+        5 => Page::Spellbook,
+        6 => Page::Journal,
+        7 => Page::Map,
+        8 => Page::Dialogue,
+        9 => Page::Merchant,
+        10 => Page::Craft,
+        11 => Page::Alchemy,
+        12 => Page::Pause,
+        13 => Page::Saves,
+        24 => Page::Party,
+        25 => Page::Orders,
+        26 => Page::Relations,
+        27 => Page::Combat,
+        28 => Page::Loot,
+        29 => Page::Storage,
+        30 | 31 => Page::Trade,
+        32 => Page::Camp,
+        33 => Page::Rescue,
+        34 => Page::Factions,
+        _ => return None,
+    })
+}
+
+fn interface_sheet(
+    runtime: &GameplayRuntime,
+    view: &GameView,
+    screen: u8,
+    motion: bool,
+) -> Result<Sheet, String> {
+    let mut nav = Navigation::default();
+    nav.page = page_for(screen).ok_or("Écran inconnu")?;
+    let mut sheet = nav.project(runtime.session(), view, true, None, true);
+    sheet.screen = screen;
+    sheet.design = runtime
+        .session()
+        .document()
+        .game_interface()
+        .and_then(|d| d.screen(screen))
+        .cloned()
+        .unwrap_or_default();
+    if motion && matches!(screen, 5 | 6) && !sheet.design.show_art {
+        return Err("Réactivez les illustrations du livre pour le feuilleter.".into());
+    }
+    Ok(sheet)
+}
+
+fn preview_assets(screen: u8) -> Option<String> {
+    if matches!(screen, 2 | 3 | 16 | 17 | 19..=21) {
+        std::env::var("FORGE_PREVIEW_ASSETS").ok()
+    } else {
+        None
+    }
+}
+
+fn install_preview_time(app: &mut App, motion: bool, portrait: bool) {
+    if !(motion || portrait) {
+        return;
+    }
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    if !portrait {
+        app.add_systems(
+            PostUpdate,
+            page_turn::animate.before(bevy::ui::UiSystems::Layout),
+        );
+    }
+}
+
+fn adapter_name(app: &App) -> Result<String, String> {
+    let adapter = app
+        .sub_app(bevy::render::RenderApp)
+        .world()
+        .resource::<bevy::render::renderer::RenderAdapterInfo>();
+    let name = adapter.name.clone();
+    if let Ok(required) = std::env::var("WGPU_ADAPTER_NAME")
+        && !name.to_lowercase().contains(&required.to_lowercase())
+    {
+        return Err("Carte graphique inattendue".into());
+    }
+    Ok(name)
+}
+
+fn capture_still(
+    app: &mut App,
+    target: &Handle<Image>,
+    name: &str,
+    portrait: bool,
+) -> Result<Vec<u8>, String> {
+    for i in 0..180 {
+        if i == if portrait { 64 } else { 24 } {
+            app.world_mut()
+                .spawn(Screenshot::image(target.clone()))
+                .observe(captured);
+        }
+        app.update();
+        if let Some(pixels) = app.world_mut().resource_mut::<ResultFrame>().0.take() {
+            let nodes = layout_nodes(app.world_mut());
+            let mut bytes = serde_json::to_vec(&(name, nodes)).map_err(|e| e.to_string())?;
+            bytes.push(b'\n');
+            bytes.extend(pixels);
+            return Ok(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    Err("Le rendu de l’interface n’a pas abouti.".into())
+}
+
+fn layout_nodes(world: &mut World) -> Vec<(String, f32, f32, f32, f32)> {
+    let mut nodes = Vec::new();
+    for (part, node, transform, visible, image) in world
+        .query::<(
+            &nautical::chrome::LayoutPart,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &InheritedVisibility,
+            Option<&ImageNode>,
+        )>()
+        .iter(world)
+    {
+        let (scale, _, center) = transform.to_scale_angle_translation();
+        let size = node.size() * scale.abs();
+        if visible.get() && size.min_element() > 0.0 && image.is_none_or(|i| i.color != Color::NONE)
+        {
+            nodes.push((part.key.clone(), center.x, center.y, size.x, size.y));
+        }
+    }
+    nodes
 }
 
 /// Runs once in the private module process, without opening a save or advancing gameplay.
@@ -212,50 +356,10 @@ pub fn render_interface_preview(
     let custom = matches!(screen, 14 | 16..=23);
     let mut view = game_view(runtime.session());
     if !custom {
-        let mut nav = Navigation::default();
-        nav.page = match screen {
-            1 => Page::Explore,
-            2 => Page::Bag,
-            3 => Page::Character,
-            4 => Page::Techniques,
-            5 => Page::Spellbook,
-            6 => Page::Journal,
-            7 => Page::Map,
-            8 => Page::Dialogue,
-            9 => Page::Merchant,
-            10 => Page::Craft,
-            11 => Page::Alchemy,
-            12 => Page::Pause,
-            13 => Page::Saves,
-            24 => Page::Party,
-            25 => Page::Orders,
-            26 => Page::Relations,
-            27 => Page::Combat,
-            28 => Page::Loot,
-            29 => Page::Storage,
-            30 | 31 => Page::Trade,
-            32 => Page::Camp,
-            33 => Page::Rescue,
-            34 => Page::Factions,
-            _ => return Err("Écran inconnu".into()),
-        };
-        let mut sheet = nav.project(runtime.session(), &view, true, None, true);
-        sheet.screen = screen;
-        sheet.design = runtime
-            .session()
-            .document()
-            .game_interface()
-            .and_then(|d| d.screen(screen))
-            .cloned()
-            .unwrap_or_default();
-        if motion && matches!(screen, 5 | 6) && !sheet.design.show_art {
-            return Err("Réactivez les illustrations du livre pour le feuilleter.".into());
-        }
+        let sheet = interface_sheet(&runtime, &view, screen, motion)?;
         view.sheet = Some(sheet);
     }
-    let assets = std::env::var("FORGE_PREVIEW_ASSETS")
-        .ok()
-        .filter(|_| matches!(screen, 2 | 3 | 16 | 17 | 19..=21));
+    let assets = preview_assets(screen);
     let portrait = assets.is_some();
     if motion && matches!(screen, 2 | 3 | 16 | 17 | 19..=21) && !portrait {
         return Err("Aucun personnage 3D n’est disponible dans ce module.".into());
@@ -308,15 +412,7 @@ pub fn render_interface_preview(
                 .chain()
                 .before(bevy::ui::UiSystems::Layout),
         );
-    if motion || portrait {
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        if !portrait {
-            app.add_systems(
-                PostUpdate,
-                page_turn::animate.before(bevy::ui::UiSystems::Layout),
-            );
-        }
-    }
+    install_preview_time(&mut app, motion, portrait);
     if portrait {
         install_party_portrait(&mut app);
     }
@@ -325,54 +421,9 @@ pub fn render_interface_preview(
     }
     app.finish();
     app.cleanup();
-    let adapter = app
-        .sub_app(bevy::render::RenderApp)
-        .world()
-        .resource::<bevy::render::renderer::RenderAdapterInfo>();
-    let name = adapter.name.clone();
-    if let Ok(required) = std::env::var("WGPU_ADAPTER_NAME")
-        && !name.to_lowercase().contains(&required.to_lowercase())
-    {
-        return Err("Carte graphique inattendue".into());
-    }
+    let name = adapter_name(&app)?;
     if motion {
         return render_motion(&mut app, &target, &name, portrait);
     }
-    for i in 0..180 {
-        if i == if portrait { 64 } else { 24 } {
-            app.world_mut()
-                .spawn(Screenshot::image(target.clone()))
-                .observe(captured);
-        }
-        app.update();
-        if let Some(pixels) = app.world_mut().resource_mut::<ResultFrame>().0.take() {
-            let world = app.world_mut();
-            let mut nodes = Vec::new();
-            for (part, node, transform, visible, image) in world
-                .query::<(
-                    &nautical::chrome::LayoutPart,
-                    &ComputedNode,
-                    &UiGlobalTransform,
-                    &InheritedVisibility,
-                    Option<&ImageNode>,
-                )>()
-                .iter(world)
-            {
-                let (scale, _, center) = transform.to_scale_angle_translation();
-                let size = node.size() * scale.abs();
-                if visible.get()
-                    && size.min_element() > 0.0
-                    && image.is_none_or(|i| i.color != Color::NONE)
-                {
-                    nodes.push((&part.key, center.x, center.y, size.x, size.y));
-                }
-            }
-            let mut bytes = serde_json::to_vec(&(name, nodes)).map_err(|e| e.to_string())?;
-            bytes.push(b'\n');
-            bytes.extend(pixels);
-            return Ok(bytes);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(12));
-    }
-    Err("Le rendu de l’interface n’a pas abouti.".into())
+    capture_still(&mut app, &target, &name, portrait)
 }

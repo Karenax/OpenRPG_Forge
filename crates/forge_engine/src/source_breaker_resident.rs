@@ -318,6 +318,26 @@ struct Following {
     plan: Arc<SampledTerrainPlan>,
     center: [f64; 2],
     task: Option<FollowTask>,
+    previous_crest: Option<bevy::asset::AssetId<ShaderBuffer>>,
+}
+
+/// Only the visual crest buffer is being replaced for the same water surface.
+/// Never use this for rendering admission or to certify a captured frame.
+#[must_use]
+pub fn camera_handoff(world: &World) -> bool {
+    let (Some(follow), Some(targets), Some(display)) = (
+        world.get_resource::<Following>(),
+        world.get_resource::<Targets>(),
+        world.get_resource::<Display>(),
+    ) else {
+        return false;
+    };
+    follow.previous_crest == Some(display.crest.id())
+        && display.crest != targets.buffers[0]
+        && targets.generation == targets.current_generation.load(Ordering::Acquire)
+        && targets.input.identities().0 == follow.plan.document_hash()
+        && targets.error().is_none()
+        && validate_display(world).is_ok()
 }
 
 struct FollowTask {
@@ -386,6 +406,7 @@ pub(crate) fn replace(
         plan,
         center,
         task: None,
+        previous_crest: None,
     });
     Ok(())
 }
@@ -436,6 +457,7 @@ pub fn follow(
         plan,
         center,
         task: None,
+        previous_crest: None,
     });
     Ok(())
 }
@@ -512,6 +534,12 @@ pub(crate) fn update_follow(world: &mut World, camera: [f64; 2]) -> Result<(), S
                 let mut output = ShaderBuffer::from(vec![0_u32; stations.max(1) * 6 * 4]);
                 output.buffer_description.usage |= wgpu::BufferUsages::COPY_SRC;
                 let output = world.resource_mut::<Assets<ShaderBuffer>>().add(output);
+                // Only a camera retarget can carry an admitted projection across
+                // the visual handoff. A terrain replacement starts from scratch.
+                follow.previous_crest = (targets.ready.load(Ordering::Acquire)
+                    && display_ready(world)
+                    && input.identities() == targets.input.identities())
+                .then(|| targets.buffers[0].id());
                 hide_display(world)?;
                 targets.ready.store(false, Ordering::Release);
                 targets.station_count.store(count, Ordering::Release);
@@ -738,6 +766,9 @@ pub(crate) fn update_display(world: &mut World) -> Result<(), String> {
             lip,
             spray: old.spray,
         });
+        if let Some(mut follow) = world.get_resource_mut::<Following>() {
+            follow.previous_crest = None;
+        }
         targets.switches.fetch_add(1, Ordering::AcqRel);
     }
     let display = world.resource::<Display>();

@@ -96,9 +96,9 @@ fn sync(
             continue;
         };
         let [x, y, z] = binding.offset_mm.map(|v| f32::from(v) * 0.001);
-        let [a, b, c] = binding.degrees.map(|v| f32::from(v).to_radians());
+        let [pitch, yaw, roll] = binding.degrees.map(|v| f32::from(v).to_radians());
         let local = Transform::from_xyz(x, y, z)
-            .with_rotation(Quat::from_euler(EulerRot::XYZ, a, b, c))
+            .with_rotation(Quat::from_euler(EulerRot::XYZ, pitch, yaw, roll))
             .with_scale(Vec3::splat(f32::from(binding.scale_percent) * 0.01));
         commands.spawn((
             Worn(id),

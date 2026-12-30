@@ -22,6 +22,22 @@ entry. The normal runtime still
 rejects declared ocean inputs until the shared water path is qualified; the
 candidate has not yet replaced the existing delivered game executable.
 
+### Camera transitions
+
+Native scenarios and explicit captures with runtime evidence prewarm the
+screenshot pipeline by default. For paired runs, set
+`FORGE_GAME_PREWARM_CAPTURE=0` (cold) or `1` (warm). Prewarming requests
+Bevy's normal screenshot pipeline as soon as the window format is available.
+It does not take a screenshot or bypass readiness
+checks. Add `forge::pipeline=debug` to the process log filter to identify pending
+pipelines. Leave both diagnostic variables unset for regular play.
+
+An admitted player keeps simulating while camera tracking replaces the crest
+buffer on the same shoreline. The previous projection must still belong to
+the water host. Loading, terrain replacement, profile changes and water errors
+retain their admission checks. Projection readiness and capture still require
+the current crest buffer to be displayed.
+
 The native module host formats Bevy events on the emitting thread and sends
 them to a dedicated stderr writer. Its queue holds 4,096 records. A sustained
 stall can still block producers once the queue fills. Normal shutdown drains

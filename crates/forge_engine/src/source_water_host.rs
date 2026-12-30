@@ -294,21 +294,15 @@ fn resident_contours(
         + crate::source_breaker_resident::FOLLOW_ACCEPTANCE_M;
     let expanded = breaker_window(plan, frame, camera, margin)?;
     let original = breaker_window(plan, frame, camera, 0.0)?;
-    let sample = |config| {
-        let contours = source_breaker_contours::shore_contours(config, |x, z| {
-            plan.height_at(x, z).unwrap_or(f64::NAN)
-        })?;
-        source_breaker_geometry::pack_contours(&contours)
-    };
-    select_resident_window(expanded, original, sample)
+    select_resident_window(expanded, original, |x, z| {
+        plan.height_at(x, z).unwrap_or(f64::NAN)
+    })
 }
 
 fn select_resident_window(
     expanded: source_breaker_contours::ContourConfig,
-    original: source_breaker_contours::ContourConfig,
-    sample: impl Fn(
-        source_breaker_contours::ContourConfig,
-    ) -> Result<source_breaker_geometry::PackedContours, &'static str>,
+    mut original: source_breaker_contours::ContourConfig,
+    height_at: impl Fn(f64, f64) -> f64,
 ) -> Result<
     (
         source_breaker_contours::ContourConfig,
@@ -316,12 +310,22 @@ fn select_resident_window(
     ),
     String,
 > {
-    match sample(expanded) {
+    let expanded_result = source_breaker_contours::shore_contours(expanded, &height_at)
+        .and_then(|contours| source_breaker_geometry::pack_contours(&contours));
+    match expanded_result {
         Ok(packed) => Ok((expanded, packed)),
         Err("Shoreline exceeds station limit" | "Shoreline grid is too complex") => {
-            sample(original)
-                .map(|packed| (original, packed))
-                .map_err(str::to_owned)
+            let contours = source_breaker_contours::resident_contours(&mut original, height_at)?;
+            let packed = source_breaker_geometry::pack_contours(&contours)?;
+            if original.station_spacing > expanded.station_spacing {
+                tracing::info!(
+                    spacing_m = original.station_spacing,
+                    stations = packed.stations.len(),
+                    ribbons = packed.ranges.len(),
+                    "Adapted shoreline spacing to the resident GPU buffer"
+                );
+            }
+            Ok((original, packed))
         }
         Err(error) => Err(error.to_owned()),
     }
@@ -1336,22 +1340,17 @@ mod underwater_camera_tests {
             cells: [480, 480],
             ..expanded
         };
-        let sample = |config| {
-            let contours = source_breaker_contours::shore_contours(config, |x, z| {
-                if x > 250.0 { (z * 1.2).sin() } else { -1.0 }
-            })?;
-            source_breaker_geometry::pack_contours(&contours)
-        };
+        let height = |x: f64, z: f64| if x > 250.0 { (z * 1.2).sin() } else { -1.0 };
         assert!(matches!(
-            sample(expanded),
+            source_breaker_contours::shore_contours(expanded, height),
             Err("Shoreline exceeds station limit")
         ));
-        let (chosen, packed) = select_resident_window(expanded, original, sample).unwrap();
+        let (chosen, packed) = select_resident_window(expanded, original, height).unwrap();
         assert!(packed.stations.is_empty());
         assert!(window_covers_emission(chosen, [0.0, 0.0]));
         assert!(!window_covers_emission(chosen, [0.01, 0.0]));
         assert!(matches!(
-            select_resident_window(expanded, original, |_| Err("Non-finite shoreline height")),
+            select_resident_window(expanded, original, |_, _| f64::NAN),
             Err(error) if error == "Non-finite shoreline height"
         ));
     }

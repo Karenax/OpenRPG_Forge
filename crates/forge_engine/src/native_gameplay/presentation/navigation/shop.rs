@@ -1,5 +1,5 @@
 use super::{EntityId, GameAction, GameSession, GameView, Intent, Navigation, Sheet, item_name};
-use forge_gameplay::{EquipmentSlot, ShopDirection, ShopQuote};
+use forge_gameplay::{EquipmentSlot, ItemDefinition, ShopDirection, ShopQuote};
 use std::fmt::Write as _;
 
 const CATEGORIES: [&str; 5] = ["Tout", "Armes", "Armures", "Potions", "Divers"];
@@ -57,7 +57,11 @@ fn category(session: &GameSession, id: EntityId) -> usize {
     {
         return 3;
     }
-    match doc.item(id).and_then(|i| i.equipment()).map(|g| g.slot) {
+    match doc
+        .item(id)
+        .and_then(ItemDefinition::equipment)
+        .map(|g| g.slot)
+    {
         Some(EquipmentSlot::Hand) => 1,
         Some(EquipmentSlot::Head | EquipmentSlot::Body) => 2,
         _ => 4,
@@ -70,37 +74,10 @@ pub(super) fn project(
     sheet: &mut Sheet,
     view: &GameView,
 ) {
-    let doc = session.document();
-    let player = &session.state().actors[&doc.player];
-    let deals = std::mem::take(&mut sheet.actions);
     let quantity = nav.lot.max(1);
+    let deals = std::mem::take(&mut sheet.actions);
     let _ = writeln!(sheet.text, "Quantité par échange   ·   {quantity}");
-    let catalog = &mut nav.catalog;
-    if let Some((id, deal)) = catalog.proposal {
-        if let Some(&index) = deals.iter().find(|i| {
-            matches!(&view.actions[**i].1,
-            GameAction::BuyFromShop{vendor,quote} if *vendor==id && *quote==deal)
-        }) {
-            let _ = writeln!(
-                sheet.text,
-                "Confirmer cet échange ?   ·   {} en réserve",
-                player
-                    .inventory
-                    .get(&deal.currency)
-                    .copied()
-                    .unwrap_or_default()
-            );
-            sheet.actions.push(index);
-            sheet
-                .choices
-                .push(("Annuler le devis".into(), Intent::Shop(Change::Cancel)));
-        } else {
-            sheet
-                .text
-                .push_str("Ce devis n’est plus disponible. Choisissez à nouveau un article.");
-            catalog.proposal = None;
-        }
-    }
+    proposal(session, &mut nav.catalog, sheet, view, &deals);
     for n in super::BTreeSet::from([
         1,
         quantity.saturating_sub(1).max(1),
@@ -112,108 +89,162 @@ pub(super) fn project(
         }
     }
     for side in 0..2 {
-        let mut rows = Vec::new();
-        for index in &deals {
-            let GameAction::BuyFromShop { vendor, quote } = &view.actions[*index].1 else {
-                continue;
-            };
-            if (side == 1) != (quote.direction == ShopDirection::Sell) {
-                continue;
-            }
-            if catalog.category[side] != 0
-                && category(session, quote.item) != catalog.category[side]
-            {
-                continue;
-            }
-            let name = item_name(session, quote.item);
-            let stock = if side == 1 {
-                player.inventory.get(&quote.item).copied()
-            } else {
-                session
-                    .state()
-                    .simulation
-                    .as_ref()
-                    .and_then(|s| s.workshop.as_ref())
-                    .and_then(|w| w.shops.get(vendor))
-                    .and_then(|s| s.stock.get(&quote.item))
-                    .copied()
-            }
-            .unwrap_or_default();
-            if stock < quote.quantity {
-                continue;
-            }
-            let vendor_name = doc.actor(*vendor).map_or("", |a| a.name.as_str());
-            let text = format!(
-                "{name} × {stock}\n{} {}\n{vendor_name}",
-                quote.total,
-                item_name(session, quote.currency)
-            );
-            rows.push((
-                name.to_lowercase(),
-                quote.total,
-                text,
-                Intent::Shop(Change::Select(*vendor, *quote)),
-            ));
-        }
-        if catalog.by_price[side] {
-            rows.sort_by_key(|r| r.1);
-        } else {
-            rows.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-        let pages = rows.len().div_ceil(30).max(1);
-        let page = catalog.page[side].min(pages - 1);
-        catalog.page[side] = page;
-        let mut grid = Grid {
-            title: format!(
-                "{}   ·   {} / {pages}",
-                if side == 0 {
-                    "Marchand"
-                } else {
-                    "Votre sac · Reprise"
-                },
-                page + 1
-            ),
-            ..Default::default()
-        };
-        for (i, label) in CATEGORIES.iter().enumerate() {
-            let mark = if catalog.category[side] == i {
-                "◆ "
-            } else {
-                ""
-            };
-            grid.filters.push((
-                format!("{mark}{label}"),
-                Intent::Shop(Change::Filter(side, i)),
-            ));
-        }
-        grid.filters.push((
-            (if catalog.by_price[side] {
-                "Tri · Prix"
-            } else {
-                "Tri · Nom"
-            })
-            .into(),
-            Intent::Shop(Change::Sort(side)),
-        ));
-        if page > 0 {
-            grid.filters.push((
-                "Précédent".into(),
-                Intent::Shop(Change::Page(side, page - 1)),
-            ));
-        }
-        if page + 1 < pages {
-            grid.filters
-                .push(("Suivant".into(), Intent::Shop(Change::Page(side, page + 1))));
-        }
-        grid.cells = rows
-            .into_iter()
-            .skip(page * 30)
-            .take(30)
-            .map(|(_, _, text, intent)| (text, intent))
-            .collect();
-        if grid.cells.is_empty() {
-            grid.title.push_str("   ·   Aucun article");
-        }
-        sheet.grids.push(grid);
+        sheet
+            .grids
+            .push(grid(session, &mut nav.catalog, view, &deals, side));
     }
+}
+
+fn proposal(
+    session: &GameSession,
+    catalog: &mut Catalog,
+    sheet: &mut Sheet,
+    view: &GameView,
+    deals: &[usize],
+) {
+    let Some((id, deal)) = catalog.proposal else {
+        return;
+    };
+    let doc = session.document();
+    let player = &session.state().actors[&doc.player];
+    let Some(&index) = deals.iter().find(|i| {
+        matches!(&view.actions[**i].1,
+            GameAction::BuyFromShop{vendor,quote} if *vendor==id && *quote==deal)
+    }) else {
+        sheet
+            .text
+            .push_str("Ce devis n’est plus disponible. Choisissez à nouveau un article.");
+        catalog.proposal = None;
+        return;
+    };
+    let _ = writeln!(
+        sheet.text,
+        "Confirmer cet échange ?   ·   {} en réserve",
+        player
+            .inventory
+            .get(&deal.currency)
+            .copied()
+            .unwrap_or_default()
+    );
+    sheet.actions.push(index);
+    sheet
+        .choices
+        .push(("Annuler le devis".into(), Intent::Shop(Change::Cancel)));
+}
+
+fn grid(
+    session: &GameSession,
+    catalog: &mut Catalog,
+    view: &GameView,
+    deals: &[usize],
+    side: usize,
+) -> Grid {
+    let doc = session.document();
+    let player = &session.state().actors[&doc.player];
+    let mut rows = Vec::new();
+    for index in deals {
+        let GameAction::BuyFromShop { vendor, quote } = &view.actions[*index].1 else {
+            continue;
+        };
+        if (side == 1) != (quote.direction == ShopDirection::Sell) {
+            continue;
+        }
+        if catalog.category[side] != 0 && category(session, quote.item) != catalog.category[side] {
+            continue;
+        }
+        let name = item_name(session, quote.item);
+        let stock = if side == 1 {
+            player.inventory.get(&quote.item).copied()
+        } else {
+            session
+                .state()
+                .simulation
+                .as_ref()
+                .and_then(|s| s.workshop.as_ref())
+                .and_then(|w| w.shops.get(vendor))
+                .and_then(|s| s.stock.get(&quote.item))
+                .copied()
+        }
+        .unwrap_or_default();
+        if stock < quote.quantity {
+            continue;
+        }
+        let vendor_name = doc.actor(*vendor).map_or("", |a| a.name.as_str());
+        let text = format!(
+            "{name} × {stock}\n{} {}\n{vendor_name}",
+            quote.total,
+            item_name(session, quote.currency)
+        );
+        rows.push((
+            name.to_lowercase(),
+            quote.total,
+            text,
+            Intent::Shop(Change::Select(*vendor, *quote)),
+        ));
+    }
+    if catalog.by_price[side] {
+        rows.sort_by_key(|r| r.1);
+    } else {
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let pages = rows.len().div_ceil(30).max(1);
+    let page = catalog.page[side].min(pages - 1);
+    catalog.page[side] = page;
+    let mut grid = frame(catalog, pages, page, side);
+    grid.cells = rows
+        .into_iter()
+        .skip(page * 30)
+        .take(30)
+        .map(|(_, _, text, intent)| (text, intent))
+        .collect();
+    if grid.cells.is_empty() {
+        grid.title.push_str("   ·   Aucun article");
+    }
+    grid
+}
+
+fn frame(catalog: &Catalog, pages: usize, page: usize, side: usize) -> Grid {
+    let mut grid = Grid {
+        title: format!(
+            "{}   ·   {} / {pages}",
+            if side == 0 {
+                "Marchand"
+            } else {
+                "Votre sac · Reprise"
+            },
+            page + 1
+        ),
+        ..Default::default()
+    };
+    for (i, label) in CATEGORIES.iter().enumerate() {
+        let mark = if catalog.category[side] == i {
+            "◆ "
+        } else {
+            ""
+        };
+        grid.filters.push((
+            format!("{mark}{label}"),
+            Intent::Shop(Change::Filter(side, i)),
+        ));
+    }
+    grid.filters.push((
+        (if catalog.by_price[side] {
+            "Tri · Prix"
+        } else {
+            "Tri · Nom"
+        })
+        .into(),
+        Intent::Shop(Change::Sort(side)),
+    ));
+    if page > 0 {
+        grid.filters.push((
+            "Précédent".into(),
+            Intent::Shop(Change::Page(side, page - 1)),
+        ));
+    }
+    if page + 1 < pages {
+        grid.filters
+            .push(("Suivant".into(), Intent::Shop(Change::Page(side, page + 1))));
+    }
+    grid
 }

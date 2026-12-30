@@ -52,10 +52,10 @@ pub(super) fn expand_transfers(session: &GameSession, view: &mut GameView, quant
             quantity,
             direction,
         };
-        if !view.actions.iter().any(|(_, existing)| *existing == action) {
-            if let Some(label) = session.container_action_label(&action) {
-                view.actions.push((label, action));
-            }
+        if !view.actions.iter().any(|(_, existing)| *existing == action)
+            && let Some(label) = session.container_action_label(&action)
+        {
+            view.actions.push((label, action));
         }
     }
 }
@@ -65,117 +65,159 @@ pub(super) fn describe(session: &GameSession, page: Page) -> String {
     let Some(simulation) = &document.simulation else {
         return String::new();
     };
-    let Some(catalog) = &simulation.workshop else {
+    if simulation.workshop.is_none() {
         return String::new();
-    };
-    let state = session.state().simulation.as_ref();
-    let active = state
-        .and_then(|state| state.workshop.as_ref())
-        .and_then(|workshop| workshop.actors.get(&document.player));
+    }
     let mut text = String::new();
     if page == Page::Alchemy {
-        let _ = writeln!(
-            text,
-            "Toxicité actuelle : {}",
-            session.alchemy_toxicity(document.player)
-        );
-        let discoveries = session.alchemy_discoveries(document.player);
-        if discoveries.is_empty() {
-            text.push_str("Propriétés connues : aucune.\n");
-        } else {
-            text.push_str("Propriétés découvertes :\n");
-            for (_, property) in discoveries {
-                let _ = writeln!(text, "• {} — {}", property.name, property.description);
-            }
-        }
-        text.push_str(
-            "La préparation ne déclenche pas la toxicité ; elle apparaît à la consommation.\n",
-        );
+        text.push_str(&alchemy_section(session));
     }
-    if let Some(job) = active.and_then(|workshop| workshop.active.as_ref()) {
-        if let Some(recipe) = catalog
-            .workshop
-            .recipes
-            .iter()
-            .find(|recipe| recipe.id == job.recipe)
-        {
-            let elapsed = state.map_or(0, |state| state.elapsed_ns.saturating_sub(job.started_ns));
-            let remaining = recipe
-                .duration_ns
-                .saturating_sub(elapsed)
-                .div_ceil(1_000_000_000);
-            let _ = writeln!(
-                text,
-                "En cours : {} · {} s restantes · compétence {} / difficulté {}",
-                recipe.name, remaining, job.skill, recipe.difficulty
-            );
-            text.push_str("Ingrédients réservés : ");
-            for item in &job.reserved {
-                let name = document
-                    .item(item.item)
-                    .map_or("objet absent", |item| item.name.as_str());
-                let _ = write!(text, "{} × {}  ", name, item.quantity);
-            }
-            text.push('\n');
-        }
+    let (active, job) = job_section(session);
+    if !active {
+        text.push_str(&recipes_section(session, page));
+    }
+    // A job only produces text when a workshop is active.
+    if let Some(job) = job {
+        text.push_str(&job);
+    }
+    text
+}
+
+fn alchemy_section(session: &GameSession) -> String {
+    let player = session.document().player;
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "Toxicité actuelle : {}",
+        session.alchemy_toxicity(player)
+    );
+    let discoveries = session.alchemy_discoveries(player);
+    if discoveries.is_empty() {
+        text.push_str("Propriétés connues : aucune.\n");
     } else {
-        for recipe in &catalog.workshop.recipes {
-            let relevant = match page {
-                Page::Craft => matches!(
-                    recipe.kind,
-                    RecipeKind::Craft | RecipeKind::Repair | RecipeKind::Recover
-                ),
-                Page::Alchemy => {
-                    matches!(recipe.kind, RecipeKind::Extraction | RecipeKind::Alchemy)
-                }
-                _ => false,
-            };
-            if !relevant {
-                continue;
-            }
-            let station = document
-                .object(recipe.station)
-                .map_or("poste absent", |station| station.name.as_str());
-            let _ = write!(
-                text,
-                "{} · {} · {} s · difficulté {}\n  Consomme : ",
-                recipe.name,
-                station,
-                recipe.duration_ns.div_ceil(1_000_000_000),
-                recipe.difficulty
-            );
-            for ingredient in &recipe.ingredients {
-                let name = document
-                    .item(ingredient.item)
-                    .map_or("objet absent", |item| item.name.as_str());
-                let _ = write!(text, "{} × {}  ", name, ingredient.quantity);
-            }
-            if !recipe.tools.is_empty() {
-                text.push_str("· Outils : ");
-                for tool in &recipe.tools {
-                    let _ = write!(
-                        text,
-                        "{}  ",
-                        document
-                            .item(*tool)
-                            .map_or("objet absent", |item| item.name.as_str())
-                    );
-                }
-            }
-            let result = document
-                .item(recipe.result.item)
+        text.push_str("Propriétés découvertes :\n");
+        for (_, property) in discoveries {
+            let _ = writeln!(text, "• {} — {}", property.name, property.description);
+        }
+    }
+    text.push_str(
+        "La préparation ne déclenche pas la toxicité ; elle apparaît à la consommation.\n",
+    );
+    text
+}
+
+fn job_section(session: &GameSession) -> (bool, Option<String>) {
+    let document = session.document();
+    let Some(simulation) = &document.simulation else {
+        return (false, None);
+    };
+    let Some(catalog) = &simulation.workshop else {
+        return (false, None);
+    };
+    let state = session.state().simulation.as_ref();
+    let Some(active) = state
+        .and_then(|state| state.workshop.as_ref())
+        .and_then(|workshop| workshop.actors.get(&document.player))
+    else {
+        return (false, None);
+    };
+    let Some(job) = active.active.as_ref() else {
+        return (false, None);
+    };
+    let Some(recipe) = catalog
+        .workshop
+        .recipes
+        .iter()
+        .find(|recipe| recipe.id == job.recipe)
+    else {
+        return (true, None);
+    };
+    let mut text = String::new();
+    let elapsed = state.map_or(0, |state| state.elapsed_ns.saturating_sub(job.started_ns));
+    let remaining = recipe
+        .duration_ns
+        .saturating_sub(elapsed)
+        .div_ceil(1_000_000_000);
+    let _ = writeln!(
+        text,
+        "En cours : {} · {} s restantes · compétence {} / difficulté {}",
+        recipe.name, remaining, job.skill, recipe.difficulty
+    );
+    text.push_str("Ingrédients réservés : ");
+    for item in &job.reserved {
+        let name = document
+            .item(item.item)
+            .map_or("objet absent", |item| item.name.as_str());
+        let _ = write!(text, "{} × {}  ", name, item.quantity);
+    }
+    text.push('\n');
+    (true, Some(text))
+}
+
+fn recipes_section(session: &GameSession, page: Page) -> String {
+    let document = session.document();
+    let Some(catalog) = document
+        .simulation
+        .as_ref()
+        .and_then(|simulation| simulation.workshop.as_ref())
+    else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for recipe in &catalog.workshop.recipes {
+        let relevant = match page {
+            Page::Craft => matches!(
+                recipe.kind,
+                RecipeKind::Craft | RecipeKind::Repair | RecipeKind::Recover
+            ),
+            Page::Alchemy => matches!(recipe.kind, RecipeKind::Extraction | RecipeKind::Alchemy),
+            _ => false,
+        };
+        if !relevant {
+            continue;
+        }
+        let station = document
+            .object(recipe.station)
+            .map_or("poste absent", |station| station.name.as_str());
+        let _ = write!(
+            text,
+            "{} · {} · {} s · difficulté {}\n  Consomme : ",
+            recipe.name,
+            station,
+            recipe.duration_ns.div_ceil(1_000_000_000),
+            recipe.difficulty
+        );
+        for ingredient in &recipe.ingredients {
+            let name = document
+                .item(ingredient.item)
                 .map_or("objet absent", |item| item.name.as_str());
-            let _ = writeln!(text, "· Produit : {} × {}", result, recipe.result.quantity);
-            if let Some(quality) = recipe.quality_result {
-                let name = document
-                    .item(quality.result.item)
-                    .map_or("objet absent", |item| item.name.as_str());
-                let _ = writeln!(
+            let _ = write!(text, "{} × {}  ", name, ingredient.quantity);
+        }
+        if !recipe.tools.is_empty() {
+            text.push_str("· Outils : ");
+            for tool in &recipe.tools {
+                let _ = write!(
                     text,
-                    "  Maîtrise {} : {} × {}",
-                    quality.minimum_skill, name, quality.result.quantity
+                    "{}  ",
+                    document
+                        .item(*tool)
+                        .map_or("objet absent", |item| item.name.as_str())
                 );
             }
+        }
+        let result = document
+            .item(recipe.result.item)
+            .map_or("objet absent", |item| item.name.as_str());
+        let _ = writeln!(text, "· Produit : {} × {}", result, recipe.result.quantity);
+        if let Some(quality) = recipe.quality_result {
+            let name = document
+                .item(quality.result.item)
+                .map_or("objet absent", |item| item.name.as_str());
+            let _ = writeln!(
+                text,
+                "  Maîtrise {} : {} × {}",
+                quality.minimum_skill, name, quality.result.quantity
+            );
         }
     }
     text

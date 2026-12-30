@@ -250,6 +250,18 @@ impl RuntimeEvidence {
                     .before(bevy::diagnostic::update_frame_count),
             );
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            // A late screenshot pipeline invalidates the renderer inventory and
+            // can hold fixed ticks even when the player has not moved.
+            let capture_expected = self.context.capture_frame.is_some()
+                || std::env::var_os("FORGE_NATIVE_GAMEPLAY_SCENARIO_PATH").is_some();
+            if std::env::var_os("FORGE_GAME_PREWARM_CAPTURE")
+                .map_or(capture_expected, |value| value == "1")
+            {
+                render.add_systems(
+                    bevy::render::Render,
+                    renderer::prewarm_capture.in_set(bevy::render::RenderSystems::Queue),
+                );
+            }
             render
                 .insert_resource(self.context.bridge.clone())
                 .add_systems(ExtractSchedule, renderer::observe);

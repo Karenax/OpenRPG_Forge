@@ -20,6 +20,12 @@ fn item_name(session: &GameSession, id: EntityId) -> &str {
 
 pub(super) fn append(session: &GameSession, view: &mut GameView) {
     let player = session.document().player;
+    append_camp(session, view, player);
+    append_companions(session, view, player);
+    append_trades(session, view, player);
+}
+
+fn append_camp(session: &GameSession, view: &mut GameView, player: EntityId) {
     if session
         .document()
         .party_combat_rules()
@@ -42,6 +48,9 @@ pub(super) fn append(session: &GameSession, view: &mut GameView) {
             }
         }
     }
+}
+
+fn append_companions(session: &GameSession, view: &mut GameView, player: EntityId) {
     if let Some(simulation) = &session.document().simulation {
         for companion in simulation.player_followers.keys().copied() {
             let recruitable = session
@@ -112,6 +121,9 @@ pub(super) fn append(session: &GameSession, view: &mut GameView) {
             }
         }
     }
+}
+
+fn append_trades(session: &GameSession, view: &mut GameView, player: EntityId) {
     if let Ok(offers) = session.trade_offers_for(player) {
         for entry in offers {
             if entry.status != TradeStatus::Open {
@@ -157,6 +169,39 @@ pub(super) fn append(session: &GameSession, view: &mut GameView) {
 
 pub(super) fn pages(session: &GameSession) -> Vec<(Page, String)> {
     let document = session.document();
+    let mut pages = vec![(Page::Party, group_page(session))];
+    if let Some(relations) = relations_page(session) {
+        pages.push((Page::Relations, relations));
+    }
+    if document
+        .party_combat_rules()
+        .is_some_and(|rules| rules.camp.is_some())
+    {
+        pages.push((Page::Camp, camp_page(session)));
+    }
+    if let Some(rescue) = rescue_page(session) {
+        pages.push((Page::Rescue, rescue));
+    }
+    if let Some(orders) = orders_page(session) {
+        pages.push((Page::Orders, orders));
+    }
+    if document.factions.is_some() {
+        pages.push((Page::Factions, factions_page(session)));
+    }
+    if document
+        .actors
+        .iter()
+        .filter(|actor| actor.role == ActorRole::Player)
+        .count()
+        > 1
+    {
+        pages.push((Page::Trade, trade_page(session)));
+    }
+    pages
+}
+
+fn group_page(session: &GameSession) -> String {
+    let document = session.document();
     let state = session.state();
     let mut group = String::new();
     for actor in document
@@ -182,7 +227,12 @@ pub(super) fn pages(session: &GameSession) -> Vec<(Page, String)> {
     if group.is_empty() {
         group.push_str("Aucun membre disponible.");
     }
+    group
+}
 
+fn factions_page(session: &GameSession) -> String {
+    let document = session.document();
+    let state = session.state();
     let mut factions = String::new();
     if let Some(definitions) = &document.factions {
         if let Some(own) = definitions.actor_faction(document.player) {
@@ -206,7 +256,11 @@ pub(super) fn pages(session: &GameSession) -> Vec<(Page, String)> {
     if factions.is_empty() {
         factions.push_str("Aucune opinion connue.");
     }
+    factions
+}
 
+fn trade_page(session: &GameSession) -> String {
+    let document = session.document();
     let mut trade = String::new();
     match session.trade_offers_for(document.player) {
         Ok(offers) => {
@@ -241,85 +295,72 @@ pub(super) fn pages(session: &GameSession) -> Vec<(Page, String)> {
         }
         Err(_) => trade.push_str("Les offres sont momentanément indisponibles."),
     }
-    let mut pages = vec![(Page::Party, group)];
-    if let Some(rules) = document.party_combat_rules() {
-        let mut relations = String::new();
-        for rule in &rules.companion_relations {
-            let member = |actor| actor == document.player || session.companion_recruited(actor);
-            if !rule.visible || !member(rule.observer) || !member(rule.subject) {
-                continue;
-            }
-            let value = session
-                .companion_relation(rule.observer, rule.subject)
-                .map_or_else(|| "inconnue".to_owned(), |value| value.to_string());
-            let _ = writeln!(
-                relations,
-                "{} envers {} : {}",
-                actor_name(session, rule.observer),
-                actor_name(session, rule.subject),
-                value
-            );
+    trade
+}
+
+fn relations_page(session: &GameSession) -> Option<String> {
+    let document = session.document();
+    let rules = document.party_combat_rules()?;
+    let mut relations = String::new();
+    for rule in &rules.companion_relations {
+        let member = |actor| actor == document.player || session.companion_recruited(actor);
+        if !rule.visible || !member(rule.observer) || !member(rule.subject) {
+            continue;
         }
-        if !relations.is_empty() {
-            pages.push((Page::Relations, relations));
-        }
-    }
-    if document
-        .party_combat_rules()
-        .is_some_and(|rules| rules.camp.is_some())
-    {
-        let mut camp = session.long_rest_progress(document.player).map_or_else(
-            || "Repos long disponible lorsque le lieu est sûr.".to_owned(),
-            |(elapsed, duration)| format!("Repos long : {elapsed} / {duration} minutes écoulées."),
+        let value = session
+            .companion_relation(rule.observer, rule.subject)
+            .map_or_else(|| "inconnue".to_owned(), |value| value.to_string());
+        let _ = writeln!(
+            relations,
+            "{} envers {} : {}",
+            actor_name(session, rule.observer),
+            actor_name(session, rule.subject),
+            value
         );
-        if let Some(guard) = session.long_rest_guard(document.player) {
-            let _ = write!(camp, "\nDe garde : {}", actor_name(session, guard));
-        }
-        pages.push((Page::Camp, camp));
     }
-    if let Some(simulation) = &document.simulation {
-        let mut rescue = String::new();
-        for companion in simulation.player_followers.keys().copied() {
-            let label = match session.rescue_phase(companion) {
-                Some(RescuePhase::Downed { .. }) => "à terre : peut être stabilisé",
-                Some(RescuePhase::Stabilized) => "stabilisé : peut être relevé",
-                Some(RescuePhase::Dead) => "décédé",
-                _ => continue,
-            };
-            let _ = writeln!(rescue, "{} · {}", actor_name(session, companion), label);
-        }
-        if !rescue.is_empty() {
-            pages.push((Page::Rescue, rescue));
-        }
+    (!relations.is_empty()).then_some(relations)
+}
+
+fn camp_page(session: &GameSession) -> String {
+    let document = session.document();
+    let mut camp = session.long_rest_progress(document.player).map_or_else(
+        || "Repos long disponible lorsque le lieu est sûr.".to_owned(),
+        |(elapsed, duration)| format!("Repos long : {elapsed} / {duration} minutes écoulées."),
+    );
+    if let Some(guard) = session.long_rest_guard(document.player) {
+        let _ = write!(camp, "\nDe garde : {}", actor_name(session, guard));
     }
-    if let Some(simulation) = &document.simulation {
-        let mut orders = String::new();
-        for companion in simulation.player_followers.keys().copied() {
-            let label = match session.tactical_order(companion) {
-                Some(TacticalOrder::Follow) => "suit le groupe".to_owned(),
-                Some(TacticalOrder::Hold) => "attend sur place".to_owned(),
-                Some(TacticalOrder::Attack { target }) => {
-                    format!("attaque {}", actor_name(session, target))
-                }
-                None => continue,
-            };
-            let _ = writeln!(orders, "{} · {}", actor_name(session, companion), label);
-        }
-        if !orders.is_empty() {
-            pages.push((Page::Orders, orders));
-        }
+    camp
+}
+
+fn rescue_page(session: &GameSession) -> Option<String> {
+    let simulation = session.document().simulation.as_ref()?;
+    let mut rescue = String::new();
+    for companion in simulation.player_followers.keys().copied() {
+        let label = match session.rescue_phase(companion) {
+            Some(RescuePhase::Downed { .. }) => "à terre : peut être stabilisé",
+            Some(RescuePhase::Stabilized) => "stabilisé : peut être relevé",
+            Some(RescuePhase::Dead) => "décédé",
+            _ => continue,
+        };
+        let _ = writeln!(rescue, "{} · {}", actor_name(session, companion), label);
     }
-    if document.factions.is_some() {
-        pages.push((Page::Factions, factions));
+    (!rescue.is_empty()).then_some(rescue)
+}
+
+fn orders_page(session: &GameSession) -> Option<String> {
+    let simulation = session.document().simulation.as_ref()?;
+    let mut orders = String::new();
+    for companion in simulation.player_followers.keys().copied() {
+        let label = match session.tactical_order(companion) {
+            Some(TacticalOrder::Follow) => "suit le groupe".to_owned(),
+            Some(TacticalOrder::Hold) => "attend sur place".to_owned(),
+            Some(TacticalOrder::Attack { target }) => {
+                format!("attaque {}", actor_name(session, target))
+            }
+            None => continue,
+        };
+        let _ = writeln!(orders, "{} · {}", actor_name(session, companion), label);
     }
-    if document
-        .actors
-        .iter()
-        .filter(|actor| actor.role == ActorRole::Player)
-        .count()
-        > 1
-    {
-        pages.push((Page::Trade, trade));
-    }
-    pages
+    (!orders.is_empty()).then_some(orders)
 }

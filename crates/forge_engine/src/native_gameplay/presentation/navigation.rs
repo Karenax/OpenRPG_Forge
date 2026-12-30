@@ -7,7 +7,9 @@ mod trade;
 use super::{GameView, NativeGameplayUi, distance_squared, party, target};
 use bevy::prelude::*;
 use forge_core::EntityId;
-use forge_gameplay::{GameAction, GameInterface, GameSession, InterfaceStyle, QuestStatus};
+use forge_gameplay::{
+    GameAction, GameInterface, GameSession, InterfaceStyle, ItemDefinition, QuestStatus,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -196,6 +198,10 @@ impl PendingSave {
 }
 
 #[derive(Resource, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent screen flags toggled one at a time, not a state machine"
+)]
 pub(super) struct Navigation {
     pub page: Page,
     pub leaf: usize,
@@ -560,7 +566,7 @@ fn bag(session: &GameSession, nav: &Navigation, sheet: &mut Sheet) {
                     .equipped
                     .get(&gear.slot)
                     .and_then(|key| doc.item(*key))
-                    .and_then(|worn| worn.equipment())
+                    .and_then(ItemDefinition::equipment)
                     .map_or(0, |g| g.attack_protection_bonus);
                 let delta = if equipped {
                     -i64::from(old)
@@ -618,24 +624,8 @@ fn character(session: &GameSession, sheet: &mut Sheet) {
         measure(actor.vitality, player.max_vitality),
         measure(actor.stamina, doc.profile.max_stamina)
     );
-    if groups[0]
-        && let Some(person) = session.state().characters.get(&doc.player)
-    {
-        let _ = writeln!(sheet.text, "Origine · {}", person.draft.origin);
-        for (attribute, value) in &person.progress.attributes {
-            let base = person
-                .draft
-                .attributes
-                .get(attribute)
-                .copied()
-                .unwrap_or_default();
-            let _ = writeln!(sheet.text, "{attribute}  {value}   ·   départ {base}");
-        }
-        let _ = writeln!(
-            sheet.text,
-            "Points de talent {} · Caractéristiques {}",
-            person.progress.talent_points, person.progress.attribute_points
-        );
+    if groups[0] {
+        origin(session, sheet);
     }
     let toxicity = session.alchemy_toxicity(doc.player);
     if toxicity > 0 {
@@ -663,25 +653,56 @@ fn character(session: &GameSession, sheet: &mut Sheet) {
             );
         }
     }
+    training(session, sheet, groups[2], groups[3]);
+    effects_and_rank(session, sheet, groups[4]);
+}
+
+fn origin(session: &GameSession, sheet: &mut Sheet) {
+    let doc = session.document();
+    if let Some(person) = session.state().characters.get(&doc.player) {
+        let _ = writeln!(sheet.text, "Origine · {}", person.draft.origin);
+        for (attribute, value) in &person.progress.attributes {
+            let base = person
+                .draft
+                .attributes
+                .get(attribute)
+                .copied()
+                .unwrap_or_default();
+            let _ = writeln!(sheet.text, "{attribute}  {value}   ·   départ {base}");
+        }
+        let _ = writeln!(
+            sheet.text,
+            "Points de talent {} · Caractéristiques {}",
+            person.progress.talent_points, person.progress.attribute_points
+        );
+    }
+}
+
+fn training(session: &GameSession, sheet: &mut Sheet, skills: bool, talents: bool) {
+    let doc = session.document();
     if let Some(person) = session.state().characters.get(&doc.player)
         && let Some(profile) = doc
             .creator
             .as_ref()
             .and_then(|c| c.character_creation.as_ref())
     {
-        for (key, value) in person.progress.skills.iter().filter(|_| groups[2]) {
+        for (key, value) in person.progress.skills.iter().filter(|_| skills) {
             if *value > 0
                 && let Some(rule) = profile.skills.get(key)
             {
                 let _ = writeln!(sheet.text, "{}   {value}", rule.name);
             }
         }
-        for (key, rank) in person.progress.talents.iter().filter(|_| groups[3]) {
+        for (key, rank) in person.progress.talents.iter().filter(|_| talents) {
             if let Some(talent) = profile.talents.get(key) {
                 let _ = writeln!(sheet.text, "{}   ·   rang {rank}", talent.name);
             }
         }
     }
+}
+
+fn effects_and_rank(session: &GameSession, sheet: &mut Sheet, shown: bool) {
+    let doc = session.document();
     if let Some((rules, state)) = doc
         .simulation
         .as_ref()
@@ -690,7 +711,7 @@ fn character(session: &GameSession, sheet: &mut Sheet) {
         for active in state
             .effects
             .values()
-            .filter(|e| groups[4] && e.target == doc.player && e.expires_at_ns > state.elapsed_ns)
+            .filter(|e| shown && e.target == doc.player && e.expires_at_ns > state.elapsed_ns)
         {
             if let Some(effect) = rules.effect(active.effect) {
                 let _ = writeln!(
@@ -734,7 +755,7 @@ fn journal(session: &GameSession, nav: &Navigation, sheet: &mut Sheet) {
     if entries.is_empty() {
         sheet.text.push_str("Aucune quête commencée.");
     }
-    sheet.contents = entries.iter().map(|e| e.name.to_string()).collect();
+    sheet.contents = entries.iter().map(|e| e.name.clone()).collect();
     paginate(nav, sheet);
     for entry in entries.into_iter().skip(sheet.leaf).take(1) {
         let _ = writeln!(sheet.text, "{}   ·   {}", entry.name, entry.status.label());
@@ -826,7 +847,7 @@ fn abilities(session: &GameSession, nav: &Navigation, sheet: &mut Sheet) {
     if sheet.page == Page::Spellbook {
         sheet.contents = ids
             .iter()
-            .filter_map(|id| rules.ability(*id).map(|a| a.name.to_string()))
+            .filter_map(|id| rules.ability(*id).map(|a| a.name.clone()))
             .collect();
         paginate(nav, sheet);
     }
@@ -967,8 +988,8 @@ fn cartography(session: &GameSession, nav: &Navigation, sheet: &mut Sheet, confi
     for (name, x, z) in marks {
         sheet.markers.push((
             name,
-            50. + 76. * (x - (max_x + min_x) * 0.5) / width,
-            50. + 76. * (z - (max_z + min_z) * 0.5) / width,
+            50. + 76. * (x - max_x.midpoint(min_x)) / width,
+            50. + 76. * (z - max_z.midpoint(min_z)) / width,
         ));
     }
 }
@@ -1103,7 +1124,6 @@ impl Navigation {
         let doc = session.document();
         let fallback = GameInterface::default();
         let config = doc.game_interface().unwrap_or(&fallback);
-        let actor = &session.state().actors[&doc.player];
         let screen = if self.page == Page::Trade
             && view
                 .actions
@@ -1121,18 +1141,106 @@ impl Navigation {
             style: config.style,
             ..default()
         };
-        if config.show_vitals {
-            sheet
-                .hud
-                .push_str(view.summary.lines().next().unwrap_or_default());
+        self.refresh_discovered(session, config);
+        self.hud(&mut sheet, session, view, config, preferences);
+        if !open {
+            return sheet;
         }
+        let pages = self.pages(session, view, &mut sheet);
+        header(&mut sheet, session, &pages);
+        if let Some(label) = pages.get(&self.page) {
+            sheet.text.push_str(label);
+        }
+        match self.page {
+            Page::Explore => {
+                sheet
+                    .actions
+                    .sort_by_key(|i| priority(session, &view.actions[*i].1));
+                for (id, _) in &view.dialogues {
+                    if let Some(actor) = doc.actor(*id) {
+                        sheet
+                            .choices
+                            .push((format!("Parler à {}", actor.name), Intent::Speak(*id)));
+                    }
+                }
+                for page in Page::SECTIONS {
+                    if !pages.contains_key(&page) || page == Page::Dialogue {
+                        continue;
+                    }
+                    let label = Page::DIRECT.iter().position(|p| *p == page).map_or_else(
+                        || page.title().to_owned(),
+                        |i| format!("{}    ·    {}", config.shortcuts[i], page.title()),
+                    );
+                    sheet.choices.push((label, Intent::Visit(page)));
+                }
+                sheet
+                    .choices
+                    .push(("P    ·    Pause".into(), Intent::Visit(Page::Pause)));
+            }
+            Page::Factions => factions::project(session, self, &mut sheet),
+            Page::Craft | Page::Alchemy => sheet
+                .text
+                .push_str(&super::workshop::describe(session, self.page)),
+            Page::Merchant => shop::project(session, self, &mut sheet, view),
+            Page::Trade => self.offer.project(session, &mut sheet),
+            Page::Bag => bag(session, self, &mut sheet),
+            Page::Character => character(session, &mut sheet),
+            Page::Map => cartography(session, self, &mut sheet, config),
+            Page::Journal => journal(session, self, &mut sheet),
+            Page::Techniques | Page::Spellbook => abilities(session, self, &mut sheet),
+            Page::Dialogue => {
+                for (_, line) in &view.dialogues {
+                    let _ = writeln!(sheet.text, "{line}");
+                }
+            }
+            Page::Combat | Page::Storage | Page::Loot => {
+                target_list(session, &mut sheet, view, self);
+            }
+            Page::Saves | Page::Pause => saves(&mut sheet, self, resume, preferences),
+            _ => {}
+        }
+        if self.page != Page::Explore && self.page != Page::Dialogue {
+            sheet.choices.push((
+                "Retour aux actions".to_owned(),
+                Intent::Visit(Page::Explore),
+            ));
+        }
+        if let Some(notice) = &self.notice {
+            let _ = write!(sheet.text, "\n{notice}");
+        }
+        sheet.choices.push(("Revenir au jeu".into(), Intent::Close));
+        sheet
+    }
+
+    fn refresh_discovered(&mut self, session: &GameSession, config: &GameInterface) {
+        let doc = session.document();
         if doc.game_interface().is_some() {
             if self.discovered != session.state().explored_places {
                 self.discovered.clone_from(&session.state().explored_places);
             }
-        } else if actor.active && actor.vitality > 0 {
+        } else if let Some(actor) = session.state().actors.get(&doc.player)
+            && actor.active
+            && actor.vitality > 0
+        {
             self.discovered
                 .extend(config.nearby_places(doc, actor.position));
+        }
+    }
+
+    fn hud(
+        &mut self,
+        sheet: &mut Sheet,
+        session: &GameSession,
+        view: &GameView,
+        config: &GameInterface,
+        preferences: bool,
+    ) {
+        let doc = session.document();
+        let actor = &session.state().actors[&doc.player];
+        if config.show_vitals {
+            sheet
+                .hud
+                .push_str(view.summary.lines().next().unwrap_or_default());
         }
         if let Some(id) = self.tracked {
             let entry = session
@@ -1213,9 +1321,15 @@ impl Navigation {
                 sheet.hud.push_str("     F3  Réglages");
             }
         }
-        if !open {
-            return sheet;
-        }
+    }
+
+    fn pages(
+        &mut self,
+        session: &GameSession,
+        view: &GameView,
+        sheet: &mut Sheet,
+    ) -> BTreeMap<Page, String> {
+        let doc = session.document();
         let mut pages = BTreeMap::<Page, String>::new();
         for page in [Page::Bag, Page::Character, Page::Saves] {
             pages.insert(page, String::new());
@@ -1251,131 +1365,82 @@ impl Navigation {
             }
             sheet.actions.push(index);
         }
-        if let Some(label) = pages.get(&self.page) {
-            sheet.text.push_str(label);
-        }
-        if matches!(
-            sheet.page,
-            Page::Bag | Page::Spellbook | Page::Journal | Page::Character | Page::Techniques
-        ) {
-            sheet.tabs = [
-                Page::Character,
-                Page::Bag,
-                Page::Techniques,
-                Page::Spellbook,
-                Page::Journal,
-            ]
-            .into_iter()
-            .filter(|p| pages.contains_key(p))
-            .collect();
-            if let Some(player) = doc.actor(doc.player) {
-                let actor = &session.state().actors[&doc.player];
-                sheet.hero = session
-                    .state()
-                    .characters
-                    .get(&doc.player)
-                    .map_or_else(|| player.name.to_string(), |p| p.draft.name.to_string());
-                sheet.readings = [
-                    (actor.vitality, player.max_vitality),
-                    (actor.stamina, doc.profile.max_stamina),
-                ];
-                sheet.vitals = format!(
-                    "Vie   {} / {}      ·      Endurance   {} / {}",
-                    actor.vitality, player.max_vitality, actor.stamina, doc.profile.max_stamina
-                );
-            }
-        }
-        match self.page {
-            Page::Explore => {
-                sheet
-                    .actions
-                    .sort_by_key(|i| priority(session, &view.actions[*i].1));
-                for (id, _) in &view.dialogues {
-                    if let Some(actor) = doc.actor(*id) {
-                        sheet
-                            .choices
-                            .push((format!("Parler à {}", actor.name), Intent::Speak(*id)));
-                    }
-                }
-                for page in Page::SECTIONS {
-                    if !pages.contains_key(&page) || page == Page::Dialogue {
-                        continue;
-                    }
-                    let label = Page::DIRECT.iter().position(|p| *p == page).map_or_else(
-                        || page.title().to_owned(),
-                        |i| format!("{}    ·    {}", config.shortcuts[i], page.title()),
-                    );
-                    sheet.choices.push((label, Intent::Visit(page)));
-                }
-                sheet
-                    .choices
-                    .push(("P    ·    Pause".into(), Intent::Visit(Page::Pause)));
-            }
-            Page::Factions => factions::project(session, self, &mut sheet),
-            Page::Craft | Page::Alchemy => sheet
-                .text
-                .push_str(&super::workshop::describe(session, self.page)),
-            Page::Merchant => shop::project(session, self, &mut sheet, view),
-            Page::Trade => self.offer.project(session, &mut sheet),
-            Page::Bag => bag(session, self, &mut sheet),
-            Page::Character => character(session, &mut sheet),
-            Page::Map => cartography(session, self, &mut sheet, config),
-            Page::Journal => journal(session, self, &mut sheet),
-            Page::Techniques | Page::Spellbook => abilities(session, self, &mut sheet),
-            Page::Dialogue => {
-                for (_, line) in &view.dialogues {
-                    let _ = writeln!(sheet.text, "{line}");
-                }
-            }
-            Page::Combat | Page::Storage | Page::Loot => {
-                target_list(session, &mut sheet, view, self)
-            }
-            Page::Saves | Page::Pause => {
-                if self.page == Page::Pause {
-                    sheet.text.push_str("Partie solo suspendue.\n");
-                }
-                if let Some(message) = resume {
-                    sheet.text.push_str(message);
-                }
-                if self.pending_save.is_some() {
-                    sheet.text.push_str("\nSauvegarde en attente de stabilisation des objets. Restez ici pour enregistrer automatiquement.");
-                    sheet
-                        .choices
-                        .push(("Annuler la sauvegarde".into(), Intent::Visit(Page::Saves)));
-                } else if self.confirm_save {
-                    sheet.text.push_str("\nRemplacer la sauvegarde par la partie actuelle ? La progression enregistrée sera remplacée.");
-                    sheet
-                        .choices
-                        .push(("Conserver la sauvegarde".into(), Intent::Visit(Page::Saves)));
-                } else {
-                    sheet.text.push_str("\nF5   ·   Enregistrer la progression");
-                }
-                if preferences {
-                    sheet.choices.push((
-                        "F3   ·   Préférences du joueur".into(),
-                        Intent::Settings(false),
-                    ));
-                    sheet
-                        .choices
-                        .push(("F2   ·   Affichage".into(), Intent::Settings(true)));
-                }
-            }
-            _ => {}
-        }
-        if self.page != Page::Explore && self.page != Page::Dialogue {
-            sheet.choices.push((
-                "Retour aux actions".to_owned(),
-                Intent::Visit(Page::Explore),
-            ));
-        }
-        if let Some(notice) = &self.notice {
-            let _ = write!(sheet.text, "\n{notice}");
-        }
-        sheet.choices.push(("Revenir au jeu".into(), Intent::Close));
-        sheet
+        pages
     }
 }
 
+fn header(sheet: &mut Sheet, session: &GameSession, pages: &BTreeMap<Page, String>) {
+    if !matches!(
+        sheet.page,
+        Page::Bag | Page::Spellbook | Page::Journal | Page::Character | Page::Techniques
+    ) {
+        return;
+    }
+    sheet.tabs = [
+        Page::Character,
+        Page::Bag,
+        Page::Techniques,
+        Page::Spellbook,
+        Page::Journal,
+    ]
+    .into_iter()
+    .filter(|p| pages.contains_key(p))
+    .collect();
+    let doc = session.document();
+    let Some(player) = doc.actor(doc.player) else {
+        return;
+    };
+    let actor = &session.state().actors[&doc.player];
+    sheet.hero = session
+        .state()
+        .characters
+        .get(&doc.player)
+        .map_or_else(|| player.name.clone(), |p| p.draft.name.clone());
+    sheet.readings = [
+        (actor.vitality, player.max_vitality),
+        (actor.stamina, doc.profile.max_stamina),
+    ];
+    sheet.vitals = format!(
+        "Vie   {} / {}      ·      Endurance   {} / {}",
+        actor.vitality, player.max_vitality, actor.stamina, doc.profile.max_stamina
+    );
+}
+
+fn saves(sheet: &mut Sheet, nav: &Navigation, resume: Option<&str>, preferences: bool) {
+    if nav.page == Page::Pause {
+        sheet.text.push_str("Partie solo suspendue.\n");
+    }
+    if let Some(message) = resume {
+        sheet.text.push_str(message);
+    }
+    if nav.pending_save.is_some() {
+        sheet.text.push_str("\nSauvegarde en attente de stabilisation des objets. Restez ici pour enregistrer automatiquement.");
+        sheet
+            .choices
+            .push(("Annuler la sauvegarde".into(), Intent::Visit(Page::Saves)));
+    } else if nav.confirm_save {
+        sheet.text.push_str("\nRemplacer la sauvegarde par la partie actuelle ? La progression enregistrée sera remplacée.");
+        sheet
+            .choices
+            .push(("Conserver la sauvegarde".into(), Intent::Visit(Page::Saves)));
+    } else {
+        sheet.text.push_str("\nF5   ·   Enregistrer la progression");
+    }
+    if preferences {
+        sheet.choices.push((
+            "F3   ·   Préférences du joueur".into(),
+            Intent::Settings(false),
+        ));
+        sheet
+            .choices
+            .push(("F2   ·   Affichage".into(), Intent::Settings(true)));
+    }
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Bevy system parameters are owned wrappers"
+)]
 pub(super) fn pause(
     ui: Res<NativeGameplayUi>,
     mut nav: ResMut<Navigation>,
@@ -1440,7 +1505,7 @@ mod tests {
         nav.selected = Some(EntityId::deterministic("test/selection"));
         nav.apply(Intent::Close, &mut ui);
         assert!(!ui.is_open());
-        assert!(nav.page == Page::Explore);
+        assert_eq!(nav.page, Page::Explore);
         assert_eq!(nav.lot, 1);
         assert_eq!(nav.selected, None);
         assert_eq!(nav.floor, None);

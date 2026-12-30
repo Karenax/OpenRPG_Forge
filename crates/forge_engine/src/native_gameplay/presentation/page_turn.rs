@@ -29,8 +29,8 @@ pub(super) struct BookState {
     turning: Option<Turning>,
 }
 fn paper(progress: f32, reverse: bool) -> Mesh {
-    let t = progress.clamp(0., 1.);
-    let angle = PI * t * t * (3. - 2. * t);
+    let phase = progress.clamp(0., 1.);
+    let angle = PI * phase * phase * (3. - 2. * phase);
     let lift = angle.sin();
     let side = if reverse { -1. } else { 1. };
     let mut positions = Vec::new();
@@ -38,24 +38,24 @@ fn paper(progress: f32, reverse: bool) -> Mesh {
     let mut colors = Vec::new();
     let mut indices = Vec::new();
     for row in 0..=ROWS {
-        let v = f32::from(row) / f32::from(ROWS);
-        let mut edge = Vec3::new(0., (0.5 - v) * 1.69 + 0.024, 0.);
+        let down = f32::from(row) / f32::from(ROWS);
+        let mut edge = Vec3::new(0., (0.5 - down) * 1.69 + 0.024, 0.);
         for column in 0..=SEGMENTS {
-            let u = f32::from(column) / f32::from(SEGMENTS);
+            let across = f32::from(column) / f32::from(SEGMENTS);
             // The outside corner leads the turn. The bound edge stays fixed.
-            let theta = angle + lift * (0.94 * (u - 0.44) + 0.41 * (v - 0.5) * u);
+            let theta = angle + lift * (0.94 * (across - 0.44) + 0.41 * (down - 0.5) * across);
             if column != 0 {
                 edge +=
                     Vec3::new(side * theta.cos(), 0., theta.sin()) * (1.315 / f32::from(SEGMENTS));
             }
             positions.push(edge.to_array());
-            uv.push([0.524 + 0.425 * u, 0.055 + v * 0.83]);
-            let shade = (0.61 + 0.37 * theta.cos().abs()) * (0.73 + 0.27 * (u * 10.).min(1.));
+            uv.push([0.524 + 0.425 * across, 0.055 + down * 0.83]);
+            let shade = (0.61 + 0.37 * theta.cos().abs()) * (0.73 + 0.27 * (across * 10.).min(1.));
             colors.push([shade, shade, shade, 1.0_f32]);
             if row != 0 && column != 0 {
-                let b = row * (SEGMENTS + 1) + column;
-                let a = b - SEGMENTS - 1;
-                indices.extend_from_slice(&[a - 1, b - 1, b, a - 1, b, a]);
+                let lower = row * (SEGMENTS + 1) + column;
+                let upper = lower - SEGMENTS - 1;
+                indices.extend_from_slice(&[upper - 1, lower - 1, lower, upper - 1, lower, upper]);
             }
         }
     }
@@ -68,6 +68,67 @@ fn paper(progress: f32, reverse: bool) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U16(indices))
     .with_computed_smooth_normals()
+}
+
+fn build_turn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+    texture: Handle<Image>,
+    backwards: bool,
+) -> Turning {
+    let image = images.add(Image::new_target_texture(
+        1056,
+        704,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    let layer = RenderLayers::layer(27);
+    let mesh = meshes.add(paper(0., backwards));
+    let material = materials.add(StandardMaterial {
+        base_color_texture: Some(texture),
+        unlit: true,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
+    let root = commands
+        .spawn((Transform::default(), Visibility::Inherited))
+        .id();
+    commands.spawn((
+        ChildOf(root),
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(material),
+        layer.clone(),
+        bevy::light::NotShadowCaster,
+        bevy::camera::visibility::NoFrustumCulling,
+    ));
+    commands.spawn((
+        ChildOf(root),
+        OffscreenSceneCamera,
+        Camera3d::default(),
+        Camera {
+            order: -17,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        RenderTarget::Image(image.clone().into()),
+        Msaa::Off,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 2. * (1.0_f32 / 7.).atan(),
+            ..default()
+        }),
+        Transform::from_xyz(0., -0.8, 7.).looking_at(Vec3::ZERO, Vec3::Y),
+        layer,
+    ));
+    Turning {
+        root,
+        image,
+        mesh,
+        elapsed: 0.,
+        reverse: backwards,
+    }
 }
 
 #[allow(
@@ -107,17 +168,16 @@ pub(super) fn animate(
     let reduced = preferences
         .as_deref()
         .is_some_and(|p| p.get().reduce_motion);
-    if changed
+    if (changed
         || target.is_none()
         || reduced
-        || state.turning.as_ref().is_some_and(|a| a.elapsed >= SECONDS)
+        || state.turning.as_ref().is_some_and(|a| a.elapsed >= SECONDS))
+        && let Some(old) = state.turning.take()
     {
-        if let Some(old) = state.turning.take() {
-            commands.entity(old.root).despawn();
-            for mut image in &mut surfaces {
-                image.color = Color::NONE;
-                image.image = Handle::default();
-            }
+        commands.entity(old.root).despawn();
+        for mut image in &mut surfaces {
+            image.color = Color::NONE;
+            image.image = Handle::default();
         }
     }
     if target.is_none() || reduced {
@@ -132,57 +192,14 @@ pub(super) fn animate(
         ) else {
             return;
         };
-        let image = images.add(Image::new_target_texture(
-            1056,
-            704,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
+        state.turning = Some(build_turn(
+            &mut commands,
+            &mut meshes,
+            &mut images,
+            &mut materials,
+            texture.clone(),
+            backwards,
         ));
-        let layer = RenderLayers::layer(27);
-        let mesh = meshes.add(paper(0., backwards));
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(texture.clone()),
-            unlit: true,
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        });
-        let root = commands
-            .spawn((Transform::default(), Visibility::Inherited))
-            .id();
-        commands.spawn((
-            ChildOf(root),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
-            layer.clone(),
-            bevy::light::NotShadowCaster,
-            bevy::camera::visibility::NoFrustumCulling,
-        ));
-        commands.spawn((
-            ChildOf(root),
-            OffscreenSceneCamera,
-            Camera3d::default(),
-            Camera {
-                order: -17,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                ..default()
-            },
-            RenderTarget::Image(image.clone().into()),
-            Msaa::Off,
-            Projection::Perspective(PerspectiveProjection {
-                fov: 2. * (1.0_f32 / 7.).atan(),
-                ..default()
-            }),
-            Transform::from_xyz(0., -0.8, 7.).looking_at(Vec3::ZERO, Vec3::Y),
-            layer,
-        ));
-        state.turning = Some(Turning {
-            root,
-            image,
-            mesh,
-            elapsed: 0.,
-            reverse: backwards,
-        });
     }
     if let Some(turn) = &state.turning {
         let t = turn.elapsed / SECONDS;

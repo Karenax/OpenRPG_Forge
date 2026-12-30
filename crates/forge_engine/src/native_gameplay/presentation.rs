@@ -287,6 +287,39 @@ pub(super) struct UiFont(
     Option<Handle<Image>>,
 );
 
+fn install_fonts(
+    commands: &mut Commands,
+    fonts: &mut Assets<Font>,
+    mut images: Option<&mut Assets<Image>>,
+) -> FontSource {
+    let font = super::native_ui_font(fonts);
+    let cover = images
+        .as_deref_mut()
+        .and_then(|images| nautical::decode(images, include_bytes!("presentation/cover.png")));
+    let heading = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .and_then(|root| std::fs::read(root.join("Fonts/georgia.ttf")).ok())
+        .map_or_else(
+            || font.clone(),
+            |b| FontSource::Handle(fonts.add(Font::from_bytes(b))),
+        );
+    commands.insert_resource(UiFont(
+        font.clone(),
+        images.as_deref_mut().and_then(nautical::load),
+        images
+            .as_deref_mut()
+            .and_then(|images| nautical::decode(images, include_bytes!("presentation/folio.png"))),
+        cover,
+        heading,
+        images.as_deref_mut().and_then(|images| {
+            nautical::decode(images, include_bytes!("presentation/harbour.png"))
+        }),
+        images
+            .and_then(|images| nautical::decode(images, include_bytes!("presentation/items.png"))),
+    ));
+    font
+}
+
 #[allow(clippy::needless_pass_by_value, reason = "Bevy system parameter")]
 pub(super) fn spawn(
     mut commands: Commands,
@@ -296,30 +329,7 @@ pub(super) fn spawn(
 ) {
     nautical::gauges(&mut commands);
     let linked = storage.is_some_and(|s| s.linked().is_some());
-    let font = super::native_ui_font(&mut fonts);
-    let cover = images
-        .as_deref_mut()
-        .and_then(|images| nautical::decode(images, include_bytes!("presentation/cover.png")));
-    let heading = std::env::var_os("WINDIR")
-        .map(std::path::PathBuf::from)
-        .and_then(|root| std::fs::read(root.join("Fonts/georgia.ttf")).ok())
-        .map(|b| FontSource::Handle(fonts.add(Font::from_bytes(b))))
-        .unwrap_or_else(|| font.clone());
-    commands.insert_resource(UiFont(
-        font.clone(),
-        images.as_deref_mut().and_then(nautical::load),
-        images
-            .as_deref_mut()
-            .and_then(|images| nautical::decode(images, include_bytes!("presentation/folio.png"))),
-        cover.clone(),
-        heading,
-        images.as_deref_mut().and_then(|images| {
-            nautical::decode(images, include_bytes!("presentation/harbour.png"))
-        }),
-        images
-            .as_deref_mut()
-            .and_then(|images| nautical::decode(images, include_bytes!("presentation/items.png"))),
-    ));
+    let font = install_fonts(&mut commands, &mut fonts, images.as_deref_mut());
     commands.spawn((
         Hud,
         nautical::chrome::LayoutPart::new(1, "hud"),
@@ -542,6 +552,10 @@ fn choice_button(
     clippy::needless_pass_by_value,
     clippy::too_many_arguments,
     reason = "Bevy system parameters"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keyboard and pointer actions share a single ordered chain of modal input guards"
 )]
 pub(super) fn input(
     keys: Res<ButtonInput<KeyCode>>,
@@ -803,6 +817,26 @@ pub(super) fn queue_passage(
     false
 }
 
+fn revealed_scroll(
+    layout: &ComputedNode,
+    transform: &UiGlobalTransform,
+    button: &ComputedNode,
+    button_transform: &UiGlobalTransform,
+) -> f32 {
+    let top = transform.translation.y - layout.size().y * 0.5;
+    let bottom = transform.translation.y + layout.size().y * 0.5;
+    let button_top = button_transform.translation.y - button.size().y * 0.5;
+    let button_bottom = button_transform.translation.y + button.size().y * 0.5;
+    let offset = if button_top < top {
+        button_top - top
+    } else {
+        (button_bottom - bottom).max(0.0)
+    };
+    let scale = layout.inverse_scale_factor();
+    let maximum = (layout.content_size().y - layout.size().y + layout.scrollbar_size.y).max(0.0);
+    ((layout.scroll_position.y + offset) * scale).clamp(0.0, maximum * scale)
+}
+
 impl PanelControls<'_, '_> {
     fn choose(
         &mut self,
@@ -905,19 +939,7 @@ impl PanelControls<'_, '_> {
             && button.size().y > 0.0
             && layout.size().y > 0.0
         {
-            let top = transform.translation.y - layout.size().y * 0.5;
-            let bottom = transform.translation.y + layout.size().y * 0.5;
-            let button_top = button_transform.translation.y - button.size().y * 0.5;
-            let button_bottom = button_transform.translation.y + button.size().y * 0.5;
-            let offset = if button_top < top {
-                button_top - top
-            } else {
-                (button_bottom - bottom).max(0.0)
-            };
-            let scale = layout.inverse_scale_factor();
-            let maximum =
-                (layout.content_size().y - layout.size().y + layout.scrollbar_size.y).max(0.0);
-            scroll.y = ((layout.scroll_position.y + offset) * scale).clamp(0.0, maximum * scale);
+            scroll.y = revealed_scroll(layout, transform, button, button_transform);
             focus.revealed = Some(*entity);
         }
         (!stale_activation
@@ -1156,6 +1178,10 @@ fn refresh_narrative(
     clippy::type_complexity,
     reason = "One native view reads simulation and current Rapier visibility; UI never fabricates observations"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One Bevy system projects a consistent session snapshot into all HUD queries"
+)]
 pub(super) fn refresh(
     mut commands: Commands,
     runtime: Res<GameplayRuntime>,
@@ -1380,12 +1406,7 @@ fn refresh_hud(
         {
             font.font_size = wanted;
         }
-        *visibility = if ui.open
-            && !view
-                .sheet
-                .as_ref()
-                .is_some_and(|s| s.page == Page::Dialogue)
-        {
+        *visibility = if ui.open && view.sheet.as_ref().is_none_or(|s| s.page != Page::Dialogue) {
             Visibility::Hidden
         } else {
             Visibility::Visible
@@ -1717,14 +1738,18 @@ fn place_panel(
         };
     }
     for mut heading in &mut headings {
-        heading.display = if page != Page::Explore {
-            Display::None
-        } else {
+        heading.display = if page == Page::Explore {
             Display::Flex
+        } else {
+            Display::None
         };
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Nested Bevy grid layout keeps row and cell styles with their parent"
+)]
 fn render_grids(
     parent: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
     sheet: &Sheet,
@@ -1884,6 +1909,10 @@ fn render_grids(
         });
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Sheet layers are spawned in paint order with shared typography"
+)]
 fn render_sheet(
     parent: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
     view: &GameView,
@@ -1896,7 +1925,7 @@ fn render_sheet(
             nautical::tabs(parent, sheet, ui, scale);
         }
         nautical::columns(parent, sheet, ui, scale, |p| {
-            render_choices(p, view, sheet, ui, scale)
+            render_choices(p, view, sheet, ui, scale);
         });
         let notice = view
             .feedback
@@ -2149,25 +2178,22 @@ fn render_actions(
 
 pub(super) fn target(action: &GameAction) -> Option<EntityId> {
     Some(match *action {
-        GameAction::UseAbility { target, .. } | GameAction::Attack { target } => target,
-        GameAction::Stabilize { target } | GameAction::Raise { target } => target,
+        GameAction::UseAbility { target, .. }
+        | GameAction::Attack { target }
+        | GameAction::Stabilize { target }
+        | GameAction::Raise { target } => target,
         GameAction::StartWorkshop { station, .. } => station,
         GameAction::BeginLongRest { .. }
         | GameAction::FinishLongRest
         | GameAction::InterruptLongRest
         | GameAction::CancelWorkshop
-        | GameAction::FinishWorkshop => return None,
-        GameAction::BuyFromShop { vendor, .. } => vendor,
-        GameAction::RecruitCompanion { companion }
-        | GameAction::DismissCompanion { companion }
-        | GameAction::SetTacticalOrder { companion, .. } => companion,
-        GameAction::PrepareSpell { .. }
+        | GameAction::FinishWorkshop
+        | GameAction::PrepareSpell { .. }
         | GameAction::BuyCharacterTalent { .. }
         | GameAction::RaiseCharacterAttribute { .. }
         | GameAction::ConsolidatePractice { .. }
-        | GameAction::CreatePlayerCharacter { .. } => return None,
-        GameAction::ProposeTrade { recipient, .. } => recipient,
-        GameAction::SetEquipment { .. }
+        | GameAction::CreatePlayerCharacter { .. }
+        | GameAction::SetEquipment { .. }
         | GameAction::CancelEffect { .. }
         | GameAction::AcceptTrade { .. }
         | GameAction::CancelTrade { .. }
@@ -2177,6 +2203,11 @@ pub(super) fn target(action: &GameAction) -> Option<EntityId> {
         | GameAction::SkipCinematic
         | GameAction::InterruptCinematic
         | GameAction::InterruptDoorGesture => return None,
+        GameAction::BuyFromShop { vendor, .. } => vendor,
+        GameAction::RecruitCompanion { companion }
+        | GameAction::DismissCompanion { companion }
+        | GameAction::SetTacticalOrder { companion, .. } => companion,
+        GameAction::ProposeTrade { recipient, .. } => recipient,
         GameAction::ChooseDialogue { speaker, .. } => speaker,
         GameAction::Pickup { object }
         | GameAction::TransferItem { object, .. }
@@ -2195,6 +2226,27 @@ pub(super) fn game_view(session: &GameSession) -> GameView {
         &forge_core::player_preferences::PlayerPreferences::default(),
         None,
     )
+}
+
+fn journal_summary(session: &GameSession) -> String {
+    let document = session.document();
+    session
+        .quest_journal()
+        .into_iter()
+        .map(|quest| {
+            format!(
+                "{} : {}{}",
+                quest.name,
+                quest_status_label(quest.status),
+                if document.quest_flow(quest.quest).is_some() {
+                    format!(" · {}", quest.text)
+                } else {
+                    String::new()
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn game_view_with_preferences(
@@ -2218,23 +2270,7 @@ fn game_view_with_preferences(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let quests = session
-        .quest_journal()
-        .into_iter()
-        .map(|quest| {
-            format!(
-                "{} : {}{}",
-                quest.name,
-                quest_status_label(quest.status),
-                if document.quest_flow(quest.quest).is_some() {
-                    format!(" · {}", quest.text)
-                } else {
-                    String::new()
-                }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let quests = journal_summary(session);
     let mut vitals = format!(
         "Vitalité {} · Endurance {}",
         player.vitality, player.stamina

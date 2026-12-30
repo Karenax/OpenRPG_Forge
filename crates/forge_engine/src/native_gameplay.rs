@@ -70,6 +70,10 @@ fn choose_native_ui_font(primary: &[u8]) -> (Handle<Font>, Font) {
 
 /// Inputs to normal native commands, also usable by bounded qualification harnesses.
 #[derive(Message, Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the public command API and avoid allocating each gameplay action in the Bevy queue"
+)]
 pub enum NativeGameplayCommand {
     Action(GameAction),
     Save,

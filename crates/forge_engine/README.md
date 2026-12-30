@@ -1,5 +1,21 @@
 # forge_engine
 
+## Resident shoreline sampling
+
+The water host tries the camera window with a movement margin at 0.6 m
+spacing first. If the grid or ribbon budget overflows, it retries the full
+240 m emission radius without the margin. On this second grid only,
+`source_breaker_contours` fits the spacing to 4,096 packed GPU stations.
+It measures the paths once and searches the spacing on those lengths,
+counting both open endpoints and the repeated station closing each loop.
+The height grid, contour separation and terrain normals are preserved.
+The selected spacing and ribbon count are logged when spacing increases.
+
+The explicit `shore_contours` API still enforces the requested spacing.
+Invalid terrain, ambiguous normals, excessive grid complexity or more
+components than the buffer can represent still return an error. The
+adaptive path never joins or drops islands to make them fit.
+
 `source_atmosphere`, `source_clouds`, `source_sky` and `source_environment`
 own the existing source environment execution: LUTs, temporal cloud history,
 solar/readback publication, sky material, HDR cube/SH programs and their ordered

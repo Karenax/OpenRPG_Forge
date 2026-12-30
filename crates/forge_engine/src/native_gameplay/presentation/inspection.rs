@@ -11,7 +11,7 @@ use bevy::{
     ui::widget::ImageNode,
 };
 use forge_core::EntityId;
-use forge_gameplay::ObjectKind;
+use forge_gameplay::{AvatarFit, ObjectKind};
 
 const INSPECTION_LAYER: usize = 29;
 const SIZE: u32 = 448;
@@ -42,6 +42,71 @@ fn pickup(session: &GameSession, item: EntityId, object: EntityId) -> bool {
         .document()
         .object(object)
         .is_some_and(|o| matches!(&o.kind,ObjectKind::Pickup{item:id,..} if *id==item))
+}
+
+struct PreviewScene {
+    parent: Entity,
+    texture: Handle<Image>,
+}
+
+fn build_preview(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    node: Entity,
+    parts: Vec<(Mesh3d, MeshMaterial3d<StandardMaterial>, Transform)>,
+    center: Vec3,
+    extent: f32,
+) -> PreviewScene {
+    let texture = images.add(Image::new_target_texture(
+        SIZE,
+        SIZE,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    let layer = RenderLayers::layer(INSPECTION_LAYER);
+    let parent = commands
+        .spawn((PreviewRoot, Transform::default(), Visibility::Inherited))
+        .id();
+    for (mesh, material, mut pose) in parts {
+        pose.translation = (pose.translation - center) / extent;
+        pose.scale /= extent;
+        commands.spawn((
+            ChildOf(parent),
+            mesh,
+            material,
+            pose,
+            NotShadowCaster,
+            layer.clone(),
+        ));
+    }
+    commands.spawn((
+        ChildOf(parent),
+        OffscreenSceneCamera,
+        Camera3d::default(),
+        Camera {
+            order: -19,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        RenderTarget::Image(texture.clone().into()),
+        Msaa::Off,
+        Transform::from_xyz(0.72, 0.47, 1.29).looking_at(Vec3::ZERO, Vec3::Y),
+        layer.clone(),
+    ));
+    commands.spawn((
+        ChildOf(parent),
+        PointLight {
+            intensity: 270_000.,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(1.0, 2.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        layer,
+    ));
+    commands
+        .entity(node)
+        .insert((ImageNode::new(texture.clone()), preview_node()));
+    PreviewScene { parent, texture }
 }
 
 #[allow(
@@ -122,57 +187,15 @@ pub(super) fn project(
     if parts.is_empty() || !extent.is_finite() || extent < 0.0001 {
         return;
     }
-    let center = (lower + upper) * 0.5;
-    let handle = images.add(Image::new_target_texture(
-        SIZE,
-        SIZE,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
-    let layer = RenderLayers::layer(INSPECTION_LAYER);
-    let parent = commands
-        .spawn((PreviewRoot, Transform::default(), Visibility::Inherited))
-        .id();
-    for (mesh, material, mut pose) in parts {
-        pose.translation = (pose.translation - center) / extent;
-        pose.scale /= extent;
-        commands.spawn((
-            ChildOf(parent),
-            mesh,
-            material,
-            pose,
-            NotShadowCaster,
-            layer.clone(),
-        ));
-    }
-    commands.spawn((
-        ChildOf(parent),
-        OffscreenSceneCamera,
-        Camera3d::default(),
-        Camera {
-            order: -19,
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-        RenderTarget::Image(handle.clone().into()),
-        Msaa::Off,
-        Transform::from_xyz(0.72, 0.47, 1.29).looking_at(Vec3::ZERO, Vec3::Y),
-        layer.clone(),
-    ));
-    commands.spawn((
-        ChildOf(parent),
-        PointLight {
-            intensity: 270_000.,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(1.0, 2.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-        layer,
-    ));
-    commands
-        .entity(node)
-        .insert((ImageNode::new(handle.clone()), preview_node()));
-    preview.root = Some((parent, selection.0, handle));
+    let scene = build_preview(
+        &mut commands,
+        &mut images,
+        node,
+        parts,
+        (lower + upper) * 0.5,
+        extent,
+    );
+    preview.root = Some((scene.parent, selection.0, scene.texture));
 }
 
 // The angle belongs to the viewer. This camera never writes back to the avatar.
@@ -219,7 +242,7 @@ impl Framing {
 
     fn set_zoom(&self, projection: &mut Mut<'_, Projection>) {
         if let Projection::Perspective(lens) = &**projection
-            && lens.fov != self.fov
+            && lens.fov.total_cmp(&self.fov).is_ne()
         {
             **projection = self.projection();
         }
@@ -264,7 +287,7 @@ impl PortraitControls<'_, '_> {
         let light = f32::from(part.light) / 100.;
         for (base, mut lamp) in &mut self.lights {
             let intensity = base.0 * light;
-            if lamp.intensity != intensity {
+            if lamp.intensity.total_cmp(&intensity).is_ne() {
                 lamp.intensity = intensity;
             }
         }
@@ -291,68 +314,62 @@ pub(super) struct Portrait {
     style: AvatarStyle,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    clippy::type_complexity,
-    clippy::needless_pass_by_value,
-    reason = "Frame only the current player on a separate layer with shared skinning data"
-)]
-pub(super) fn avatar(
-    mut commands: Commands,
-    runtime: Res<GameplayRuntime>,
-    mut portrait: Local<Portrait>,
-    panels: Query<(
-        Entity,
-        &AvatarPreview,
-        &Visibility,
-        Option<&ImageNode>,
-        Option<&AvatarStyle>,
-    )>,
-    names: Query<&Name>,
-    joints: Query<&GlobalTransform>,
-    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-    roots: Query<(Entity, &GovernedGameplayVisual, &GlobalTransform)>,
-    children: Query<&Children>,
-    meshes: Query<(
-        &Mesh3d,
-        &MeshMaterial3d<StandardMaterial>,
-        &GlobalTransform,
-        &Aabb,
-        Option<&SkinnedMesh>,
-    )>,
-    mut cameras: Query<(&mut Transform, &mut Projection), With<PortraitCamera>>,
-    mut controls: PortraitControls,
-    images: Option<ResMut<Assets<Image>>>,
-) {
-    let request = panels
-        .iter()
-        .find(|(_, _, visibility, _, _)| **visibility != Visibility::Hidden);
-    let player = runtime.session().document().player;
-    let source = roots.iter().find(|(_, visual, _)| visual.target == player);
-    let Some(((node, angle, _, image, style), (root, _, global))) = request.zip(source) else {
-        if let Some((parent, ..)) = portrait.root.take() {
-            commands.entity(parent).despawn();
+impl Portrait {
+    fn reuse(
+        &self,
+        commands: &mut Commands,
+        cameras: &mut Query<(&mut Transform, &mut Projection), With<PortraitCamera>>,
+        framing: &Framing,
+        pose: Transform,
+        destination: (Entity, Option<&ImageNode>),
+        parts: &[Entity],
+    ) -> bool {
+        let Some((_, camera, texture, previous)) = &self.root else {
+            return false;
+        };
+        if previous.as_slice() != parts {
+            return false;
         }
-        return;
-    };
-    let style = style.cloned().unwrap_or_default();
-    let fit = runtime
+        if let Ok((mut transform, mut projection)) = cameras.get_mut(*camera) {
+            framing.set_zoom(&mut projection);
+            *transform = pose;
+        }
+        let (node, image) = destination;
+        if image.is_none() {
+            commands
+                .entity(node)
+                .insert(ImageNode::new(texture.clone()));
+        }
+        true
+    }
+}
+
+fn portrait_fit(runtime: &GameplayRuntime, style: &AvatarStyle) -> AvatarFit {
+    runtime
         .session()
         .document()
         .game_interface()
         .and_then(|cfg| cfg.avatar_fit(&style.0, style.1.as_deref()))
         .cloned()
-        .unwrap_or_default();
-    let parts = children
-        .iter_descendants(root)
-        .filter(|child| meshes.contains(*child))
-        .collect::<Vec<_>>();
-    if parts.is_empty() {
-        return;
-    }
+        .unwrap_or_default()
+}
+
+type PortraitMeshes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Mesh3d,
+        &'static MeshMaterial3d<StandardMaterial>,
+        &'static GlobalTransform,
+        &'static Aabb,
+        Option<&'static SkinnedMesh>,
+    ),
+>;
+
+fn measure(meshes: &PortraitMeshes, parts: &[Entity]) -> Option<(Vec3, f32)> {
     let mut lower = Vec3::splat(f32::INFINITY);
     let mut upper = Vec3::splat(f32::NEG_INFINITY);
-    for &child in &parts {
+    for &child in parts {
         let Ok((_, _, transform, bounds, _)) = meshes.get(child) else {
             continue;
         };
@@ -370,89 +387,43 @@ pub(super) fn avatar(
     }
     let size = upper - lower;
     let height = size.y.max(size.x.max(size.z) * 1.44);
-    if !height.is_finite() || height < 0.01 {
-        return;
+    (height.is_finite() && height >= 0.01).then_some(((lower + upper) * 0.5, height))
+}
+
+fn subject_material(
+    materials: Option<&mut Assets<StandardMaterial>>,
+    names: &Query<&Name>,
+    fit: &AvatarFit,
+    child: Entity,
+    material: &MeshMaterial3d<StandardMaterial>,
+) -> MeshMaterial3d<StandardMaterial> {
+    if fit.mesh_name.is_empty()
+        || !names
+            .get(child)
+            .is_ok_and(|name| name.as_str() == fit.mesh_name)
+    {
+        return material.clone();
     }
-    let center = (lower + upper) * 0.5;
-    let forward = global.compute_transform().rotation * Vec3::Z;
-    let framing = controls.framing(&runtime, node, angle.0 + forward.x.atan2(forward.z));
-    let pose = Transform::from_translation(center + framing.rotation * Vec3::Z * height * 1.52)
-        .looking_at(center, Vec3::Y);
-    if let Some((parent, camera, texture, previous)) = &portrait.root {
-        if previous == &parts && portrait.style == style {
-            if let Ok((mut transform, mut projection)) = cameras.get_mut(*camera) {
-                framing.set_zoom(&mut projection);
-                *transform = pose;
-            }
-            if image.is_none() {
-                commands
-                    .entity(node)
-                    .insert(ImageNode::new(texture.clone()));
-            }
-            return;
-        }
-        commands.entity(*parent).despawn();
-        portrait.root = None;
-    }
-    let Some(mut images) = images else {
-        return;
-    };
+    materials
+        .and_then(|cache| crate::gameplay::visuals::equipment::tint(cache, material, fit.tint))
+        .unwrap_or_else(|| material.clone())
+}
+
+fn finish_portrait(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    parent: Entity,
+    node: Entity,
+    pose: Transform,
+    framing: &Framing,
+    layer: RenderLayers,
+) -> (Entity, Handle<Image>) {
     let texture = images.add(Image::new_target_texture(
         736,
         1056,
         TextureFormat::Rgba8UnormSrgb,
         None,
     ));
-    let layer = RenderLayers::layer(28);
-    let parent = commands
-        .spawn((PreviewRoot, Transform::default(), Visibility::Inherited))
-        .id();
-    let width = f32::from(fit.build_percent) / 100.;
-    let proportions = Vec3::new(width, f32::from(fit.height_percent) / 100., width);
-    let framed = |world: &GlobalTransform| {
-        let mut pose = world.compute_transform();
-        pose.translation = center + (pose.translation - center) * proportions;
-        pose.scale *= proportions;
-        pose
-    };
-    let mut skeleton = std::collections::BTreeMap::new();
-    for &child in &parts {
-        let Ok((mesh, material, world, _, skin)) = meshes.get(child) else {
-            continue;
-        };
-        let mut color = material.clone();
-        if !fit.mesh_name.is_empty()
-            && names
-                .get(child)
-                .is_ok_and(|name| name.as_str() == fit.mesh_name)
-            && let Some(cache) = materials.as_deref_mut()
-            && let Some(tinted) =
-                crate::gameplay::visuals::equipment::tint(cache, material, fit.tint)
-        {
-            color = tinted;
-        }
-        let mut mirror = skin.cloned();
-        if let Some(skin) = mirror.as_mut() {
-            for joint in &mut skin.joints {
-                if let Ok(transform) = joints.get(*joint) {
-                    *joint = *skeleton.entry(*joint).or_insert_with(|| {
-                        commands.spawn((ChildOf(parent), framed(transform))).id()
-                    });
-                }
-            }
-        }
-        let mut entity = commands.spawn((
-            ChildOf(parent),
-            mesh.clone(),
-            color,
-            framed(world),
-            NotShadowCaster,
-            layer.clone(),
-        ));
-        if let Some(skin) = mirror {
-            entity.insert(skin);
-        }
-    }
     let camera = commands
         .spawn((
             ChildOf(parent),
@@ -485,6 +456,130 @@ pub(super) fn avatar(
     commands
         .entity(node)
         .insert(ImageNode::new(texture.clone()));
+    (camera, texture)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::needless_pass_by_value,
+    reason = "Frame only the current player on a separate layer with shared skinning data"
+)]
+pub(super) fn avatar(
+    mut commands: Commands,
+    runtime: Res<GameplayRuntime>,
+    mut portrait: Local<Portrait>,
+    panels: Query<(
+        Entity,
+        &AvatarPreview,
+        &Visibility,
+        Option<&ImageNode>,
+        Option<&AvatarStyle>,
+    )>,
+    names: Query<&Name>,
+    joints: Query<&GlobalTransform>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    roots: Query<(Entity, &GovernedGameplayVisual, &GlobalTransform)>,
+    children: Query<&Children>,
+    meshes: PortraitMeshes,
+    mut cameras: Query<(&mut Transform, &mut Projection), With<PortraitCamera>>,
+    mut controls: PortraitControls,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    let request = panels
+        .iter()
+        .find(|(_, _, visibility, _, _)| **visibility != Visibility::Hidden);
+    let player = runtime.session().document().player;
+    let source = roots.iter().find(|(_, visual, _)| visual.target == player);
+    let Some(((node, angle, _, image, style), (root, _, global))) = request.zip(source) else {
+        if let Some((parent, ..)) = portrait.root.take() {
+            commands.entity(parent).despawn();
+        }
+        return;
+    };
+    let style = style.cloned().unwrap_or_default();
+    let fit = portrait_fit(&runtime, &style);
+    let parts = children
+        .iter_descendants(root)
+        .filter(|child| meshes.contains(*child))
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        return;
+    }
+    let Some((center, height)) = measure(&meshes, &parts) else {
+        return;
+    };
+    let forward = global.compute_transform().rotation * Vec3::Z;
+    let framing = controls.framing(&runtime, node, angle.0 + forward.x.atan2(forward.z));
+    let pose = Transform::from_translation(center + framing.rotation * Vec3::Z * height * 1.52)
+        .looking_at(center, Vec3::Y);
+    if portrait.style == style
+        && portrait.reuse(
+            &mut commands,
+            &mut cameras,
+            &framing,
+            pose,
+            (node, image),
+            &parts,
+        )
+    {
+        return;
+    }
+    if let Some((parent, ..)) = portrait.root.take() {
+        commands.entity(parent).despawn();
+    }
+    let Some(mut images) = images else {
+        return;
+    };
+    let layer = RenderLayers::layer(28);
+    let parent = commands
+        .spawn((PreviewRoot, Transform::default(), Visibility::Inherited))
+        .id();
+    let width = f32::from(fit.build_percent) / 100.;
+    let proportions = Vec3::new(width, f32::from(fit.height_percent) / 100., width);
+    let framed = |world: &GlobalTransform| {
+        let mut pose = world.compute_transform();
+        pose.translation = center + (pose.translation - center) * proportions;
+        pose.scale *= proportions;
+        pose
+    };
+    let mut skeleton = std::collections::BTreeMap::new();
+    for &child in &parts {
+        let Ok((mesh, material, world, _, skin)) = meshes.get(child) else {
+            continue;
+        };
+        let color = subject_material(materials.as_deref_mut(), &names, &fit, child, material);
+        let mut mirror = skin.cloned();
+        if let Some(skin) = mirror.as_mut() {
+            for joint in &mut skin.joints {
+                if let Ok(transform) = joints.get(*joint) {
+                    *joint = *skeleton.entry(*joint).or_insert_with(|| {
+                        commands.spawn((ChildOf(parent), framed(transform))).id()
+                    });
+                }
+            }
+        }
+        let mut entity = commands.spawn((
+            ChildOf(parent),
+            mesh.clone(),
+            color,
+            framed(world),
+            NotShadowCaster,
+            layer.clone(),
+        ));
+        if let Some(skin) = mirror {
+            entity.insert(skin);
+        }
+    }
+    let (camera, texture) = finish_portrait(
+        &mut commands,
+        &mut images,
+        parent,
+        node,
+        pose,
+        &framing,
+        layer,
+    );
     portrait.style = style;
     portrait.root = Some((parent, camera, texture, parts));
 }

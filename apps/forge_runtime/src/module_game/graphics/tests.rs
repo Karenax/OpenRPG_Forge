@@ -984,7 +984,7 @@ fn terrain_failure_opens_once_and_keeps_graphics_and_preference_errors_visible()
         ui::TerrainNotice::Unavailable
     );
     let graphics_text = &app.world().get::<Text>(status).unwrap().0;
-    assert!(graphics_text.contains("Impossible d'appliquer"));
+    assert!(graphics_text.contains("Impossible d’appliquer ce profil."));
     assert!(graphics_text.contains("non enregistrés"));
     let terrain_text = &app.world().get::<Text>(terrain).unwrap().0;
     assert!(terrain_text.contains("partie est en pause"));

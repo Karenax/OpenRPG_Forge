@@ -15,6 +15,7 @@ pub(in crate::native_gameplay) struct FreeLayer {
 // the panel scroll, zoom, and any transformations applied to other free elements.
 #[allow(
     clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
     clippy::type_complexity,
     reason = "Bevy system parameters"
 )]
@@ -97,50 +98,61 @@ pub(in crate::native_gameplay) fn free_layers(
         }
     }
     for (key, p) in desired {
-        commands
-            .spawn((
-                FreeLayer {
-                    screen,
-                    key: key.to_owned(),
-                    kind: p.custom,
-                },
-                GlobalZIndex(z + i32::from(p.layer)),
-                bevy::ui::FocusPolicy::Pass,
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100.),
-                    height: percent(100.),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|root| {
-                let mut item =
-                    root.spawn((LayoutPart::new(screen, key), bevy::ui::FocusPolicy::Pass));
-                if p.custom == 1 {
-                    item.insert((
-                        Text::new(""),
-                        TextLayout::no_wrap(),
-                        TextFont {
-                            font: font.as_ref().map(|f| f.0.clone()).unwrap_or_default(),
-                            font_size: FontSize::Vh(26. / 10.8),
-                            ..default()
-                        },
-                        TextColor(super::PEARL),
-                    ));
-                } else {
-                    item.insert((
-                        ImageNode::default(),
-                        Node {
-                            height: Val::Vh(120. / 10.8),
-                            flex_shrink: 0.,
-                            ..default()
-                        },
-                    ));
-                }
-            });
+        spawn_free(&mut commands, font.as_deref(), screen, z, key, p);
     }
+}
+
+/// One viewport-sized parent per free element, independent of panel scrolling.
+fn spawn_free(
+    commands: &mut Commands,
+    font: Option<&UiFont>,
+    screen: u8,
+    z: i32,
+    key: &str,
+    part: &ScreenPart,
+) {
+    commands
+        .spawn((
+            FreeLayer {
+                screen,
+                key: key.to_owned(),
+                kind: part.custom,
+            },
+            GlobalZIndex(z + i32::from(part.layer)),
+            bevy::ui::FocusPolicy::Pass,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100.),
+                height: percent(100.),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            let mut item = root.spawn((LayoutPart::new(screen, key), bevy::ui::FocusPolicy::Pass));
+            if part.custom == 1 {
+                item.insert((
+                    Text::new(""),
+                    TextLayout::no_wrap(),
+                    TextFont {
+                        font: font.map(|f| f.0.clone()).unwrap_or_default(),
+                        font_size: FontSize::Vh(26. / 10.8),
+                        ..default()
+                    },
+                    TextColor(super::PEARL),
+                ));
+            } else {
+                item.insert((
+                    ImageNode::default(),
+                    Node {
+                        height: Val::Vh(120. / 10.8),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                ));
+            }
+        });
 }
 
 pub(super) fn motion(p: &ScreenPart, elapsed: f64, mut transform: UiTransform) -> UiTransform {
@@ -193,7 +205,7 @@ impl Ornament {
                 if factor == 100 {
                     continue;
                 }
-                for px in section.chunks_exact_mut(4) {
+                for px in section.as_chunks_mut::<4>().0 {
                     px[3] = u8::try_from((u16::from(px[3]) * u16::from(factor) + 50) / 100)
                         .unwrap_or(255);
                 }

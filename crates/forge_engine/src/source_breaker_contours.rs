@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 const MAX_SAMPLES: u64 = 2_000_000;
 const MAX_CROSSINGS: usize = 65_536;
-const MAX_STATIONS: usize = 4_096;
+const MAX_STATIONS: u16 = 4_096;
 
 /// Sampling domain and station spacing for a bounded shoreline extraction.
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +44,82 @@ pub fn shore_contours(
 ) -> Result<Vec<ShoreContour>, &'static str> {
     let (step, heights) = sample_grid(config, &height_at)?;
     let nodes = extract_nodes(config, step, &heights)?;
-    materialize_contours(config, step, &height_at, &nodes)
+    materialize_contours(config, step, &height_at, trace_paths(&nodes)?)
+}
+
+/// Only the resident water renderer may relax ribbon spacing. Keep the
+/// terrain grid, all components and the public fixed-spacing extractor intact.
+pub(crate) fn resident_contours(
+    config: &mut ContourConfig,
+    height_at: impl Fn(f64, f64) -> f64,
+) -> Result<Vec<ShoreContour>, &'static str> {
+    let (step, heights) = sample_grid(*config, &height_at)?;
+    let nodes = extract_nodes(*config, step, &heights)?;
+    let paths = trace_paths(&nodes)?;
+    let mut lengths = Vec::with_capacity(paths.len());
+    for ShorePath { points, closed } in &paths {
+        let mut length = 0.0;
+        for pair in points.windows(2) {
+            length += (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        }
+        if *closed && let [first, .., last] = points.as_slice() {
+            length += (first[0] - last[0]).hypot(first[1] - last[1]);
+        }
+        if !length.is_finite() {
+            return Err("Invalid shoreline segment");
+        }
+        if length > 0.0 {
+            lengths.push((length, *closed));
+        }
+    }
+    let spacing = packed_spacing(&lengths, config.station_spacing)?;
+    let contours = materialize_contours(
+        ContourConfig {
+            station_spacing: spacing,
+            ..*config
+        },
+        step,
+        &height_at,
+        paths,
+    )?;
+    config.station_spacing = spacing;
+    Ok(contours)
+}
+
+fn packed_spacing(paths: &[(f64, bool)], requested: f64) -> Result<f64, &'static str> {
+    // Open paths add an endpoint. Loops need at least three stations and
+    // pack_contours repeats the first one to close each independent ribbon.
+    let fits = |spacing: f64| {
+        let mut count = 0.0;
+        for &(length, closed) in paths {
+            count += (length / spacing)
+                .ceil()
+                .max(if closed { 3.0 } else { 1.0 })
+                + 1.0;
+            if count > f64::from(MAX_STATIONS) {
+                return false;
+            }
+        }
+        true
+    };
+    if fits(requested) {
+        return Ok(requested);
+    }
+    let mut lower = requested;
+    let mut upper = paths.iter().map(|p| p.0).fold(requested, f64::max);
+    if !fits(upper) {
+        return Err("Shoreline exceeds station limit");
+    }
+    // Search on lengths only, never resample the height grid per trial.
+    for _ in 0..32 {
+        let mid = lower.midpoint(upper);
+        if fits(mid) {
+            upper = mid;
+        } else {
+            lower = mid;
+        }
+    }
+    Ok(upper)
 }
 
 fn sample_grid(
@@ -202,6 +277,26 @@ fn extract_nodes(
     Ok(nodes)
 }
 
+struct ShorePath {
+    points: Vec<[f64; 2]>,
+    closed: bool,
+}
+
+fn trace_paths(nodes: &[Node]) -> Result<Vec<ShorePath>, &'static str> {
+    let mut visited = vec![false; nodes.len()];
+    let mut paths = Vec::new();
+    for endpoints in [true, false] {
+        for start in 0..nodes.len() {
+            if visited[start] || (nodes[start].neighbours.len() == 1) != endpoints {
+                continue;
+            }
+            let (points, closed) = trace(nodes, &mut visited, start)?;
+            paths.push(ShorePath { points, closed });
+        }
+    }
+    Ok(paths)
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     reason = "The GPU station layout uses f32 and rejects non-finite converted values."
@@ -210,60 +305,53 @@ fn materialize_contours(
     config: ContourConfig,
     step: [f64; 2],
     height_at: &impl Fn(f64, f64) -> f64,
-    nodes: &[Node],
+    paths: Vec<ShorePath>,
 ) -> Result<Vec<ShoreContour>, &'static str> {
-    let mut visited = vec![false; nodes.len()];
     let mut contours = Vec::new();
     let mut station_count = 0;
-    for endpoints in [true, false] {
-        for start in 0..nodes.len() {
-            if visited[start] || (nodes[start].neighbours.len() == 1) != endpoints {
-                continue;
-            }
-            let (points, closed) = trace(nodes, &mut visited, start)?;
-            let stations = resample(
-                &points,
-                closed,
-                config.station_spacing,
-                MAX_STATIONS - station_count,
-            )?;
-            if stations.is_empty() {
-                continue;
-            }
-            let epsilon = step[0].min(step[1]) * 0.1;
-            let mut result = Vec::with_capacity(stations.len());
-            for point in stations {
-                let samples = [
-                    height_at(point[0] + epsilon, point[1]),
-                    height_at(point[0] - epsilon, point[1]),
-                    height_at(point[0], point[1] + epsilon),
-                    height_at(point[0], point[1] - epsilon),
-                ];
-                if samples.iter().any(|value| !value.is_finite()) {
-                    return Err("Non-finite shoreline normal sample");
-                }
-                let normal = [samples[1] - samples[0], samples[3] - samples[2]];
-                let length = normal[0].hypot(normal[1]);
-                if !length.is_finite() || length <= f64::EPSILON {
-                    return Err("Ambiguous shoreline normal");
-                }
-                let values = [
-                    point[0] as f32,
-                    point[1] as f32,
-                    (normal[0] / length) as f32,
-                    (normal[1] / length) as f32,
-                ];
-                if values.iter().any(|value| !value.is_finite()) {
-                    return Err("Non-finite shoreline station");
-                }
-                result.push(values);
-            }
-            station_count += result.len();
-            contours.push(ShoreContour {
-                stations: result,
-                closed,
-            });
+    for ShorePath { points, closed } in paths {
+        let stations = resample(
+            &points,
+            closed,
+            config.station_spacing,
+            usize::from(MAX_STATIONS) - station_count,
+        )?;
+        if stations.is_empty() {
+            continue;
         }
+        let epsilon = step[0].min(step[1]) * 0.1;
+        let mut result = Vec::with_capacity(stations.len());
+        for point in stations {
+            let samples = [
+                height_at(point[0] + epsilon, point[1]),
+                height_at(point[0] - epsilon, point[1]),
+                height_at(point[0], point[1] + epsilon),
+                height_at(point[0], point[1] - epsilon),
+            ];
+            if samples.iter().any(|value| !value.is_finite()) {
+                return Err("Non-finite shoreline normal sample");
+            }
+            let normal = [samples[1] - samples[0], samples[3] - samples[2]];
+            let length = normal[0].hypot(normal[1]);
+            if !length.is_finite() || length <= f64::EPSILON {
+                return Err("Ambiguous shoreline normal");
+            }
+            let values = [
+                point[0] as f32,
+                point[1] as f32,
+                (normal[0] / length) as f32,
+                (normal[1] / length) as f32,
+            ];
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err("Non-finite shoreline station");
+            }
+            result.push(values);
+        }
+        station_count += result.len();
+        contours.push(ShoreContour {
+            stations: result,
+            closed,
+        });
     }
     Ok(contours)
 }
@@ -450,7 +538,7 @@ mod tests {
                 let stations = crate::source_breaker_geometry::resample_shoreline(
                     &path,
                     domain.station_spacing,
-                    MAX_STATIONS - points.len(),
+                    usize::from(MAX_STATIONS) - points.len(),
                     ends,
                     false,
                 )
@@ -542,6 +630,41 @@ mod tests {
             water_level: 0.0,
             station_spacing: 0.4,
         }
+    }
+
+    #[test]
+    fn packed_budget_counts_loop_closure_and_rejects_impossible_topology() {
+        assert_eq!(packed_spacing(&[(4095.0, false)], 1.0), Ok(1.0));
+        assert_eq!(packed_spacing(&[(4095.0, true)], 1.0), Ok(1.0));
+        assert!(packed_spacing(&[(4096.0, true)], 1.0).unwrap() > 1.0);
+        let mut loops = vec![(0.1, true); 1024];
+        assert_eq!(packed_spacing(&loops, 0.6), Ok(0.6));
+        loops.push((0.1, true));
+        assert_eq!(
+            packed_spacing(&loops, 0.6),
+            Err("Shoreline exceeds station limit")
+        );
+    }
+
+    #[test]
+    fn resident_ribbons_preserve_separate_islands_and_strict_sampling() {
+        let mut domain = config([-10.0, -5.0], [10.0, 5.0], [80, 40]);
+        let islands = |x: f64, z: f64| 2.2 - (x.abs() - 5.0).hypot(z);
+        let strict = shore_contours(domain, islands).unwrap();
+        assert_eq!(resident_contours(&mut domain, islands).unwrap(), strict);
+        domain.station_spacing = 0.001;
+        assert_eq!(
+            shore_contours(domain, islands),
+            Err("Shoreline exceeds station limit")
+        );
+        let curves = resident_contours(&mut domain, islands).unwrap();
+        assert!(domain.station_spacing > 0.001);
+        assert_eq!(curves.len(), 2);
+        assert!(curves.iter().all(|c| c.closed));
+        let packed = crate::source_breaker_geometry::pack_contours(&curves).unwrap();
+        assert_eq!(packed.ranges.len(), 2);
+        assert!((4094..=4096).contains(&packed.stations.len()));
+        assert_eq!(curves, shore_contours(domain, islands).unwrap());
     }
 
     #[test]

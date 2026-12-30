@@ -1074,15 +1074,27 @@ pub(super) fn scope_token(
     )
 }
 
-fn water_cpu_ready(world: &World, terrain: forge_core::ContentHash) -> Result<bool, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Readiness {
+    Presentation,
+    Simulation,
+}
+
+fn water_cpu_ready(
+    world: &World,
+    terrain: forge_core::ContentHash,
+    purpose: Readiness,
+) -> Result<bool, String> {
     if let Some(effects) = world.get_resource::<forge_engine::source_breaker_resident::Targets>() {
         if let Some(error) = effects.error() {
             return Err(error);
         }
-        if !effects.ready.load(std::sync::atomic::Ordering::Acquire) {
-            return Ok(false);
-        }
-        if !forge_engine::source_breaker_resident::display_ready(world) {
+        let visible = effects.ready.load(std::sync::atomic::Ordering::Acquire)
+            && forge_engine::source_breaker_resident::display_ready(world);
+        if !visible
+            && (purpose != Readiness::Simulation
+                || !forge_engine::source_breaker_resident::camera_handoff(world))
+        {
             return Ok(false);
         }
         if world
@@ -1117,11 +1129,11 @@ fn water_cpu_ready(world: &World, terrain: forge_core::ContentHash) -> Result<bo
     Ok(true)
 }
 
-pub(super) fn cpu_ready(world: &mut World, state: &State) -> Result<bool, String> {
+fn scene_water_ready(world: &World, state: &State, purpose: Readiness) -> Result<bool, String> {
     if world.contains_resource::<forge_engine::source_water_host::Status>() != state.water {
         return Ok(false);
     }
-    if !water_cpu_ready(world, state.terrain)? {
+    if !water_cpu_ready(world, state.terrain, purpose)? {
         return Ok(false);
     }
     // Cooperative clients use authority-owned ground movement. Only the solo
@@ -1132,6 +1144,17 @@ pub(super) fn cpu_ready(world: &mut World, state: &State) -> Result<bool, String
             .get_resource::<forge_engine::amphibious_player::WaterSampleReadiness>()
             .is_none_or(|readiness| readiness.initial_step.is_none())
     {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+pub(super) fn cpu_ready(world: &mut World, state: &State) -> Result<bool, String> {
+    cpu_ready_for(world, state, Readiness::Presentation)
+}
+
+fn cpu_ready_for(world: &mut World, state: &State, purpose: Readiness) -> Result<bool, String> {
+    if !scene_water_ready(world, state, purpose)? {
         return Ok(false);
     }
     if let Some(source) = world.get_resource::<forge_engine::source_terrain::host::Status>() {
@@ -1313,7 +1336,7 @@ fn simulation_ready(world: &mut World, state: &State) -> bool {
                 .as_ref()
                 .is_some_and(|receipt| receipt.is_current(world, identity))
         })
-        && cpu_ready(world, state).unwrap_or(false)
+        && cpu_ready_for(world, state, Readiness::Simulation).unwrap_or(false)
 }
 
 #[derive(Resource, Default)]
@@ -1340,6 +1363,32 @@ fn gate(world: &mut World) {
 #[cfg(all(test, feature = "qualification"))]
 mod diagnostic_tests {
     use super::*;
+
+    #[test]
+    fn camera_motion_cannot_admit_an_invalid_water_host() {
+        use forge_engine::source_water_host::Status;
+        let terrain = forge_core::ContentHash::from_bytes([1; 32]);
+        for purpose in [Readiness::Simulation, Readiness::Presentation] {
+            let mut world = World::new();
+            world.insert_resource(Status {
+                document: Some(terrain),
+                staged: false,
+                error: None,
+            });
+            assert!(!forge_engine::source_breaker_resident::camera_handoff(
+                &world
+            ));
+            assert_eq!(water_cpu_ready(&world, terrain, purpose), Ok(false));
+            world.resource_mut::<Status>().staged = true;
+            // A staged flag alone does not establish optics ownership.
+            assert_eq!(water_cpu_ready(&world, terrain, purpose), Ok(false));
+            world.resource_mut::<Status>().error = Some("water host failed".into());
+            assert_eq!(
+                water_cpu_ready(&world, terrain, purpose),
+                Err("water host failed".into())
+            );
+        }
+    }
     #[test]
     fn retained_meshes_do_not_hide_visible_selection_changes_or_exceed_the_budget() {
         let mut assets = Assets::<Mesh>::default();

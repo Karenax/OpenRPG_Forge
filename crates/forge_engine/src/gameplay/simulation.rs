@@ -1066,6 +1066,58 @@ fn observe_target_from_body(
         ..default()
     }
 }
+fn observation_target(runtime: &GameplayRuntime, request: &GameRequest) -> forge_core::EntityId {
+    match request.action {
+        GameAction::ProposeTrade { recipient, .. } => recipient,
+        GameAction::AcceptTrade { offer } => runtime
+            .session()
+            .trade_offer(offer)
+            .ok()
+            .flatten()
+            .map_or(request.actor, |view| view.offer.sender),
+        GameAction::CreatePlayerCharacter { .. }
+        | GameAction::PrepareSpell { .. }
+        | GameAction::BuyCharacterTalent { .. }
+        | GameAction::RaiseCharacterAttribute { .. }
+        | GameAction::ConsolidatePractice { .. }
+        | GameAction::CancelWorkshop
+        | GameAction::FinishWorkshop
+        | GameAction::BeginLongRest { .. }
+        | GameAction::FinishLongRest
+        | GameAction::InterruptLongRest
+        | GameAction::SetEquipment { .. }
+        | GameAction::CancelEffect { .. }
+        | GameAction::CancelTrade { .. }
+        | GameAction::RecoverDefeated
+        | GameAction::RunScript { .. }
+        | GameAction::StartCinematic { .. }
+        | GameAction::SkipCinematic
+        | GameAction::InterruptCinematic
+        | GameAction::InterruptDoorGesture => request.actor,
+        GameAction::ChooseDialogue { speaker, .. } => speaker,
+        GameAction::UseAbility { target, .. }
+        | GameAction::Attack { target }
+        | GameAction::Stabilize { target }
+        | GameAction::Raise { target }
+        | GameAction::SetTacticalOrder {
+            order: Some(forge_gameplay::TacticalOrder::Attack { target }),
+            ..
+        } => target,
+        GameAction::RecruitCompanion { companion }
+        | GameAction::DismissCompanion { companion }
+        | GameAction::SetTacticalOrder { companion, .. } => companion,
+        GameAction::StartWorkshop { station, .. } => station,
+        GameAction::BuyFromShop { vendor, .. } => vendor,
+        GameAction::Pickup { object }
+        | GameAction::TransferItem { object, .. }
+        | GameAction::SetContainerLocked { object, .. }
+        | GameAction::SetDoor { object, .. }
+        | GameAction::Push { object, .. }
+        | GameAction::Throw { object, .. }
+        | GameAction::Ignite { object }
+        | GameAction::Extinguish { object } => object,
+    }
+}
 
 #[allow(
     clippy::too_many_arguments,
@@ -1110,56 +1162,7 @@ fn action_observation(
             water_contact: wet,
         };
     }
-    let target = match request.action {
-        GameAction::UseAbility { target, .. }
-        | GameAction::Attack { target }
-        | GameAction::Stabilize { target }
-        | GameAction::Raise { target } => target,
-        GameAction::ProposeTrade { recipient, .. } => recipient,
-        GameAction::AcceptTrade { offer } => runtime
-            .session()
-            .trade_offer(offer)
-            .ok()
-            .flatten()
-            .map_or(request.actor, |view| view.offer.sender),
-        GameAction::CreatePlayerCharacter { .. }
-        | GameAction::PrepareSpell { .. }
-        | GameAction::BuyCharacterTalent { .. }
-        | GameAction::RaiseCharacterAttribute { .. }
-        | GameAction::ConsolidatePractice { .. }
-        | GameAction::CancelWorkshop
-        | GameAction::FinishWorkshop
-        | GameAction::BeginLongRest { .. }
-        | GameAction::FinishLongRest
-        | GameAction::InterruptLongRest
-        | GameAction::SetEquipment { .. }
-        | GameAction::CancelEffect { .. }
-        | GameAction::CancelTrade { .. }
-        | GameAction::RecoverDefeated
-        | GameAction::RunScript { .. }
-        | GameAction::StartCinematic { .. }
-        | GameAction::SkipCinematic
-        | GameAction::InterruptCinematic
-        | GameAction::InterruptDoorGesture => request.actor,
-        GameAction::ChooseDialogue { speaker, .. } => speaker,
-        GameAction::SetTacticalOrder {
-            order: Some(forge_gameplay::TacticalOrder::Attack { target }),
-            ..
-        } => target,
-        GameAction::RecruitCompanion { companion }
-        | GameAction::DismissCompanion { companion }
-        | GameAction::SetTacticalOrder { companion, .. } => companion,
-        GameAction::StartWorkshop { station, .. } => station,
-        GameAction::BuyFromShop { vendor, .. } => vendor,
-        GameAction::Pickup { object }
-        | GameAction::TransferItem { object, .. }
-        | GameAction::SetContainerLocked { object, .. }
-        | GameAction::SetDoor { object, .. }
-        | GameAction::Push { object, .. }
-        | GameAction::Throw { object, .. }
-        | GameAction::Ignite { object }
-        | GameAction::Extinguish { object } => object,
-    };
+    let target = observation_target(runtime, request);
     let Some(entity) = runtime.entities.get(&target).copied() else {
         return ActionObservation::default();
     };

@@ -65,7 +65,7 @@ enum Step {
         timeout_s: u32,
     },
     Action {
-        action: GameAction,
+        action: Box<GameAction>,
         timeout_s: u32,
     },
     /// A qualification-only out-of-range request; never changes the game rules.
@@ -736,11 +736,7 @@ fn execute_step(world: &mut World, scenario: &mut Scenario) -> Result<bool, Stri
                     .session()
                     .state()
                     .sequence;
-                send_command(
-                    world,
-                    scenario,
-                    NativeGameplayCommand::Action(action.clone()),
-                )?;
+                send_command(world, scenario, NativeGameplayCommand::Action(*action))?;
                 return Ok(false);
             }
             check_action(world, scenario, &action)
@@ -1365,7 +1361,7 @@ mod tests {
                 max_duration_s: 60,
                 steps: vec![
                     Step::Action {
-                        action: action.clone(),
+                        action: Box::new(action.clone()),
                         timeout_s: 10,
                     },
                     Step::Exit,
