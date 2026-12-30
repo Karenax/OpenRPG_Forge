@@ -520,7 +520,12 @@ fn run_app(
         .world()
         .resource::<super::manual::ModuleAssetFailure>()
         .clone();
+    // Keep the writer alive across the runner's ownership transfer.
+    let log_drain = app
+        .world_mut()
+        .remove_resource::<super::log_output::Drain>();
     let exit = app.run();
+    drop(log_drain);
     if let Some((effects, feedback, shore, ocean)) = coupled {
         let statistics = feedback.statistics();
         let step = effects
@@ -735,6 +740,10 @@ fn module_app(
         species.register(&mut app);
     }
     let plugins = DefaultPlugins.set(AssetPlugin { file_path: root.into(), ..default() })
+        .set(bevy::log::LogPlugin {
+            fmt_layer: super::log_output::layer,
+            ..default()
+        })
         .set(WindowPlugin { primary_window: Some(Window {
             title: format!("{name} | clic : jouer · G : actions · F2 : affichage · F3 : préférences · F11 : fenêtre · F5 : sauvegarder · F9 : reprendre · Échap : souris"),
             resolution: (1280, 800).into(),

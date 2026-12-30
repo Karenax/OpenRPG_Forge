@@ -11,6 +11,7 @@ mod graphics;
 mod imported;
 pub mod input;
 mod lights;
+mod log_output;
 mod manual;
 mod narrative;
 mod output;

@@ -9,7 +9,7 @@ mod native {
         time::Instant,
     };
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Total {
         calls: u64,
         milliseconds: f64,
@@ -69,7 +69,11 @@ mod native {
         total.milliseconds += elapsed_ms;
         total.maximum_ms = total.maximum_ms.max(elapsed_ms);
         if stats.since.elapsed().as_secs_f64() >= 5.0 {
-            for (&stage, total) in &stats.stages {
+            // Reserve this interval before unlocking. Keep the cumulative totals.
+            let snapshot = stats.stages.clone();
+            stats.since = Instant::now();
+            drop(stats);
+            for (stage, total) in snapshot {
                 #[allow(clippy::cast_precision_loss)] // Diagnostic call counter only.
                 let mean_ms = total.milliseconds / total.calls as f64;
                 bevy::log::info!(
@@ -82,7 +86,6 @@ mod native {
                     "Native CPU scope, nested stages are not additive"
                 );
             }
-            stats.since = Instant::now();
         }
     }
 }

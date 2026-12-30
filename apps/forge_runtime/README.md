@@ -22,6 +22,15 @@ entry. The normal runtime still
 rejects declared ocean inputs until the shared water path is qualified; the
 candidate has not yet replaced the existing delivered game executable.
 
+The native module host formats Bevy events on the emitting thread and sends
+them to a dedicated stderr writer. Its queue holds 4,096 records. A sustained
+stall can still block producers once the queue fills. Normal shutdown drains
+the queue. If the worker cannot start, Bevy keeps its standard writer.
+Use event timestamps for diagnostics, since file arrival may be delayed.
+CPU profiling snapshots cumulative totals under the statistics lock and
+releases it before emitting events. Custom subscriber callbacks still run
+on the thread that emits the event.
+
 ### Installed solo passage (V1)
 
 The installed launcher selects the entry area and supplies its head, archive,
