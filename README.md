@@ -21,7 +21,14 @@ Le jeu s’exécute dans une fenêtre séparée et le Studio conserve votre espa
 
 ## Avancement
 
-**Au 30 décembre 2026**, le parcours de création et d’export a été validé localement sous Windows.
+**31 décembre 2026 · Le nouvel atelier est l’accueil du Studio dans le kit Windows privé 1.2.14.**
+Ouvrez une carte, passez en 3D sous Vulkan et revenez à WebGPU sans fermer le projet.
+La présentation classique reste accessible depuis le panneau Projet.
+
+Le démarrage standard a été vérifié sur une installation neuve et avec un projet existant.
+Le jeu exporté a retrouvé sa sauvegarde depuis son propre lanceur.
+[Consulter les essais et les limites du kit](docs/planning/REMPLACEMENT_STUDIO.md#kit-windows-1214)
+
 Les [154 actions complémentaires](docs/planning/ACTIONS_FORGE.md#cloture-154) sont closes.
 La Gate 8 bis est close avec réserves. Le [guide du Studio](docs/design/tidewater/README.md#modifier-les-écrans-dans-le-studio) décrit les commandes d’édition des interfaces.
 
@@ -30,11 +37,11 @@ La Gate 8 bis est close avec réserves. Le [guide du Studio](docs/design/tidewat
 | **Fondations et création · Gates C à 6** | Étapes closes dans leurs périmètres respectifs. Le Studio permet d’éditer le monde et les règles RPG. Les essais couvrent notamment les dialogues, les quêtes, le combat, la sauvegarde, les modules et les commandes accessibles aux assistants IA. |
 | **Distribution · Gate 7** | Le jeu de référence *Le Grand Plateau* a été exporté, installé et repris depuis son lanceur sur le poste Windows de développement. Windows vierge et Linux restent non qualifiés. [Bilan de l’export](docs/evidence/gate7/GATE7_CLOSURE_20261118.md) |
 | **Coopération · Gate 8** | Close sur dérogation le 29 décembre, avec 44 actions vérifiées et 4 reportées. La reconnexion d’un invité a été observée sur le réseau local. Le jeu sur deux accès Internet indépendants reste à vérifier. [Détail des réserves](docs/evidence/gate8/GATE8_PROGRESS_20261118.md) |
-| **Interfaces de jeu · Gate 8 bis** | Dans la version privée 1.2.13 de *Tidewater*, le Studio ouvre les 34 écrans. Le moteur fournit 33 aperçus fixes et propose la rotation du personnage ou le feuilletage sur neuf de ces écrans. Le Studio simule le menu principal avec ou sans partie à reprendre. Gate close avec réserves le 30 décembre 2026. Les parcours complets et le second export restent à vérifier. [Avancement et contrôles](docs/planning/RESPONSABILITES_TIDEWATER.md#avancement-studio) |
+| **Interfaces de jeu · Gate 8 bis** | Les 34 écrans ont été retouchés et relus dans le Studio, puis observés en jeu ou dans le lanceur sur plusieurs versions. La vérification de toutes les actions sur une même version reste ouverte. [Matrice des écrans](docs/planning/REMPLACEMENT_STUDIO.md#ecrans) |
 
 **La [Gate 9](docs/planning/GATE9_TIDEWATER_PREPARATION.md#demarrage-g9) est ouverte depuis le 30 décembre 2026.**
 Son développement reste en pause. Le premier relevé porte sur les ressources de la jetée et leur accès depuis le Studio.
-La création 3D, l’animation et le rendu (Gate 10), puis la vie autonome des habitants (Gate 11) restent planifiés.
+**La Gate 10 est ouverte depuis le 30 décembre.** La priorité est de réduire les saccades sous Vulkan dans les scènes denses. La vie autonome des habitants reste prévue pour la Gate 11.
 
 [Consulter la feuille de route](docs/planning/MIGRATION_ROADMAP.md) · [Voir le projet sur le site officiel](https://karenax.net/openrpgforge/)
 

@@ -2,7 +2,7 @@
 
 **Plan N25 à N40 · 31 décembre 2026 · Atelier par défaut dans le kit Windows privé · Présentation classique disponible en secours**
 
-[Parcours à préserver](#parcours) · [Étapes et dépendances](#etapes) · [Édition des interfaces](#interfaces) · [34 écrans](#ecrans) · [Contrôles techniques](#contrats) · [Décision de bascule](#bascule)
+[Bilan du kit Windows 1.2.14](#kit-windows-1214) · [Parcours à préserver](#parcours) · [Étapes et dépendances](#etapes) · [Édition des interfaces](#interfaces) · [34 écrans](#ecrans) · [Contrôles techniques](#contrats) · [Décision de bascule](#bascule)
 
 ## Résultat attendu
 
@@ -464,6 +464,7 @@ Le refus de camper exposait le diagnostic technique à l’écran. La présentat
 
 **Décision en attente.** Le propriétaire affecte les saccades Vulkan à la [Gate 10](GATE10_PERFORMANCES_3D.md). Restent à qualifier ensemble un kit intégrant les corrections, le démarrage public sans option Radeon sur un poste compatible, et les variantes de la matrice non observées, notamment le survol de la case 25, la caméra d’un modèle habillé, les droits restreints, l’offre périmée et les valeurs de réputation. Le manifeste v3 efface les paramètres WebView hérités. Sur ce poste partagé, une ouverture sans sélection explicite ne garantit pas la Radeon. La présentation classique reste accessible pour le retour arrière et WebGPU reste disponible.
 
+<a id="kit-windows-1214"></a>
 ### N40 · Intégration du kit 1.2.14 et démarrage standard du 31 décembre
 
 Le Studio installé ouvre l’atelier par défaut. La vue Vulkan conserve les commandes flottantes et revient à la carte WebGPU. Le bouton « Présentation classique » permet de revenir à l’ancienne disposition dans la même session. Le report des saccades Vulkan en [Gate 10](GATE10_PERFORMANCES_3D.md) reste distinct de la vérification fonctionnelle.
