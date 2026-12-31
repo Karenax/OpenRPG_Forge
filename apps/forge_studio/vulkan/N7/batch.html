@@ -1,0 +1,203 @@
+<style>
+#select #tabs5{grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
+#select #tabs5 button{font-size:13px;padding:5px 2px}
+#select #tabs5 button:last-child{font-weight:620}
+#layout7 article{margin-top:13px;padding-top:13px}
+#layout7 h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px;font-weight:600}
+#layout7 h3 svg{color:var(--cyan6);width:18px;height:18px}
+#layout7 .row{gap:6px}
+#layout7 input,#layout7 select{font-size:14px;min-width:0}
+#layout7 select{max-width:65%;text-overflow:ellipsis}
+#layout7 button{min-width:0;font-size:13px;min-height:34px;padding:6px 8px}
+#layout7 button[aria-pressed=true]{color:var(--gold);border-color:#ffcf8066}
+#layout7 p{font-size:13px;line-height:1.45}
+#layout7 button svg{width:17px;height:17px}
+#axis7 button{flex:1}
+#align7{margin-top:8px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+#align7 button{gap:3px;padding:4px}
+#layout7 .grid{margin:8px 0}
+#layout7 label{margin:7px 0;font-size:14px}
+#layout7 .seriesFields{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#layout7 .seriesFields label{flex-direction:column;align-items:stretch;gap:5px;margin:2px 0 4px}
+#layout7 .seriesFields input{width:100%}
+#count7{font-size:13px;font-weight:500;margin-left:auto}
+#newName7{width:100%;padding:8px;border-radius:7px;background:#0b1c22;border:1px solid #ffffff36}
+#newName7::placeholder{color:var(--dim)}
+#kitList7{max-height:184px;overflow:auto;scrollbar-width:thin;margin:8px 0 4px}
+#kitList7 .row{margin-bottom:5px}
+#kitList7 .kit7{cursor:grab;justify-content:flex-start;flex:1;gap:7px;text-align:left}
+.kit7 span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.kit7 small{margin-left:auto;font-size:12px}
+#layout7 .kit7[aria-pressed=true]{cursor:crosshair}
+#active7{display:flex;gap:6px;align-items:center;margin-top:8px;color:var(--cyan6);font-size:13px}
+#active7 button{margin-left:auto}
+#layout7 .warn{color:#ffb6a7}
+#layout7 .strip7{border-left:2px solid var(--cyan6);padding-left:9px;margin:8px 0 14px}
+#layout7 .primary{font-weight:600}
+#layout7 #seat7{width:100%;margin-top:3px}
+#tools3 #placeTools7 span{font-size:14px}
+@media(max-width:1460px){#tools3 #placeTools7 span{display:none}}
+@media(max-width:1150px){#tools3 #placeTools7{display:none}}
+</style>
+<button id="layoutTab7">Placement</button>
+<div id="layout7" hidden>
+ <div id="editing7">
+  <p class="strip7">Maintenez Ctrl et glissez une flèche de déplacement pour créer une copie.</p>
+  <h3 id="surfaceTitle7">Aimantation</h3>
+  <label for="surface7">Surface
+   <select id="surface7"><option value="ground">Terrain</option><option value="top">Objets et terrain</option><option value="free">Hauteur libre</option></select>
+  </label>
+  <div id="seatOptions7">
+   <label for="offset7">Décalage de pose (m)<input id="offset7" type="number" step="any" value="0" required></label>
+   <button id="seat7" class="soft">Poser la sélection</button>
+  </div>
+  <article id="adjust7">
+   <h3 id="alignTitle7">Aligner</h3>
+   <div class="row" id="axis7" role="group" aria-label="Axe d’alignement"><button class="soft">X</button><button class="soft">Y</button><button class="soft">Z</button></div>
+   <div id="align7"><button class="soft">Début</button><button class="soft">Centre</button><button class="soft">Fin</button></div>
+   <button class="soft wide" id="spread7">Espacer les centres régulièrement</button>
+  </article>
+  <article id="series7">
+   <h3 id="seriesTitle7">Série <output id="count7"></output></h3>
+   <div class="grid" id="shape7" role="group" aria-label="Disposition des copies"><button>Ligne</button><button>Cercle</button></div>
+   <div class="seriesFields">
+    <label for="copies7">Copies<input id="copies7" type="number" min="1" value="3" required></label>
+    <label for="spacing7"><span id="stepName7">Pas (m)</span><input id="spacing7" type="number" min="0.01" step="any" value="3" required></label>
+   </div>
+   <label for="direction7">Direction (°)<input id="direction7" type="number" step="any" value="0" required></label>
+   <div class="grid"><button class="soft" id="show7">Aperçu</button><button class="primary" id="make7">Placer la série</button></div>
+  </article>
+ </div>
+ <article id="library7">
+  <h3 id="kitTitle7">Préfabriqués</h3>
+  <form class="row" id="makeKit7"><input id="newName7" aria-label="Nom du préfabriqué" placeholder="Nom de la sélection" maxlength="48" required><button class="soft" id="keep7" type="submit">Créer</button></form>
+  <div id="kitList7"></div><p id="kitHelp7"></p>
+ </article>
+ <div id="active7" hidden><span id="note7" role="status"></span><button class="soft" id="abort7">Annuler</button></div>
+</div>
+<script>
+$('tabs5').append($('layoutTab7'));$('details').after($('layout7'));
+const glyph7={
+ surface:'M3 19h18M12 3v12m-5-5 5 5 5-5',
+ align:'M4 3v18M8 5h12v5H8zM8 14h7v5H8z',
+ series:'M2 5h5v14H2zM10 5h5v14h-5zM18 5h4v14h-4z',
+ kit:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10',
+ bin:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'
+};
+for(const [id,d] of Object.entries(glyph7))if($(id+'Title7'))$(id+'Title7').insertAdjacentHTML('afterbegin',svg6(d));
+const placeTool7=button($('tools3'),svg6(glyph7.series)+'<span>Placement</span>',()=>$('layoutTab7').click());placeTool7.id='placeTools7';placeTool7.title='Alignement, séries et préfabriqués';placeTool7.setAttribute('aria-label','Placement');
+const priorSync7=sync,priorTool7=tool,priorCommit7=commit,priorFailure7=failure;
+let layoutOpen7=false,stamp7=null,previewing7=false,pattern7='line',axis7='x',newKit7=null;
+function note7(text=''){
+ $('note7').textContent=text;$('active7').hidden=!text;
+ if(text)$('hint').textContent=text+' · Échap pour annuler'
+}
+function stop7(){
+ const busy=previewing7||!!stamp7;
+ if(previewing7)edit('stop7');
+ previewing7=false;stamp7=null;note7();
+ if(mode==='select'&&busy){scene.style.cursor='default';toolbar5()}
+ for(const b of $('kitList7').querySelectorAll('.kit7'))b.setAttribute('aria-pressed','false');
+ return busy
+}
+window.escape7=()=>!grip&&stop7();
+$('abort7').onclick=stop7;
+function chooseAxis7(i){
+ axis7='xyz'[i];active($('axis7'),i);
+ [...$('align7').children].forEach((b,j)=>{
+  b.textContent=(i===1?['Bas','Centre','Haut']:['Début','Centre','Fin'])[j];
+  b.title=['Bord inférieur','Centre des limites','Bord supérieur'][j]+' sur '+axis7.toUpperCase()
+ })
+}
+for(const [i,b] of [...$('axis7').children].entries())b.onclick=()=>chooseAxis7(i);
+for(const [i,b] of [...$('align7').children].entries())b.onclick=()=>edit('align7 '+axis7+' '+['low','middle','high'][i]);
+$('spread7').onclick=()=>edit('align7 '+axis7+' spread');
+$('seat7').onclick=()=>{if($('offset7').reportValidity())edit('seat7 '+$('surface7').value+' '+$('offset7').value)};
+function patternInfo7(){
+ $('stepName7').textContent=pattern7==='line'?'Pas (m)':'Rayon (m)';
+ const count=+$('copies7').value*(state.count||0);
+ $('count7').value=count>0?count+(count===1?' ajout':' ajouts'):'';
+ $('copies7').max=Math.max(1,Math.floor((state.batchLimit||1)/(state.count||1)));
+ $('seatOptions7').hidden=!state.count||$('surface7').value==='free';
+ active($('shape7'),Number(pattern7==='ring'))
+}
+for(const [i,b] of [...$('shape7').children].entries())b.onclick=()=>{stop7();pattern7=i?'ring':'line';patternInfo7()};
+$('editing7').oninput=()=>{stop7();patternInfo7()};
+function series7(preview){
+ for(const id of ['copies7','spacing7','direction7'])if(!$(id).reportValidity())return;
+ stop7();
+ const spec={shape:pattern7,count:+$('copies7').value,step:+$('spacing7').value,angle:+$('direction7').value,snap:$('surface7').value};
+ edit((preview?'preview7 ':'place7 ')+JSON.stringify(spec));
+ if(preview){previewing7=true;note7('Aperçu de la série')}
+}
+$('show7').onclick=()=>series7(true);$('make7').onclick=()=>series7(false);
+function arm7(name,el){
+ stop7();stamp7=name;
+ scene.style.cursor='copy';el.setAttribute('aria-pressed','true');note7('Cliquez pour placer « '+name+' »')
+}
+function kits7(){
+ const list=$('kitList7');list.replaceChildren();
+ const kits=state.prefabs||[];
+ for(const item of kits){
+  const row=document.createElement('div');row.className='row';list.append(row);
+  const el=button(row,svg6(glyph7.kit)+'<span></span><small></small>',()=>arm7(item.name,el),'soft kit7');
+  el.querySelector('span').textContent=item.name;el.querySelector('small').textContent='× '+item.count;
+  el.draggable=true;el.title='Placer « '+item.name+' »';
+  el.ondragstart=e=>{arm7(item.name,el);e.dataTransfer.setData('text/plain','forge-local')};
+  el.ondragend=e=>{if(e.dataTransfer.dropEffect==='none')stop7()};
+  const remove=button(row,svg6(glyph7.bin),()=>edit('forget7 '+JSON.stringify(item.name)),'warn');
+  remove.title='Retirer « '+item.name+' » en conservant les exemplaires';remove.setAttribute('aria-label',remove.title)
+ }
+ $('kitHelp7').textContent=kits.length?'Glissez un préfabriqué dans la vue ou cliquez pour le placer.':state.count?'Créez un ensemble réutilisable dans cette scène.':'Sélectionnez des objets pour créer un préfabriqué.';
+ if(newKit7&&kits.some(v=>v.name===newKit7)){$('newName7').value='';newKit7=null}
+}
+$('makeKit7').onsubmit=e=>{
+ e.preventDefault();newKit7=$('newName7').value.trim();
+ if(!newKit7||newKit7.includes('|'))return failure('Choisissez un nom sans barre verticale.');
+ edit('keep7 '+JSON.stringify(newKit7))
+};
+function refresh7(){
+ const any=!!state.count;
+ $('layoutTab7').disabled=false;
+ $('layout7').hidden=any&&!layoutOpen7;
+ $('editing7').hidden=!any&&!state.prefabs?.length;
+ $('series7').hidden=$('makeKit7').hidden=$('editing7').querySelector('.strip7').hidden=!any;
+ $('adjust7').hidden=state.count<2;
+ $('spread7').disabled=state.locked||state.count<3;
+ for(const b of $('align7').children)b.disabled=!!state.locked;
+ $('seat7').disabled=!!state.locked;
+ $('layoutTab7').setAttribute('aria-pressed',String(layoutOpen7));
+ placeTool7.setAttribute('aria-pressed',String(layoutOpen7));
+ if(any&&layoutOpen7){
+  active($('tabs5'),2);
+  for(const id of ['shape5','group5','coat5'])$(id).hidden=true
+ }
+ patternInfo7();kits7()
+}
+$('layoutTab7').onclick=()=>{
+ stop7();tab5(false);layoutOpen7=true;
+ if(!config6.inspector){config6.inspector=true;fit6()}
+ panel.scrollTop=0;refresh7()
+};
+for(const id of ['shapeTab','coatTab'])$(id).addEventListener('click',()=>{layoutOpen7=false;stop7();refresh7()});
+sync=function(s){stop7();priorSync7(s);refresh7()};
+tool=function(k){stop7();priorTool7(k);refresh7()};
+failure=function(message){stop7();priorFailure7(message)};
+commit=function(points){
+ if(mode==='select'&&stamp7){
+  const at=points.at(-1),name=stamp7;stop7();
+  edit('stamp7 '+JSON.stringify([name,$('surface7').value,at])+'|'+at.join(' '));return
+ }
+ priorCommit7(points)
+};
+axes.addEventListener('pointerdown',e=>{
+ const k=e.target.dataset.axis;
+ if(!k||e.button||grip||!e.ctrlKey||kind5!=='move')return;
+ e.stopImmediatePropagation();e.preventDefault();stop7();
+ if(e.isTrusted)axes.setPointerCapture(e.pointerId);
+ document.activeElement?.blur();grip=k;
+ edit('grab7 '+$('surface7').value+' '+k+' '+xy(e).join(' '))
+},true);
+$('move5').title+=' · Ctrl + glisser pour dupliquer';
+chooseAxis7(0);refresh7();
+</script></html>

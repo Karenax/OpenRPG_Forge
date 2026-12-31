@@ -150,6 +150,7 @@ pub(super) fn ItemControls(
                 .is_none_or(|s| s.zone_head.is_none() || s.playtest_hash.is_some())
     };
     view! {
+        <super::economy_desk::EconomyDesk state=state selected=selected/>
         <Show when=move ||document().is_some_and(|d|d.surface_visible(CreatorSurface::Objects) || d.surface_visible(CreatorSurface::Containers))>
             <details class="creator-item-catalog"><summary>"Objets d’inventaire"</summary>
                 <fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
@@ -160,7 +161,7 @@ pub(super) fn ItemControls(
                     </select></label>
                     <label>"Nom de l’objet d’inventaire"<input prop:value=move ||name.get() on:input=move |e|name.set(event_target_value(&e))/></label>
                     <label>"Limite d’une pile (unités)"<input type="number" min="1" max=MAX_INVENTORY_UNITS.to_string() step="1" prop:value=move ||stack.get() on:input=move |e|stack.set(event_target_value(&e))/></label>
-                    <label>"Emplacement"<select prop:value=move ||usage.slot.get() on:change=move |e|usage.slot.set(event_target_value(&e))>
+                    <label>"Emplacement"<select id="economy-slot" prop:value=move ||usage.slot.get() on:change=move |e|usage.slot.set(event_target_value(&e))>
                         <option value="">"Objet non équipable"</option>
                         {EquipmentSlot::ALL.into_iter().map(|slot|view!{<option value=slot.key()>{slot.label()}</option>}).collect_view()}
                     </select></label>
@@ -171,7 +172,7 @@ pub(super) fn ItemControls(
                             {move ||document().and_then(|d| d.simulation).map(|s|s.abilities.into_iter().map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}
                         </select></label>
                     </Show>
-                    <label>"Paiement des échanges"<select prop:value=move ||usage.currency.get() on:change=move |e|usage.currency.set(event_target_value(&e))>
+                    <label>"Paiement des échanges"<select id="economy-price" prop:value=move ||usage.currency.get() on:change=move |e|usage.currency.set(event_target_value(&e))>
                         <option value="">"Échange libre"</option>
                         {move ||document().map(|d| {
                             let current = id(&selected.get()).ok();

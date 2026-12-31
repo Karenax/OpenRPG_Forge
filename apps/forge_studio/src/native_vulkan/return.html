@@ -1,0 +1,222 @@
+<style>
+header h1{min-width:0;max-width:24vw;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+header button{white-space:nowrap}
+@media(max-width:1350px){header #status{display:none}header h1{max-width:12vw}}
+header #expand[hidden]{display:none}
+header #close{color:var(--cyan6,#a4e7dc);gap:6px}
+header #close::after{content:"Retour au Studio";font-size:13px}
+@media(max-width:1060px){header{padding:0 6px;gap:4px}header h1,header .divider{display:none}header button{padding:6px;font-size:13px}}
+@media(max-width:740px){header{overflow-x:auto}header #close{order:-1}header #close::after{content:none}}
+nav.float{max-height:calc(100vh - 125px);overflow-y:auto;overflow-x:hidden}
+nav.float button{flex-shrink:0}
+.terrain-tools :is(#shot,#undo,#redo,#open,#save,#review24,#select article,nav button:nth-child(5),nav button:nth-child(6)){display:none}
+
+.terrain-tools aside{top:72px;right:12px;max-height:calc(100vh - 124px)}
+.terrain-tools nav{left:12px;top:72px}
+.terrain-tools #hint{max-width:40vw;bottom:14px}
+.terrain-tools footer{display:none}
+.terrain-tools nav button{width:74px}
+.terrain-tools aside:not(.fold){width:min(318px,32vw)}
+.terrain-tools #views{top:76px}
+.terrain-tools #views::after{content:attr(data-pose);position:absolute;top:52px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--panel);padding:5px 10px;border-radius:7px;font-size:12px}
+#scene28{left:110px;top:72px;width:268px;padding:12px;max-height:calc(100vh - 135px);display:flex;flex-direction:column;gap:8px}
+#scene28 summary{cursor:pointer;list-style:none;padding:7px 4px;font-size:17px;font-weight:600}
+#scene28 summary::after{content:"‹";float:right}
+#scene28:not([open]){width:104px}
+#scene28:not([open]) summary::after{content:"›"}
+#scene28 small{margin-left:6px}
+#scene28 input{width:100%;border:1px solid var(--line);border-radius:8px;background:#08191f;padding:9px 10px;font-size:14px}
+#scene28 div{overflow:auto;scrollbar-width:thin;max-height:calc(100vh - 280px)}
+#scene28 button{width:100%;justify-content:flex-start;font-size:14px;text-align:left;overflow-wrap:anywhere}
+@media(max-width:1150px){#scene28{width:212px}.terrain-tools #views{left:50%}}
+@media(max-width:900px){#scene28{top:166px;max-width:36vw}#scene28 div{max-height:calc(100vh - 346px)}}
+@media(max-width:900px){.terrain-tools #views{left:33%}.terrain-tools aside{width:min(280px,44vw)}.terrain-tools footer{font-size:0}.terrain-tools #label{font-size:12px}}
+.terrain-tools.library #shelf{bottom:14px}
+.terrain-tools.library #scene28 div{max-height:max(56px,calc(100vh - 420px - clamp(72px,10.6vh,142px)))}
+.terrain-tools.library aside{max-height:calc(100vh - 304px - clamp(72px,10.6vh,142px))}
+.terrain-tools.library #hint{bottom:calc(178px + clamp(72px,10.6vh,142px))}
+.terrain-tools dialog form{display:flex;gap:12px;justify-content:flex-end}
+.terrain-tools dialog p{overflow-wrap:anywhere}
+ .terrain-tools{--cyan6:#76ded0}
+#object31 strong{display:block;overflow-wrap:anywhere;margin-top:12px}
+#object31 .grid{margin:12px 0}
+#object31 input{width:85px}
+#pose31{display:flex;align-items:center;gap:12px;bottom:20px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:10px 14px}
+#wind32{background:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px;color:inherit}
+@media(max-width:800px){#pose31{white-space:normal;flex-wrap:wrap;width:94vw;justify-content:center}}
+.posing31 :is(nav,aside,#scene28,#hint){display:none}
+.terrain-tools #pins9{z-index:1}
+.terrain-tools .float{z-index:2}
+.terrain-tools #notice{z-index:6}
+</style>
+<script>
+(() => {
+  $('expand').hidden = true;
+  $('bar').onmousedown = $('bar').ondblclick = null;
+  $('save').textContent = 'Garder le brouillon';
+  $('open').textContent = 'Rouvrir le brouillon';
+  $('close').title = 'Revenir à WebGPU sans transmettre les retouches';
+  $('close').setAttribute('aria-label', $('close').title);
+  const review = document.createElement('button');
+  review.type = 'button';
+  review.id = 'review24';
+  review.textContent = 'Examiner dans le Studio';
+  review.title = 'Garder le brouillon et prévisualiser les retouches de la carte. Les réglages de la vue restent locaux.';
+  review.className = 'primary';
+  review.disabled = true;
+  $('save').classList.remove('primary');
+  $('save').after(review);
+  review.onclick = () => edit('review');
+  // Same terrain toolbar and stroke messages on every map. An imported
+  // surface sends its first stroke straight to the Studio for review.
+  if (!$('tree6')) {
+    document.body.classList.add('terrain-tools');
+    document.querySelector('h1').textContent = 'Terrain';
+    $('status').textContent = 'Aperçu avant application';
+    $('label').textContent = 'Un tracé, une retouche à examiner dans le Studio';
+    $('brush').querySelector('p').textContent = 'Relâchez pour examiner le résultat dans le Studio. Vous pourrez appliquer ou abandonner la retouche.';
+    $('home').title = 'Recentrer';
+    nav.children[0].title='Explorer (1)';
+    nav.children[0].lastChild.textContent = 'Explorer';
+    modes.select[1]='Explorer';
+    modes.select[2]='Déplacez la caméra ou choisissez une brosse';
+    const activateTool = tool;
+    let pending31=null;
+    const editor31=document.createElement('section');
+    editor31.id='object31';
+    editor31.hidden=true;
+    editor31.innerHTML='<strong id="name31"></strong><p id="position31"></p><div id="transform31"><div class="grid"><button id="move31">Déplacer</button><button id="copy31">Dupliquer</button></div><label>Rotation (°)<input id="yaw31" type="number" step="any" value="0" required></label><label>Échelle ×<input id="scale31" type="number" min=".05" max="30" step="any" value="1" required></label><label>Décalage vertical (m)<input id="lift31" type="number" step="any" value="0" required></label><button class="primary wide" id="adjust31">Examiner les réglages</button></div><div class="grid"><button id="lock31"></button><button id="remove31" class="warn">Supprimer</button></div>';
+    $('empty').after(editor31);
+    function show31(){
+      pending31=null;
+      const row=activeRow();
+      editor31.hidden=!row;$('empty').hidden=!!row;
+      if(!row)return;
+      $('name31').textContent=row.name;
+      $('position31').textContent=row.at.map((x,i)=>'XYZ'[i]+' '+fmt(x)).join(' · ')+' m';
+      $('transform31').hidden=$('remove31').disabled=row.locked;
+      $('lock31').textContent=row.locked?'Déverrouiller':'Verrouiller';
+      $('yaw31').value=$('lift31').value=0;$('scale31').value=1;
+      if(mode==='select')$('hint').textContent='Réglez la sélection ou choisissez une nouvelle position';
+    }
+    function object31(op,point){
+      const target=activeRow()?.target;
+      if(target==null)return;
+      if(!['remove','lock'].includes(op)&&[...editor31.querySelectorAll('input')].some(e=>!e.reportValidity()))return;
+      edit('object31 '+JSON.stringify({target,op,yaw:+$('yaw31').value,factor:+$('scale31').value,offset:+$('lift31').value})+(point?'|'+point.join(' '):''))
+    }
+    for(const k of ['lock','remove','adjust'])$(k+'31').onclick=()=>object31(k);
+    for(const k of ['move','copy'])$(k+'31').onclick=()=>{
+      pending31=k;scene.style.cursor='crosshair';
+      $('hint').textContent='Cliquez pour '+(k==='copy'?'placer la copie':'déplacer la sélection')+' · Échap pour annuler'
+    };
+    const previousCommit=commit;
+    commit=points=>{
+      if(mode!=='select'||!pending31)return previousCommit(points);
+      object31(pending31,points.at(-1));pending31=null;scene.style.cursor='default'
+    };
+    const pose=document.createElement('div');
+    pose.className='float';pose.id='pose31';pose.hidden=true;
+    pose.innerHTML='<span></span><select id="wind32" aria-label="Vent temporaire de l’aperçu"><option value="map32">Vent de la carte</option><option value="calm32">Calme</option><option value="breeze32">Brise · 6 m/s</option></select><button class="soft">Annuler</button><button class="primary">Examiner dans le Studio</button>';
+    document.body.append(pose);
+    $('wind32').onchange=e=>edit(e.target.value);
+    pose.querySelector('.soft').onclick=()=>edit('cancel31');
+    pose.querySelector('.primary').onclick=()=>edit('keep31');
+    window.update31=info=>{
+      Object.assign(state,info);
+      const wasOpen=!pose.hidden;
+      pose.hidden=info.pose==null;
+      if(!pose.hidden){
+        placing=loadingModel=false;
+        activateTool('select');
+        $('notice').hidden=true;
+        $('wind32').hidden=!info.pose;
+        if(!wasOpen)$('wind32').value='map32';
+        pose.firstChild.textContent=info.pose?'Aperçu du feuillage':'Aperçu de la pose';
+      }else if(wasOpen)tool('objects');
+      document.body.classList.toggle('posing31',!pose.hidden);
+      refresh9();
+      if(mode==='works'&&state.draft9)$('apply9').textContent='Examiner';
+    };
+    tool = k => {
+      if(!pose.hidden)return;
+      pending31=null;
+      activateTool(['select','relief','soil','objects','works'].includes(k)?k:'select');
+      if(mode==='select')show31()
+    };
+    document.body.insertAdjacentHTML('beforeend', '<details class="float" id="scene28"><summary>Scène <small id="count28"></small></summary><input type="search" id="filter28" aria-label="Filtrer la scène" placeholder="Filtrer la scène"><div id="rows28"></div></details>');
+    $('scene28').open=innerWidth>900;
+    window.compass6=(yaw,tilt,distance)=>{
+      $('views').dataset.pose='Cap '+Math.round((yaw%360+360)%360)+'°　Inclinaison '+Math.round(tilt)+'°　Pivot à '+distance.toLocaleString('fr-FR',{maximumFractionDigits:1})+' m';
+    };
+    window.scene28=(name,labels,loading)=>{
+      document.querySelector('h1').textContent=name;
+      $('status').textContent=loading?'Chargement de la scène…':'Carte du Studio';
+      $('count28').textContent=labels.length;
+      const draw=()=>{
+        const rows=$('rows28'),q=$('filter28').value.trim().toLocaleLowerCase('fr');
+        rows.replaceChildren();
+        button(rows,icon('home')+' Point de départ',()=>{state.rows=[];show31();if(mode==='objects')choose(chosen);active(rows,0);send('home')});
+        labels.forEach(({name,locked,at},index)=>{
+          const imported=/:([a-f0-9]{32,64}):building:(\d+)$/i.exec(name);
+          if(imported) name='Bâtiment '+imported[2];
+          if (!name.toLocaleLowerCase('fr').includes(q)) return;
+          const row=button(rows,icon('build'),()=>{
+            state.rows=[{selected:true,scale:1,target:index,name,locked,at}];
+            show31();
+            if(mode==='objects')choose(chosen);
+            send('frame28 '+index);
+            active(rows,Array.from(rows.children).indexOf(row));
+          });
+          row.append(document.createTextNode(name));
+          row.title='Cadrer '+name;
+          if(activeRow()?.target===index)active(rows,rows.children.length-1);
+        });
+      };
+      $('filter28').oninput=draw;
+      draw();
+    };
+    $('home').title='Revenir au point de départ';
+    const confirm30=document.createElement('dialog');
+    confirm30.innerHTML='<h2>Remplacer cet objet ?</h2><p></p><form method="dialog"><button autofocus value="cancel">Annuler</button><button class="primary" value="preview">Examiner dans le Studio</button></form>';
+    document.body.append(confirm30);
+    $('swap').onclick=()=>{
+      const row=activeRow(),item=page?.rows[chosen];
+      if(!row||!item?.place||searching||loadingModel)return;
+      confirm30.querySelector('p').textContent='Remplacer « '+row.name+' » par « '+item.name+' » à la même position. Vous pourrez vérifier la modification avant de l’appliquer.';
+      confirm30.returnValue='';
+      confirm30.onclose=()=>{if(confirm30.returnValue==='preview'&&activeRow()===row&&page?.rows[chosen]===item)place(null)};
+      confirm30.showModal()
+    };
+    document.addEventListener('keydown',e=>{if(confirm30.open||help.open)e.stopPropagation()},true);
+    const down = scene.onpointerdown;
+    scene.onpointerdown = e => {
+      down(e);
+      if (mode==='select' && !pending31 && pointer?.kind==='act') pointer.kind='pan';
+    };
+    $('empty').textContent='Glissez pour vous déplacer, faites un clic droit et glissez pour tourner. Utilisez la molette pour zoomer.';
+    const help=document.createElement('dialog');
+    help.innerHTML='<h2>Raccourcis</h2><article><p>1　Explorer</p><p>2　Relief</p><p>3　Matières</p><p>4　Objets · Ctrl + F pour chercher</p><p>5　Tracés</p><p>Échap　Revenir à la navigation</p><p>Espace + glisser　Déplacer la vue</p><p>Clic droit + glisser　Tourner</p><p>Molette　Zoomer</p></article><button class="primary wide">Fermer</button>';
+    document.body.append(help);
+    help.querySelector('button').onclick=()=>help.close();
+    const shortcuts=button(document.querySelector('header'),'<svg viewBox="0 0 24 24"><path d="M2 5h20v14H2zM5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8"/></svg>Raccourcis',()=>help.showModal());
+    $('close').before(shortcuts);
+    const keys=onkeydown;
+    onkeydown=e=>{
+      if(help.open||confirm30.open||e.ctrlKey||['INPUT','SELECT'].includes(e.target.tagName))return;
+      if(!pose.hidden){if(e.key==='Escape')edit('cancel31');return}
+      if(e.key==='5')tool('works');else if(e.key!=='6')keys(e)
+    };
+    tool('select');
+  }
+  const previous = sync;
+  sync = s => {
+    previous(s);
+    const name = document.querySelector('h1');
+    name.title = s.mapName;
+    name.textContent = s.mapName;
+    review.disabled = !s.reviewReady;
+    $('status').textContent = s.dirty ? 'Brouillon modifié' : s.saved ? 'Brouillon local' : 'Carte du Studio';
+  };
+})();
+</script></html>

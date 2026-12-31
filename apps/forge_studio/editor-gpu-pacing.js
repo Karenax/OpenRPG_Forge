@@ -33,7 +33,8 @@
     }
     const animatedScene = globalThis.document?.querySelector(
       '#forge-authoring-canvas[data-forge-editing-quality="module"]');
-    const interval = animatedScene || timestamp <= activeUntil ? activeInterval : idleInterval;
+    const nativeView = globalThis.document?.documentElement?.dataset?.vulkanViewport === 'active';
+    const interval = !nativeView && (animatedScene || timestamp <= activeUntil) ? activeInterval : idleInterval;
     if (timestamp - previous < interval) { schedule(); return; }
     previous = timestamp;
     const batch = [...jobs.entries()];

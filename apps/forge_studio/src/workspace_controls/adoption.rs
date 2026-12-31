@@ -1,49 +1,55 @@
-use super::{HostRequest, StudioCommand, StudioResponse, WorkspaceHostState, WorkspaceRequest};
-use forge_project::authoring::{AuthoringRequest, SavedZone};
+//! A saved independent map can only join a module of its original project.
+use super::{WorkspaceHostRequest, WorkspaceHostState};
+use forge_project::authoring::SavedZone;
 use leptos::prelude::*;
 
 #[component]
-pub fn AdoptionControls(
+pub(crate) fn AdoptionControls(
     state: RwSignal<Option<WorkspaceHostState>>,
-    preview: RwSignal<Option<WorkspaceRequest>>,
-    status: RwSignal<String>,
-    send: Callback<HostRequest>,
+    candidate: Memo<Option<SavedZone>>,
+    on_review: Callback<(WorkspaceHostRequest, String)>,
 ) -> impl IntoView {
-    let zones = RwSignal::new(Vec::<SavedZone>::new());
-    let zone_id = RwSignal::new(String::new());
-    let module_id = RwSignal::new(String::new());
-    let loading = RwSignal::new(false);
+    let selected = RwSignal::new(String::new());
+    let modules = Memo::new(move |_| {
+        let Some(zone) = candidate.get() else {
+            return Vec::new();
+        };
+        state.with(|workspace| {
+            workspace
+                .as_ref()
+                .and_then(|s| s.head.as_ref())
+                .and_then(|head| head.projects.iter().find(|p| p.id == zone.project_id))
+                .map(|p| {
+                    p.modules
+                        .iter()
+                        .map(|m| (m.id, m.name.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    Effect::new(move |_| {
+        candidate.track();
+        modules.track();
+        selected.set(String::new());
+    });
     view! {
-        <fieldset disabled=move || loading.get() || state.get().is_none_or(|s| s.head.is_none())
-            on:change=move |_| preview.set(None)>
-            <legend>"Adopter une zone sauvegardée"</legend>
-            <p>"Fermez la zone avant l’examen. Son projet doit correspondre à celui du module. La source historique sera conservée."</p>
-            <button on:click=move |_| {
-                loading.set(true); preview.set(None);
-                wasm_bindgen_futures::spawn_local(async move {
-                    match super::super::web::invoke_tauri(&StudioCommand::Authoring { request: Box::new(AuthoringRequest::ListZones) }).await {
-                        Ok(StudioResponse::Authoring { state }) => { zones.set(state.catalog.map_or_else(Vec::new, |c| c.zones)); zone_id.set(String::new()); }
-                        Ok(StudioResponse::Rejected { reason }) | Err(reason) => status.set(reason),
-                        Ok(_) => status.set("Réponse de catalogue inattendue".into()),
-                    }
-                    loading.set(false);
-                });
-            }>"Lister les zones sauvegardées"</button>
-            <label>"Zone source"<select prop:value=move || zone_id.get() on:change=move |e| zone_id.set(event_target_value(&e))>
-                <option value="">"Choisir une zone"</option>
-                {move || zones.get().into_iter().filter(|z| !z.pending_recovery).map(|z| view! { <option value=z.area_id.to_string()>{z.name}</option> }).collect_view()}
-            </select></label>
-            <label>"Module destinataire"<select prop:value=move || module_id.get() on:change=move |e| module_id.set(event_target_value(&e))>
-                <option value="">"Choisir un module"</option>
-                {move || state.get().and_then(|s| s.head).map(|head| head.projects.into_iter().flat_map(|p| p.modules.into_iter().map(move |m| view! { <option value=m.id.to_string()>{format!("{} / {}", p.name, m.name)}</option> })).collect_view())}
-            </select></label>
-            <button on:click=move |_| {
-                let selected_zone = zones.get_untracked().into_iter().find(|z| z.area_id.to_string() == zone_id.get_untracked());
-                let selected_module = state.get_untracked().and_then(|s| s.head).and_then(|head| head.projects.into_iter().find_map(|p| p.modules.iter().find(|m| m.id.to_string() == module_id.get_untracked()).map(|m| (p.id, m.id))));
-                if let (Some(zone), Some((project_id, module_id))) = (selected_zone, selected_module) {
-                    send.run(HostRequest::ReviewAdoption { area_id: zone.area_id, project_id, module_id, expected_archive_hash: zone.saved_hash });
-                } else { status.set("Choisir une zone et un module".into()); }
-            }>"Examiner l’adoption"</button>
-        </fieldset>
+        <Show when=move ||candidate.get().is_some()>
+            <p>"Rattacher la carte conserve sa sauvegarde indépendante. Seuls les modules du même projet sont proposés."</p>
+            <label>"Module de destination"
+                <select disabled=move ||modules.with(Vec::is_empty) prop:value=move ||selected.get()
+                    on:change=move |e|selected.set(event_target_value(&e))>
+                    <option value="">{move ||if modules.with(Vec::is_empty){"Aucun module compatible"}else{"Choisir un module…"}}</option>
+                    {move ||modules.get().into_iter().map(|(id,name)|view!{<option value=id.to_string()>{name}</option>}).collect_view()}
+                </select>
+            </label>
+            <button type="button" disabled=move ||selected.get().is_empty() on:click=move |_|{
+                let Some(zone)=candidate.get_untracked() else{return};
+                let Some((module_id,name))=modules.get_untracked().into_iter().find(|(id,_)|id.to_string()==selected.get_untracked()) else{return};
+                on_review.run((WorkspaceHostRequest::ReviewAdoption{
+                    area_id:zone.area_id,project_id:zone.project_id,module_id,expected_archive_hash:zone.saved_hash
+                },format!("Rattacher « {} » au module « {name} » en conservant la carte indépendante.",zone.name)));
+            }>"Examiner le rattachement"</button>
+        </Show>
     }
 }

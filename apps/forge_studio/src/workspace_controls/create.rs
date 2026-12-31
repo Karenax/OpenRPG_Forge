@@ -37,7 +37,8 @@ impl Creation {
         self.busy.set(true);
         self.error.set(String::new());
         self.pending.set(None);
-        let reviewing = matches!(
+        let adopting=matches!(request,WorkspaceHostRequest::ReviewAdoption{..});
+        let reviewing = adopting || matches!(
             request,
             WorkspaceHostRequest::Preview { .. } | WorkspaceHostRequest::ReviewNewZone { .. }
         );
@@ -70,7 +71,9 @@ impl Creation {
                             self.error.set("Impossible de décrire cette opération de l’espace de travail. Aucune modification appliquée.".into());
                         } else {
                             self.summary_details.set(details);
-                            self.pending.set(Some(if let Some(document) = document {
+                            self.pending.set(Some(if adopting {
+                                WorkspaceHostRequest::Adopt { request: Box::new(receipt.request.clone()) }
+                            } else if let Some(document) = document {
                                 WorkspaceHostRequest::CreateNewZone {
                                     request: Box::new(receipt.request.clone()),
                                     document: Box::new(document),
@@ -136,6 +139,7 @@ impl Creation {
 
 #[component]
 pub(super) fn CreateControls(
+    on_independent: Callback<forge_core::AreaId>,
     state: RwSignal<Option<WorkspaceHostState>>,
     busy: RwSignal<bool>,
     error: RwSignal<String>,
@@ -215,6 +219,16 @@ pub(super) fn CreateControls(
                     <button type="button" on:click=move |_| controls.review(WorkspaceAction::Redo, "Examiner le rétablissement dans l’espace de travail".into())>"Examiner le rétablissement de l’espace de travail"</button>
                   </fieldset>
                 </Show>
+                <details class="workspace-independent">
+                    <summary>"Cartes indépendantes"</summary>
+                    <fieldset disabled=move || game_draft_dirty.get() || controls.pending.get().is_some()>
+                        <crate::authoring_catalog::ZoneChooser on_open=on_independent workspace=state
+                            on_review=Callback::new(move |(request,summary):(WorkspaceHostRequest,String)|{
+                                controls.summary.set(summary);
+                                controls.send(request,None);
+                            })/>
+                    </fieldset>
+                </details>
                 <Show when=move ||controls.pending.get().is_some()>
                     <p role="status">{move ||controls.summary.get()}</p>
                     <ul>{move ||controls.summary_details.get().into_iter().map(|item|view!{<li>{item}</li>}).collect_view()}</ul>

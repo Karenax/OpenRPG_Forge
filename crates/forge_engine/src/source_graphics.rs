@@ -260,9 +260,7 @@ fn sync_bounce_materials(
 /// Install the reference renderer passes once and create their common exposure inputs.
 pub fn install(app: &mut App) -> Result<(), String> {
     install_motion_vector_cleanup(app);
-    if !app.is_plugin_added::<AutoExposurePlugin>() {
-        app.add_plugins(AutoExposurePlugin);
-    }
+    install_metering(app)?;
     if !app.is_plugin_added::<crate::film_grain::FilmGrainPlugin>() {
         app.add_plugins(crate::film_grain::FilmGrainPlugin);
     }
@@ -282,6 +280,13 @@ pub fn install(app: &mut App) -> Result<(), String> {
         app.insert_resource(BounceSyncInstalled)
             .add_systems(Update, sync_bounce_materials);
     }
+    Ok(())
+}
+
+fn install_metering(app: &mut App) -> Result<(), String> {
+    if !app.is_plugin_added::<AutoExposurePlugin>() {
+        app.add_plugins(AutoExposurePlugin);
+    }
     if app.world().contains_resource::<ExposureAssets>() {
         return Ok(());
     }
@@ -300,6 +305,93 @@ pub fn install(app: &mut App) -> Result<(), String> {
         .add(crate::exposure_metering::center_weighted_metering_mask());
     app.insert_resource(ExposureAssets { curve, mask });
     Ok(())
+}
+
+/// Share the primary camera's sky fill, exposure and tone response with the game.
+/// Editing does not start the runtime's temporal, motion or full-screen passes.
+pub fn install_preview_exposure(app: &mut App, camera: Entity) -> Result<(), String> {
+    install_metering(app)?;
+    expose_preview(app.world_mut(), camera)?;
+    app.add_systems(
+        PostUpdate,
+        refresh_preview_grade.after(crate::scene_look::ApplySceneLook),
+    );
+    Ok(())
+}
+
+#[derive(Component)]
+struct PreviewExposure;
+
+fn expose_preview(world: &mut World, camera: Entity) -> Result<(), String> {
+    if world.get::<Camera3d>(camera).is_none()
+        || world
+            .get::<crate::scene_camera::OffscreenSceneCamera>(camera)
+            .is_some()
+        || world
+            .get::<crate::source_refraction::CaptureCamera>(camera)
+            .is_some()
+    {
+        return Err("La caméra principale de l’atelier est indisponible.".into());
+    }
+    let inputs = world
+        .get_resource::<ExposureAssets>()
+        .ok_or("La mesure d’exposition de la scène est indisponible.")?
+        .clone();
+    let grade = reference_grade(
+        Settings::default(),
+        crate::scene_look::grade_offset(world, true),
+    );
+    // The Studio inspection light snapshots this value before overriding it.
+    // Preserve a more specific camera environment if the host supplied one.
+    if world.get::<AmbientLight>(camera).is_none() {
+        world
+            .entity_mut(camera)
+            .insert(crate::scene_look::terrain_camera_ambient());
+    }
+    world.entity_mut(camera).insert((
+        PreviewExposure,
+        Hdr,
+        Tonemapping::AcesFitted,
+        adaptive_exposure(inputs),
+        grade,
+    ));
+    Ok(())
+}
+
+// The camera stays alive through authoring, undo and redo. Only update grading
+// for an actual climate change, never reset the meter on each scene edit.
+fn refresh_preview_grade(
+    mood: Option<Res<crate::scene_look::SceneMood>>,
+    mut cameras: Query<&mut ColorGrading, (With<PreviewExposure>, With<AutoExposure>)>,
+) {
+    let Some(mood) = mood.filter(DetectChanges::is_changed) else {
+        return;
+    };
+    let ev = Settings::default().exposure_ev + mood.exposure_offset();
+    for mut grade in &mut cameras {
+        if grade.global.exposure.to_bits() != ev.to_bits() {
+            grade.global.exposure = ev;
+        }
+    }
+}
+
+fn adaptive_exposure(assets: ExposureAssets) -> AutoExposure {
+    AutoExposure {
+        filter: 0.0..=1.0,
+        speed_brighten: 1.6,
+        speed_darken: 1.1,
+        compensation_curve: assets.curve,
+        metering_mask: assets.mask,
+        ..default()
+    }
+}
+
+fn reference_grade(values: Settings, scene_ev: f32) -> ColorGrading {
+    let mut grading = ColorGrading::default();
+    grading.global.exposure = values.exposure_ev + scene_ev;
+    grading.global.post_saturation = values.saturation;
+    grading.midtones.contrast = values.contrast;
+    grading
 }
 
 /// The reference presentation and its optional source-final variant.
@@ -420,10 +512,7 @@ pub fn apply(
         view.remove::<MotionBlur>();
     }
     if pipeline == Pipeline::Reference && quality.tonemapping_enabled {
-        let mut grading = ColorGrading::default();
-        grading.global.exposure = values.exposure_ev + scene_ev;
-        grading.global.post_saturation = values.saturation;
-        grading.midtones.contrast = values.contrast;
+        let grading = reference_grade(values, scene_ev);
         view.insert((
             Tonemapping::AcesFitted,
             grading,
@@ -452,14 +541,7 @@ pub fn apply(
             view.remove::<crate::film_grain::FilmGrain>();
         }
         if let Some(exposure) = exposure {
-            view.insert(AutoExposure {
-                filter: 0.0..=1.0,
-                speed_brighten: 1.6,
-                speed_darken: 1.1,
-                compensation_curve: exposure.curve,
-                metering_mask: exposure.mask,
-                ..default()
-            });
+            view.insert(adaptive_exposure(exposure));
         } else {
             view.remove::<AutoExposure>();
         }
@@ -781,6 +863,79 @@ mod tests {
         )
         .unwrap();
         assert!(world.get::<DepthPrepass>(contact).is_some());
+    }
+
+    #[test]
+    fn preview_shares_metering_and_grading_without_touching_secondary_cameras() {
+        let mut world = World::new();
+        let camera = world.spawn(Camera3d::default()).id();
+        assert!(expose_preview(&mut world, camera).is_err());
+        assert!(world.get::<Hdr>(camera).is_none());
+        world.insert_resource(ExposureAssets {
+            curve: Handle::default(),
+            mask: Handle::default(),
+        });
+        let capture = world
+            .spawn((
+                Camera3d::default(),
+                crate::scene_camera::OffscreenSceneCamera,
+            ))
+            .id();
+        assert!(expose_preview(&mut world, capture).is_err());
+        assert!(world.get::<AutoExposure>(capture).is_none());
+        assert!(world.get::<AmbientLight>(capture).is_none());
+        expose_preview(&mut world, camera).unwrap();
+        let fill = world.get::<AmbientLight>(camera).unwrap();
+        let game = crate::scene_look::terrain_camera_ambient();
+        assert_eq!(fill.color, game.color);
+        assert_eq!(fill.brightness.to_bits(), game.brightness.to_bits());
+        let custom = AmbientLight {
+            brightness: 43.0,
+            ..default()
+        };
+        let authored = world.spawn((Camera3d::default(), custom.clone())).id();
+        expose_preview(&mut world, authored).unwrap();
+        assert_eq!(
+            world
+                .get::<AmbientLight>(authored)
+                .unwrap()
+                .brightness
+                .to_bits(),
+            custom.brightness.to_bits()
+        );
+        let player = world.spawn(Camera3d::default()).id();
+        apply(
+            &mut world,
+            player,
+            Settings::default(),
+            quality(),
+            Pipeline::Reference,
+        )
+        .unwrap();
+        assert_eq!(
+            world.get::<Tonemapping>(player),
+            world.get::<Tonemapping>(camera)
+        );
+        let p = world.get::<AutoExposure>(player).unwrap();
+        let e = world.get::<AutoExposure>(camera).unwrap();
+        assert_eq!(p.compensation_curve, e.compensation_curve);
+        assert_eq!(p.metering_mask, e.metering_mask);
+        assert_eq!(p.filter, e.filter);
+        assert_eq!(p.speed_brighten.to_bits(), e.speed_brighten.to_bits());
+        assert_eq!(p.speed_darken.to_bits(), e.speed_darken.to_bits());
+        let grade = |id| {
+            let g = world.get::<ColorGrading>(id).unwrap();
+            [
+                g.global.exposure,
+                g.global.post_saturation,
+                g.midtones.contrast,
+            ]
+            .map(f32::to_bits)
+        };
+        assert_eq!(grade(camera), grade(player));
+        assert!(world.get::<MotionBlur>(camera).is_none());
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_none());
+        assert!(world.get::<crate::film_grain::FilmGrain>(camera).is_none());
     }
 
     #[test]

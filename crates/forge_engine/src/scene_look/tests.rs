@@ -258,3 +258,129 @@ fn fixed_time_overrides_only_the_solar_target_and_respects_the_owned_sun() {
     app.update();
     assert_eq!(project_clock(app.world(), Some(initial)), Some(initial));
 }
+
+#[test]
+fn procedural_sky_follows_the_sun_without_replacing_work_lights_or_acquired_views() {
+    use crate::scene_camera::OffscreenSceneCamera;
+    let mut app = App::new();
+    install(&mut app, SceneMood::default());
+    // A headless App does not load the render plugin that registers Exposure
+    // as a required component of the scene cameras.
+    app.register_required_components::<Camera3d, Exposure>();
+    let (sun, _) = spawn_test_suns(&mut app);
+    let view = app
+        .world_mut()
+        .spawn((Camera3d::default(), terrain_camera_ambient()))
+        .id();
+    let preview = app.world_mut().spawn(Camera3d::default()).id();
+    let capture = app
+        .world_mut()
+        .spawn((Camera3d::default(), OffscreenSceneCamera))
+        .id();
+    let auto = app
+        .world_mut()
+        .spawn((Camera3d::default(), AutoExposure::default()))
+        .id();
+    let custom = room_camera(&mut app, Vec3::ZERO);
+    let light = AmbientLight {
+        brightness: 250.0,
+        ..default()
+    };
+    app.world_mut().entity_mut(custom).insert(light.clone());
+    app.update();
+    let ambient = |app: &App, id| app.world().get::<AmbientLight>(id).unwrap().clone();
+    let ev = |app: &App, id| app.world().get::<Exposure>(id).unwrap().ev100.to_bits();
+    let initial = ambient(&app, view);
+    assert!(initial.brightness > 4000.0 && initial.brightness < 4500.0);
+    assert!(same_ambient(&ambient(&app, preview), &initial));
+    assert!(same_ambient(&ambient(&app, auto), &initial));
+    assert_eq!(ev(&app, view), TERRAIN_DAYLIGHT_EV100.to_bits());
+    assert_eq!(ev(&app, auto), Exposure::default().ev100.to_bits());
+    assert_eq!(ev(&app, custom), 11.0_f32.to_bits());
+    assert_eq!(ev(&app, capture), Exposure::default().ev100.to_bits());
+    assert!(app.world().get::<AmbientLight>(capture).is_none());
+    assert!(same_ambient(&ambient(&app, custom), &light));
+    app.world_mut().entity_mut(view).insert(light.clone());
+    app.world_mut()
+        .get_mut::<DirectionalLight>(sun)
+        .unwrap()
+        .illuminance = 24.0;
+    app.update();
+    assert!(ambient(&app, preview).brightness < 2.0);
+    assert!(same_ambient(&ambient(&app, view), &light));
+    app.world_mut().entity_mut(view).insert(initial);
+    app.update();
+    assert!(same_ambient(&ambient(&app, view), &ambient(&app, preview)));
+    app.insert_resource(Status::default());
+    let sourced = app
+        .world_mut()
+        .spawn((Camera3d::default(), terrain_camera_ambient()))
+        .id();
+    app.update();
+    assert!(app.world().get::<AmbientLight>(preview).is_none());
+    assert!(same_ambient(
+        &ambient(&app, view),
+        &terrain_camera_ambient()
+    ));
+    assert!(same_ambient(
+        &ambient(&app, sourced),
+        &terrain_camera_ambient()
+    ));
+    assert_eq!(ev(&app, sourced), Exposure::default().ev100.to_bits());
+}
+
+#[test]
+fn authored_night_keeps_terrain_readable_and_releases_only_its_own_backdrop() {
+    use bevy::camera::ClearColorConfig;
+    let mut app = App::new();
+    let night = head(0, Weather::Clear, 1200);
+    install(&mut app, SceneMood::from_head(&night).unwrap());
+    app.insert_resource(ClearColor(Color::srgb(0.32, 0.48, 0.66)));
+    let (sun, _) = spawn_test_suns(&mut app);
+    let primary = room_camera(&mut app, Vec3::ZERO);
+    let overlay = room_camera(&mut app, Vec3::ZERO);
+    let external = room_camera(&mut app, Vec3::ZERO);
+    let custom = Color::srgb(0.76, 0.62, 0.25);
+    app.world_mut()
+        .get_mut::<Camera>(overlay)
+        .unwrap()
+        .clear_color = ClearColorConfig::None;
+    app.world_mut()
+        .get_mut::<Camera>(external)
+        .unwrap()
+        .clear_color = ClearColorConfig::Custom(custom);
+    app.update();
+    let get = |app: &App, id| app.world().get::<Camera>(id).unwrap().clear_color;
+    let clear_fill = app.world().get::<AmbientLight>(primary).unwrap().brightness;
+    assert!(clear_fill > 0.0 && clear_fill < 1000.0);
+    assert!(
+        app.world()
+            .get::<DirectionalLight>(sun)
+            .unwrap()
+            .illuminance
+            <= 24.0
+    );
+    assert!(matches!(get(&app, primary), ClearColorConfig::Custom(c) if c.to_srgba().blue < 0.25));
+    assert!(matches!(get(&app, overlay), ClearColorConfig::None));
+    assert!(matches!(get(&app, external), ClearColorConfig::Custom(c) if c == custom));
+
+    let mist = head(0, Weather::Mist, 1200);
+    app.insert_resource(SceneMood::from_head(&mist).unwrap());
+    app.update();
+    assert!(app.world().get::<AmbientLight>(primary).unwrap().brightness < clear_fill);
+    app.insert_resource(Status::default());
+    app.update();
+    assert!(matches!(get(&app, primary), ClearColorConfig::Default));
+    app.world_mut().remove_resource::<Status>();
+    app.update();
+    assert!(matches!(get(&app, primary), ClearColorConfig::Custom(_)));
+    app.world_mut()
+        .get_mut::<Camera>(primary)
+        .unwrap()
+        .clear_color = ClearColorConfig::Custom(custom);
+    app.insert_resource(SceneMood::default());
+    app.update();
+    assert!(matches!(get(&app, primary), ClearColorConfig::Custom(c) if c == custom));
+    assert!(app.world().get::<NightHorizon>(primary).is_none());
+    assert!(matches!(get(&app, overlay), ClearColorConfig::None));
+}

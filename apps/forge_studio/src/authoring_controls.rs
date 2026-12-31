@@ -12,6 +12,10 @@ use leptos::prelude::*;
 
 #[path = "authoring_calibrated_relief.rs"]
 mod calibrated_relief;
+#[path = "vulkan_controls.rs"]
+mod vulkan_controls;
+#[path = "creation_compass.rs"]
+pub(crate) mod creation_compass;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DraftRegistry {
@@ -188,6 +192,7 @@ pub fn AuthoringControls() -> impl IntoView {
         applied: RwSignal::new(None),
     };
     provide_context(drafts);
+    provide_context(creation_compass::InterfaceScreen(RwSignal::new(2u8)));
     let state = RwSignal::new(None::<AuthoringState>);
     let busy = RwSignal::new(false);
     Effect::new(move |_| super::authoring_brush_pointer::set_command_busy(busy.get()));
@@ -489,6 +494,7 @@ pub fn AuthoringControls() -> impl IntoView {
             <div aria-label="Édition terrain">
                 <div class="authoring-toolbar" aria-busy=move || busy.get().to_string()>
                     <div class="authoring-context" aria-live="polite">{move || state.get().and_then(|session| session.document.map(|doc| doc.name)).unwrap_or_else(|| "Aucune carte ouverte".into())}</div>
+                    <creation_compass::FocusMap documents=documents active=active_tab state=state/>
                     <CommandBar state=state busy=busy preview=preview difference=difference events=events save_issue=save_issue send=Callback::new(send) cancel_preview=cancel_preview/>
                     <super::authoring_native_game::LaunchGame state=state busy=busy preview=preview/>
                     <ExportMenu active_tab=active_tab scroll_positions=scroll_positions layout=panel_layout documents=documents/>
@@ -498,23 +504,9 @@ pub fn AuthoringControls() -> impl IntoView {
                 </div>
                 <aside class="authoring-scene-tree" aria-label="Projet">
                     <h2>"Projet"</h2>
+                    <creation_compass::Compass state=state active=active_tab layout=panel_layout
+                        documents=documents positions=scroll_positions assets=asset_browser/>
                     <super::authoring_gameplay::GameplayProjectDocuments state=state/>
-                    <label class="authoring-task-picker">"Créer et raconter"
-                        <select aria-label="Accès direct aux outils RPG" on:change=move |event| {
-                            let selector = event_target_value(&event);
-                            if !selector.is_empty() {
-                                remember_panel_scroll(scroll_positions, active_tab);
-                                open_task(active_tab, panel_layout, documents, &selector);
-                            }
-                        }>
-                            <option value="">"Choisir une tâche…"</option>
-                            <option value=".authoring-gameplay-editor">"Personnages et objets RPG"</option>
-                            <option value=".creator-dialogue-graph">"Dialogues"</option>
-                            <option value=".creator-quest-flow">"Quêtes et journal"</option>
-                            <option value=".creator-script-editor">"Scripts"</option>
-                            <option value=".assistant-controls">"Assistant IA"</option>
-                        </select>
-                    </label>
                     <div class="forge-project-card" hidden=move || state.get().is_none_or(|s| s.document.is_none())>
                         <svg viewBox="0 0 220 82" aria-hidden="true"><path d="M0 82V62L45 15l48 43 36-30 91 54Z"/><path d="m17 82 52-47 46 47M115 82l43-46 62 46"/><circle cx="180" cy="18" r="9"/></svg>
                         <span>"ESPACE DE CRÉATION"</span>
@@ -545,6 +537,10 @@ pub fn AuthoringControls() -> impl IntoView {
                         <h2>"Modules et cartes"</h2>
                         <super::workspace_controls::ModuleBrowser authoring=state host_busy=busy
                             preview_pending=Signal::derive(move || preview.get().is_some()) refresh=workspace_refresh
+                            on_independent=Callback::new(move |area_id| {
+                                documents.back_to_map();
+                                send(Ok(AuthoringRequest::Open { area_id }));
+                            })
                             on_open=Callback::new(move |area_id| {
                                 documents.back_to_map();
                                 send(Ok(AuthoringRequest::OpenManaged { area_id }));
@@ -742,6 +738,11 @@ fn open_task(
     selector: &str,
 ) {
     use super::authoring_documents::DocumentKind;
+    if selector == ".game-interface-editor" {
+        documents.open(DocumentKind::Gameplay);
+        reveal_surface(selector);
+        return;
+    }
     let kind = match selector {
         ".authoring-gameplay-editor" => Some(DocumentKind::Gameplay),
         ".creator-dialogue-graph" => Some(DocumentKind::Dialogue),
@@ -760,7 +761,7 @@ fn open_task(
     reveal_surface(selector);
 }
 
-fn reveal_surface(selector: &str) {
+pub(crate) fn reveal_surface(selector: &str) {
     let selector = selector.to_owned();
     leptos::leptos_dom::helpers::request_animation_frame(move || {
         use wasm_bindgen::JsCast;
@@ -1072,6 +1073,7 @@ fn CommandBar(
     };
     view! {
         <div class="authoring-command-bar" role="group" aria-label="Actions de la carte courante">
+            <vulkan_controls::VulkanView state=state busy=busy preview=preview send=send events=events/>
             {map_npcs.map(|markers| view! {
                 <button type="button" class="forge-map-npc-toggle" aria-pressed=move || markers.visible.get().to_string()
                     hidden=move || documents.active.get() != super::authoring_documents::DocumentKind::Map

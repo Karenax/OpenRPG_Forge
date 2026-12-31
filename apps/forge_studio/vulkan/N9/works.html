@@ -1,0 +1,198 @@
+<style>
+#civil9{font-size:14px}
+#civil9 h3{display:flex;align-items:center;justify-content:space-between;font-size:15px;margin:0 0 9px}
+#civil9 article{padding-top:13px;margin-top:13px}
+#civil9 label{margin:8px 0;font-size:14px}
+#civil9 input,#civil9 select{min-width:0;font-size:14px}
+#civil9 input[type=number]{width:94px}
+#civil9 #name9{width:72%;color:var(--paper);border:1px solid var(--line);background:#07171d88;padding:7px;border-radius:6px}
+#civil9 button{padding:7px;font-size:14px}
+#civil9 p{font-size:13px;line-height:1.45}
+#kinds9 button{flex-direction:column;gap:4px;padding:8px 2px;min-height:66px}
+#kinds9 svg{width:23px;height:23px;color:var(--cyan6)}
+#kinds9 [aria-pressed=true] svg{color:var(--gold)}
+#saved9{width:100%;margin-bottom:4px;text-overflow:ellipsis}
+#points9{max-width:57%}
+#civil9 .rule9{border-left:2px solid var(--cyan6);padding-left:9px;margin:12px 0}
+#civil9 .panel9{display:grid;grid-template-columns:1fr 1.5fr;gap:7px;margin-top:10px}
+#civil9 output{font-size:14px}
+#civil9 #cut9{color:#ffb6a7}
+#civil9 .minor9{min-height:30px}
+#civil9 .row button{flex:1}
+#pins9{position:absolute;inset:0;pointer-events:none}
+#pins9 button{position:absolute;pointer-events:auto;transform:translate(-50%,-50%);background:var(--ink);border:2px solid var(--cyan6);border-radius:50%;height:28px;width:28px;min-height:28px;font-size:13px;color:white;cursor:grab;box-shadow:0 1px 5px #07171d88;touch-action:none}
+#pins9 button[aria-pressed=true],#pins9 button:hover{background:var(--gold);border-color:#fff1ce;color:var(--ink)}
+#pins9 button:active{cursor:grabbing}
+body.works9 #brush{display:none}
+#roadChoice9 select{max-width:65%;text-overflow:ellipsis}
+</style>
+<section id="civil9" hidden>
+ <h3>Nouveau tracé</h3>
+ <div id="kinds9" class="grid" role="group" aria-label="Créer un tracé"></div>
+ <article id="savedBlock9">
+  <h3><span>Mes tracés</span><output id="total9"></output></h3>
+  <select id="saved9" aria-label="Modifier un tracé"></select>
+ </article>
+ <p class="rule9" id="tips9"></p>
+ <div id="draft9" hidden>
+  <article>
+   <h3><span id="what9"></span><output id="length9"></output></h3>
+   <label>Nom<input type="text" id="name9" maxlength="48" required></label>
+   <label>Largeur (m)<input type="number" id="width9" step="any" min="0.5" max="64" required></label>
+   <label>Accotement (m)<input type="number" id="shoulder9" step="any" min="0" max="32" required></label>
+   <label><span id="levelLabel9">Niveau (m)</span><input type="number" id="level9" step="any" placeholder="Auto"></label>
+   <label>Profondeur (m)<input type="number" id="depth9" step="any" min="0.15" max="64" required></label>
+   <label>Courant (m/s)<input type="number" id="flow9" step="any" min="0.01" max="20" required></label>
+   <label>Descente totale (m)<input type="number" id="drop9" step="any" min="0" required></label>
+  </article>
+  <article id="nodes9">
+   <label>Point actif<select id="points9"></select></label>
+   <div class="row"><button id="split9" class="soft minor9">Insérer après</button><button id="minus9" class="soft minor9">Retirer le point</button></div>
+  </article>
+  <div class="panel9"><button id="cancel9" class="soft">Annuler</button><button id="apply9" class="primary">Créer</button></div>
+  <button id="cut9" class="wide">Supprimer le tracé</button>
+ </div>
+</section>
+<div id="pins9" hidden></div>
+<label id="roadChoice9" hidden>Route <select id="use9" aria-label="Route à suivre"></select></label>
+<script>
+$('brush').before($('civil9'));scene.after($('pins9'));$('type8')?.after($('roadChoice9'));
+const icon9=typeof svg6==='function'?svg6:path=>'<svg viewBox="0 0 24 24"><path d="'+path+'"/></svg>';
+const glyphs9={
+ road:['Route','M4 21 9 3m11 18L15 3M12 5v3m0 4v3m0 4v3'],
+ river:['Rivière','M5 2c14 5-12 9 0 19m6-19c16 6-14 12 3 19m2-18c13 7-10 11 5 17'],
+ lake:['Plan d’eau','M3 9c4 0 4-5 9-5s5 5 9 5M2 14q3-3 6 0t6 0 7 0M2 19q3-3 6 0t6 0 7 0'],
+ bridge:['Pont','M2 8h20M2 12h20M5 5v14m14 0V5M5 18c1-8 13-8 14 0M10 8v4m4-4v4']
+};
+modes.works=['Tracés','Routes et eaux','Choisissez le type de tracé'];
+const tool9=button(nav,icon9('M3 19 9 5l7 14 5-13M7 3h4v4H7zm7 14h4v4h-4z')+'Tracés',()=>tool('works'));
+tool9.title='Routes, rivières, plans d’eau et ponts';
+const before9={sync,tool,commit,aim,failure,escape:window.escape7};
+const fields9=['name','width','level','depth','shoulder','flow','drop'];
+let current9=0,aimed9=null,grab9=null,waiting9=false;
+function form9(){
+ const data={};
+ for(const key of fields9){
+  const el=$(key+'9');
+  if(!el.parentElement.hidden&&!el.reportValidity())return;
+  const old=state.draft9?.form[key];
+  data[key]=key==='name'?el.value:key==='level'&&!el.value?null:
+   typeof old==='number'&&+el.value===+old.toFixed(3)?old:+el.value
+ }
+ if(data.name.includes('|')||!data.name.trim()){failure('Choisissez un nom sans barre verticale.');return}
+ return JSON.stringify(data)
+}
+function order9(op,tail=''){
+ const spec=form9();if(!spec||waiting9)return;
+ edit(op+' '+spec+tail)
+}
+function setPoint9(i){
+ const d=state.draft9;if(!d)return;
+ current9=Math.max(0,Math.min(i,d.points.length-1));$('points9').selectedIndex=current9;
+ $('split9').disabled=current9+1>=d.points.length;
+ for(const el of $('pins9').children)el.setAttribute('aria-pressed',String(+el.dataset.p===current9))
+}
+function marks9(points){
+ if(grab9)return;
+ $('pins9').replaceChildren();
+ for(const [i,p] of points){
+  const b=button($('pins9'),String(i+1),()=>setPoint9(i));b.dataset.p=i;
+  b.setAttribute('aria-label','Point '+(i+1));b.title='Glissez pour déplacer le point '+(i+1);
+  b.style.left=p[0]*100+'%';b.style.top=p[1]*100+'%';b.setAttribute('aria-pressed',String(i===current9));
+  b.onpointerdown=e=>{
+   if(e.button||waiting9)return;
+   setPoint9(i);grab9={x:e.clientX,y:e.clientY};if(e.isTrusted)b.setPointerCapture(e.pointerId)
+  };
+  b.onpointermove=e=>{if(grab9){b.style.left=e.clientX+'px';b.style.top=e.clientY+'px'}};
+  const restore=()=>{grab9=null;b.style.left=p[0]*100+'%';b.style.top=p[1]*100+'%'};
+  b.onpointercancel=restore;
+  b.onpointerup=e=>{
+   if(!grab9)return;
+   const move=Math.hypot(grab9.x-e.clientX,grab9.y-e.clientY)>3;
+   restore();
+   if(move)order9('move9 '+i,'|'+xy(e).join(' '))
+  }
+ }
+}
+function refresh9(){
+ const d=state.draft9,list=state.works9||[];
+ waiting9=false;
+ const roads=$('use9'),choice=roads.value;
+ roads.replaceChildren(new Option('Route de la vallée',''));
+ for(const [id,type,name] of list)if(type==='road')roads.add(new Option(name,id));
+ if([...roads.options].some(o=>o.value===choice))roads.value=choice;
+ $('roadChoice9').hidden=!$('type8')||roads.options.length===1;
+ if(mode!=='works')return;
+ const items=$('saved9');
+ items.replaceChildren(new Option('Choisir un tracé à modifier',''));
+ for(const [id,type,name] of list)items.add(new Option(name+' · '+glyphs9[type][0],id));
+ $('total9').value=list.length;$('savedBlock9').hidden=!list.length;items.value=d?.id||'';
+ $('draft9').hidden=!d;$('pins9').hidden=!d;
+ active($('kinds9'),d&&!d.id?Object.keys(glyphs9).indexOf(d.kind):-1);
+ if(!d){
+  $('tips9').textContent='Ajoutez un tracé ou modifiez vos créations. Les éléments d’origine de la carte sont conservés.';
+  $('hint').textContent=state.label||modes.works[2];return
+ }
+ const linear=['bridge','lake'].includes(d.kind),river=d.kind==='river';
+ $('what9').textContent=glyphs9[d.kind][0];
+ $('length9').value=d.length.toLocaleString('fr',{maximumFractionDigits:1})+' m';
+ for(const key of fields9){
+  const el=$(key+'9');
+  if(el!==document.activeElement||aimed9!==d.id)el.value=typeof d.form[key]==='number'?+d.form[key].toFixed(3):d.form[key]??''
+ }
+ aimed9=d.id;
+ $('shoulder9').parentElement.hidden=d.kind!=='road';
+ $('depth9').parentElement.hidden=!river&&d.kind!=='lake';
+ $('level9').parentElement.hidden=d.kind==='road';
+ $('level9').placeholder=d.points.length?'≈ '+d.auto.toFixed(2).replace('.',','):'Auto';
+ $('levelLabel9').textContent=river?'Départ (m)':d.kind==='lake'?'Niveau (m)':'Tablier (m)';
+ $('flow9').parentElement.hidden=$('drop9').parentElement.hidden=!river;
+ $('nodes9').hidden=!d.points.length;
+ $('points9').replaceChildren(...d.points.map((p,i)=>new Option((i+1)+' sur '+d.points.length,i)));
+ $('split9').hidden=linear;setPoint9(current9);
+ $('apply9').disabled=d.points.length<2;$('apply9').textContent=d.id?'Appliquer':'Créer';
+ $('cut9').hidden=!d.id;
+ $('tips9').textContent=d.kind==='bridge'?'Reliez les deux rives. Le tablier reste horizontal.':d.kind==='lake'?'Tracez le grand axe du bassin, puis ajustez sa largeur.':river?'Tracez de la source vers l’aval. Laissez le départ vide pour calculer son altitude.':'Cliquez pour ajouter des points ou glissez pour dessiner une nouvelle ligne.';
+ $('hint').textContent=d.points.length>=2?'Glissez un point pour le déplacer · Échap pour annuler':'Cliquez sur le terrain ou glissez pour tracer'
+}
+for(const [kind,[name,shape]] of Object.entries(glyphs9)){
+ const b=button($('kinds9'),icon9(shape)+name,()=>{current9=0;edit('new9 '+JSON.stringify(kind))});
+ b.id=kind+'9'
+}
+$('saved9').onchange=e=>{current9=0;edit(e.target.value?'load9 '+JSON.stringify(e.target.value):'cancel9')};
+$('use9').onchange=e=>{e.stopPropagation();if(!road8)$('type8').children[1].click();else preview8()};
+$('points9').onchange=e=>setPoint9(e.target.selectedIndex);
+$('split9').onclick=()=>{order9('split9 '+current9);current9++};
+$('minus9').onclick=()=>order9('minus9 '+current9);
+$('cancel9').onclick=()=>edit('cancel9');
+$('apply9').onclick=()=>{
+ const data=form9();if(!data||waiting9)return;
+ waiting9=true;$('apply9').disabled=true;$('hint').textContent='Mise à jour du terrain…';edit('save9 '+data)
+};
+$('cut9').onclick=()=>edit('erase9');
+for(const key of fields9)$(key+'9').onchange=()=>order9('change9');
+window.escape7=()=>{if(mode==='works'&&state.draft9){edit('cancel9');return true}return before9.escape()};
+sync=function(s){before9.sync(s);refresh9()};
+failure=function(s){waiting9=false;$('apply9').disabled=false;if(mode==='works')$('hint').textContent='Vérifiez les réglages du tracé';before9.failure(s)};
+tool=function(k){
+ if(mode==='works'&&k!=='works'&&state.draft9)edit('cancel9');
+ before9.tool(k);
+ const active=mode==='works';
+ document.body.classList.toggle('works9',active);
+ $('civil9').hidden=!active;$('pins9').hidden=!active||!state.draft9;
+ if(active){
+  if(window.sceneKeys6&&!config6.inspector){config6.inspector=true;fit6()}
+  $('brush').hidden=false;refresh9()
+ }
+};
+aim=function(x,y){if(mode==='works')edit('aim -1 -1 0');else before9.aim(x,y)};
+commit=function(points){
+ if(mode!=='works')return before9.commit(points);
+ if(!state.draft9)return failure('Choisissez un type de tracé ou ouvrez un tracé existant.');
+ current9=points.length>1?0:state.draft9.points.length;
+ order9('sketch9','|'+points.flat().join(' '))
+};
+scene.addEventListener('pointermove',()=>{
+ if(mode==='works'&&state.draft9&&pointer?.kind==='act')$('ink8')?.setAttribute('points',pointer.points.map(([x,y])=>x*innerWidth+','+y*innerHeight).join(' '))
+});
+</script></html>

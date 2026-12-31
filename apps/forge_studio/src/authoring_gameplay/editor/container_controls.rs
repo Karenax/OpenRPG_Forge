@@ -100,7 +100,7 @@ pub(super) fn ContainerControls(
                         {move ||document().map(|d|d.items.into_iter().map(|i|view!{<option value=i.id.to_string()>{i.name}</option>}).collect_view())}
                     </select></label>
                     <p>"Une clé choisie rend le conteneur verrouillé au début de la partie. La clé doit être possédée pour ouvrir ou verrouiller ; elle n’est pas consommée."</p>
-                    <label>"Dépouille associée"<select prop:value=move ||corpse.get() on:change=move |e|corpse.set(event_target_value(&e))>
+                    <label>"Dépouille associée"<select id="economy-loot" prop:value=move ||corpse.get() on:change=move |e|corpse.set(event_target_value(&e))>
                         <option value="">"Aucune : coffre ordinaire"</option>
                         {move ||document().map(|d|d.actors.into_iter().map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}
                     </select></label>

@@ -2,6 +2,25 @@ use super::*;
 use crate::{ActionObservation, GameAction, GameRequest, GameSession, GameplayDocument};
 use forge_core::{AreaId, CommandId, ContentHash, EntityId, ModuleId};
 
+#[test]
+fn progression_thresholds_survive_tagged_editor_commands() {
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind")]
+    enum Edit {
+        Profile { profile: CharacterCreationProfile },
+    }
+    let profile = crate::standard_character_profile();
+    let command = Edit::Profile {
+        profile: profile.clone(),
+    };
+    let bytes = serde_json::to_vec(&command).unwrap();
+    let Edit::Profile { profile: restored } = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored, profile);
+    for bad in [r#"{"01":1}"#, r#"{"1":1,"1":2}"#, r#"{"4294967296":1}"#] {
+        assert!(thresholds::<_, u32>(&mut serde_json::Deserializer::from_str(bad)).is_err());
+    }
+}
+
 fn draft(profile: &CharacterCreationProfile) -> CharacterDraft {
     let mut draft = CharacterDraft {
         name: "Ariane".into(),

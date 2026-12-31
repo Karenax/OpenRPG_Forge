@@ -3,6 +3,25 @@ use super::{AuthoringWaterState, VisualValleyWaterMaterial};
 use bevy::prelude::*;
 use forge_core::{ContentHash, EntityId};
 
+/// The authored surface must carry the original river mesh and material together.
+/// A second entity borrowing both handles is not an owned draw.
+#[must_use]
+pub fn owns_surface(world: &World, entity: Entity) -> bool {
+    world
+        .get_resource::<AuthoringWaterState>()
+        .is_some_and(|state| {
+            state.owned.iter().any(|body| {
+                body.entities[0] == entity
+                    && world
+                        .get::<Mesh3d>(entity)
+                        .is_some_and(|mesh| mesh.0 == body.meshes[0])
+                    && world
+                        .get::<MeshMaterial3d<VisualValleyWaterMaterial>>(entity)
+                        .is_some_and(|material| material.0 == body.material)
+            })
+        })
+}
+
 /// Verify exact source, accepted terrain and live owned resources before simulation.
 #[must_use]
 pub fn ready(world: &World, head: ContentHash, terrain: ContentHash, rivers: &[EntityId]) -> bool {

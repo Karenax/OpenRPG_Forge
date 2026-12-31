@@ -16,6 +16,7 @@ mod native_module_resources;
 mod native_module_upload;
 mod native_recent_projects;
 mod native_reconciliation;
+mod native_vulkan;
 mod native_webview;
 
 #[tauri::command]
@@ -607,6 +608,21 @@ fn execute_authoring(request: forge_project::authoring::AuthoringRequest) -> Stu
         return StudioResponse::Rejected { reason };
     }
     native_reconciliation::clear();
+    // The automatic inspection at startup is a valid read on the welcome screen.
+    // A configured but inaccessible project still goes through the normal error path.
+    if matches!(
+        &request,
+        forge_project::authoring::AuthoringRequest::Inspect
+    ) && AUTHORING_HOST.get().is_none()
+        && matches!(
+            forge_studio_frontend::launch_configuration::authoring_root(),
+            Ok(None)
+        )
+    {
+        return StudioResponse::Authoring {
+            state: Box::default(),
+        };
+    }
     let result = if request.uses_audit_context() {
         studio_human_audit()
             .and_then(|audit| with_authoring_host(|host| host.execute_with_audit(request, audit)))
@@ -912,6 +928,12 @@ fn review_asset_substitution(
 fn main() -> Result<(), String> {
     let mut context = tauri::generate_context!();
     let data_directory = native_webview::data_directory()?;
+    #[cfg(windows)]
+    if let Some(adapter) = native_webview::test_adapter()? {
+        for window in &mut context.config_mut().app.windows {
+            window.additional_browser_args = Some(adapter.clone());
+        }
+    }
     let windows = native_webview::defer_windows(
         &mut context.config_mut().app.windows,
         data_directory.is_some(),
@@ -931,6 +953,13 @@ fn main() -> Result<(), String> {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && native_vulkan::request_return()
+            {
+                api.prevent_close();
+                return;
+            }
             if window.label() == native_atelier::LABEL
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
             {
@@ -986,6 +1015,7 @@ fn main() -> Result<(), String> {
             read_asset_particles,
             read_asset_attestations,
             read_asset_saved_attestations,
+            native_vulkan::edit_vulkan,
             native_game::launch_native_game,
             native_game::launch_exported_module,
             native_game::native_game_running,
@@ -1331,6 +1361,8 @@ mod tests {
             }
         }
         for command in [
+            #[cfg(windows)]
+            "edit_vulkan",
             "run_aurora_gameplay",
             "search_assistant_assets",
             "execute_mcp",

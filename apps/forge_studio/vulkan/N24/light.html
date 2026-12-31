@@ -1,0 +1,10 @@
+<script>
+$('sky').insertAdjacentHTML('beforeend','<article><label for="cycle24">Aperçu du jour <output id="now24"></output></label><button class="wide" id="cycle24" aria-pressed="false">Animer le ciel</button><p>Une journée en une minute. L’heure de la carte reste inchangée.</p></article>');
+function clock24(value){
+ $('now24').textContent=value||'';
+ $('cycle24').textContent=value?'Revenir à l’heure de la carte':'Animer le ciel';
+ $('cycle24').setAttribute('aria-pressed',String(!!value));
+}
+$('cycle24').onclick=()=>send('day24 '+($('cycle24').getAttribute('aria-pressed')==='true'?'stop':$('time').value));
+$('apply').addEventListener('click',()=>send('day24 stop'));
+</script></html>

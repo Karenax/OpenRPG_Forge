@@ -257,13 +257,23 @@ pub(super) fn refuse(world: &mut World, reason: String) {
     world.write_message(bevy::app::AppExit::error());
 }
 
+pub fn prepare(
+    loaded: &LoadedModuleZone,
+    source_graph_qualification: bool,
+) -> Result<PreparedManual, String> {
+    prepare_with_library(loaded, source_graph_qualification, None)
+}
+
+pub(super) type LibraryResolver<'a> = dyn FnMut(&ManualPlacement) -> Result<String, String> + 'a;
+
 #[allow(
     clippy::too_many_lines,
     reason = "Resolve each placement once against its admitted host and shared source packets"
 )]
-pub fn prepare(
+pub(super) fn prepare_with_library(
     loaded: &LoadedModuleZone,
     source_graph_qualification: bool,
+    mut library: Option<&mut LibraryResolver<'_>>,
 ) -> Result<PreparedManual, String> {
     let pin = loaded
         .manifest
@@ -366,6 +376,20 @@ pub fn prepare(
                 .catalog()
                 .resolve_import_pin(placement.asset_id, placement.asset_hash)?;
             source.push(placement);
+            continue;
+        }
+        // An open Studio document may contain a new Vault placement that has
+        // never been exported. Installed games never receive this resolver.
+        if let Some(resolve) = library.as_mut()
+            && !has_companions
+            && placement.local_lights.is_none()
+            && !catalog
+                .assets
+                .iter()
+                .any(|a| a.id == placement.asset_id && a.payload.sha256 == placement.asset_hash)
+        {
+            let path = resolve(&placement)?;
+            result.push((placement, path));
             continue;
         }
         let asset = catalog

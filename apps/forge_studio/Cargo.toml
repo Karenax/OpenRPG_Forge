@@ -1,5 +1,6 @@
 [package]
 name = "forge_studio"
+default-run = "forge-studio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,9 +17,15 @@ name = "forge-studio"
 path = "src/main.rs"
 required-features = ["desktop"]
 
+[[bin]]
+name = "forge-studio-vulkan"
+path = "vulkan/viewport.rs"
+required-features = ["vulkan"]
+
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build"]
+vulkan = ["dep:forge_runtime", "dep:bevy", "dep:bevy_ecs", "dep:base64", "dep:wry", "dep:bevy_rapier3d", "dep:petgraph", "forge_engine/native", "forge_engine/qualification"]
 scene-host-tests = ["dep:forge_engine"]
 web = [
     "dep:bevy",
@@ -49,10 +56,19 @@ forge_project.workspace = true
 forge_world.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+flate2 = "=1.1.10"
 sha2.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+bevy = { workspace = true, optional = true }
+forge_runtime = { path = "../forge_runtime", optional = true, default-features = false, features = ["module-game"] }
+bevy_ecs = { version = "=0.19.1", default-features = false, optional = true }
+bevy_rapier3d = { workspace = true, optional = true }
+base64 = { version = "=0.22.1", optional = true }
+petgraph = { version = "=0.8.3", optional = true }
+wry = { version = "=0.55.1", default-features = false, features = ["os-webview", "protocol", "x11"], optional = true }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flate2 = "=1.1.10"
 reqwest = { version = "=0.13.4", default-features = false, features = ["blocking", "json", "native-tls"] }
 forge_delivery = { path = "../../tools/forge_delivery" }
 forge_engine = { workspace = true, features = ["physics-rapier"], optional = true }

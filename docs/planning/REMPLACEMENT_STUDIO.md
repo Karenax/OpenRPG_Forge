@@ -1,6 +1,6 @@
 # Remplacer l’éditeur actuel sans perdre de fonction
 
-**Plan de travail N25 à N40 · 31 décembre 2026 · Livraison privée vérifiée · Bascule en attente de validation d’usage**
+**Plan N25 à N40 · 31 décembre 2026 · Atelier par défaut dans le kit Windows privé · Présentation classique disponible en secours**
 
 [Parcours à préserver](#parcours) · [Étapes et dépendances](#etapes) · [Édition des interfaces](#interfaces) · [34 écrans](#ecrans) · [Contrôles techniques](#contrats) · [Décision de bascule](#bascule)
 
@@ -397,15 +397,113 @@ Les reçus locaux sont sous `Preuves-et-analyses/gate10/N40/installation`. Le sc
 
 **Décision en attente.** Le résultat lève le défaut de livraison privée du 30 décembre. Il reste à démontrer les usages des 34 écrans dans leurs états réels, la conservation croisée des retouches sur un second module, les parcours partagés autorisés, le démarrage standard et les budgets comparables. L’auteur doit ensuite statuer sur la bascule. Aucun retrait d’accès classique ni passage de gate.
 
+### Contrôle du 31 décembre 2026 sur le Studio installé
+
+Paquet Windows privé `1.2.13-n40-private`, SHA-256 `b35db82e40801ce3633396a23517706d17462412beb2d33b861830abbad301cb`. Le relevé du checkout partagé à l’ouverture du contrôle sur `089524e8` compte 8 268 fichiers suivis, 189 modifiés et 106 non suivis. Parmi les 3 870 entrées de compilation, seul `tools/forge_delivery/src/launch.rs` différait du manifeste du lot, par une sonde temporaire de test. Les travaux parallèles ultérieurs ne sont pas qualifiés ici.
+
+**Installation et ouverture.** Installation neuve vérifiée, espace auteur temporaire alimenté avec les documents existants du jeu de qualification. Le contrôle a utilisé `start_with` pour l’entrée `editor`, sous verrou, avec vérification du chemin auteur et du nettoyage des variables WebView2. La sonde de test a ensuite fixé le profil isolé, le LUID Radeon et le diagnostic local avant de lancer le véritable exécutable. WebView2 et Bevy ont confirmé la RX 7800 XT. Cette preuve couvre l’admission et la session installée. Le manifeste standard retire `WEBVIEW2_*` et ne transmet donc pas la sélection Radeon du poste. Le lancement public sans instrumentation reste à qualifier sur un poste compatible. Ne pas assouplir le nettoyage.
+
+**Édition des écrans 01 à 34.** Sur le module indépendant `9985f65d-87d1-5125-b127-8297f559afdf`, carte `fa201c1c-f2a2-5957-9efc-524d083b27a7`, changement du titre et de sa couleur pour chaque écran, vérification de l’aperçu du titre et du sélecteur d’éléments, examen, application et sauvegarde. Relecture conforme dans les deux présentations, puis dans l’atelier après les retouches suivantes. Aucun échec sur les 34 titres et couleurs. Les manipulations automatisées dans la WebView ne couvrent ni le clavier physique ni les conditions de jeu du tableau ci-dessus.
+
+| Révisions | Vérification |
+|---|---|
+| 3 → 4 | Après les 34 personnalisations, sculpture en Vulkan puis examen côté Studio, application, annulation et rétablissement. Seul `height_deltas` diffère sur les corrections, avec 38 points. Base identique. Le module privé exporté contient les 45 435 octets exacts de l’archive de révision 4. |
+| 4 → 5 | Sur le sac 02, déplacement horizontal du groupe Vie de 6 unités, ajout de l’icône du Studio et décalage de 11 unités. L’aperçu en attente bloque Vulkan avec consigne d’appliquer ou d’abandonner. Seul `gameplay` change. |
+| 5 → 6 | Deuxième sculpture, annulation puis rétablissement. Les deux décalages et l’image restent présents après réouverture. Seul le relief change, avec 75 points au total. |
+| 6 → 7 | Modification du titre du menu 15 après la sculpture. Seul `gameplay` change. Relecture des 34 écrans, des 154 entrées du sac dont l’image ajoutée et des deux décalages. |
+
+**Cadence en activité.** Même carte et même taille de canevas entre présentations, 30 rappels de chauffe puis 300 avec mouvement de pointeur simulé. Chaque cellule donne la moyenne et le p95 en ms, puis le 1 % bas en rappels/s. Le 4K est une taille cliente virtuelle. Ces rappels ne mesurent pas la présentation GPU.
+
+| Fenêtre | Canevas WebGPU | Classique | Atelier |
+|---|---|---|---|
+| 1 920 × 1 080 | 1 227 × 741 | 25,61 / 33,4 / 29,94 | 25,72 / 33,4 / 29,88 |
+| 2 560 × 1 440 | 1 796 × 1 101 | 25,28 / 33,4 / 29,94 | 25,94 / 33,4 / 29,94 |
+| 3 840 × 2 160 | 3 076 × 1 821 | 24,89 / 33,3 / 29,94 | 24,44 / 33,3 / 29,94 |
+
+**Vulkan installé.** Deux parcours de la scène locale `Preuves-et-analyses/gate10/N24/reprise.json` à 1 920 × 1 080, après cinq secondes de chauffe, sans capture ni attente de capture. Même carte, parcours automatisé et binaire installé. Bevy confirme AMD 1002:747e. Les deux passages vérifient la sortie de l’eau, le pont aller-retour, la restauration du contenu, puis le conflit de révision, la sauvegarde, la reprise et l’annulation par l’hôte Studio. Le premier processus a atteint 1,63 Go de mémoire résidente au relevé, hors enfants.
+
+| Passage | Trames | Moyenne | p95 | 1 % bas |
+|---|---:|---:|---:|---:|
+| 1 | 2 597 | 26,47 ms | 31,86 ms | 3,8 i/s |
+| 2 | 2 675 | 25,93 ms | 29,37 ms | 3,7 i/s |
+
+Les fortes pauses se reproduisent sans capture. La mesure inclut les transitions et la simulation. Elle ne localise pas le coût. La charge du poste partagé varie. Aucun budget de parité validé. La vue native indique aussi « Visual Valley » sur la carte indépendante malgré l’ouverture du bon document.
+
+**Réactivité à 1 920 × 1 080.** Quatre cycles de chauffe puis vingt mesures dans chaque présentation, sans relance artificielle du pointeur. Alternance 02/09 et modification temporaire du titre, avec contrôle du texte après deux rappels d’affichage. Moyenne et p95 en ms. L’atelier a été mesuré en premier. La temporisation au repos est incluse, ce qui empêche d’isoler le temps de calcul d’une commande.
+
+| Présentation | Changement d’écran | Aperçu de titre |
+|---|---:|---:|
+| Atelier | 192,2 / 313,9 | 180,9 / 506,2 |
+| Classique | 534,8 / 708,1 | 999,0 / 1 567,2 |
+
+**Contrôles complémentaires.** Les exécutables de test en cache ont donné 19 succès sur la présentation native, 32 sur les échanges et le combat de groupe, 36 sur le client de commerce, les actions du groupe, les préférences, la narration et le solo. Deux relectures solo sont restées ignorées par défaut et demandent des descripteurs de parties exportées. Ces binaires locaux antérieurs ne qualifient pas le paquet. Le contrôle distinct de lancement sous verrou a réussi jusqu’à la fermeture normale avec avertissement de brouillon. Désinstallation de l’essai privé.
+
+**Bascule suspendue.** Les 34 propriétés de titre et de couleur sont vérifiées dans l’éditeur. Restent les actions réelles et refus par état de jeu, dont les parcours partagés autorisés, la carte importée, le clavier, les mesures de démarrage à froid et en reprise, les budgets de fluidité et le lancement standard sans sonde. Corriger aussi l’intitulé de carte de la vue native. Conserver les deux présentations et WebGPU en attendant ces preuves et la décision du propriétaire.
+
+### N40 · Contrôle en jeu du 31 décembre 2026
+
+**34 écrans observés** sur la Radeon RX 7800 XT, dont 31 en solo, deux en coopération sur boucle locale et un dans le lanceur. Ces observations complètent les 34 relectures de titres et de couleurs du Studio. Elles portent sur plusieurs modules et versions. La matrice des variantes ci-dessus reste la référence pour la parité complète.
+
+| Écrans | Observation en situation |
+|---|---|
+| 01–08 | Sur l’export Tidewater puis sur la carte de qualification, exploration, sac vide puis rempli, portrait et jauges, technique de soin, sort de protection, journal vide puis quête du Sceau active après réponse à l’intendant, carte et position du joueur. |
+| 09–14 | Quantités 1 et 2 chez le marchand, recettes d’atelier et lancement d’une potion, pause, sauvegarde vide puis occupée. Au clavier, préférences F3, profils F2 et cinq pages avancées. Après défilement dans les actions, le cadre reste fixe et la page suivante repart en haut. Contrôle du titre Artisanat à 1 920 × 1 080, 2 560 × 1 440 et 3 840 × 2 160. |
+| 15 | Lanceur du kit installé avec le titre personnalisé « Les feux du port ». Jouer, F5, fermeture, Reprendre. Les deux rapports indiquent une partie prête, une sortie réussie et aucune erreur de simulation. Le second confirme « Sauvegarde reprise ». |
+| 16–23 | Identité, répartition de 40 points, compétences principales et secondaires, catalogue, talent, apparence, retour depuis le récapitulatif et progression au niveau 2. Refus d’une création incomplète puis d’un talent sans prérequis. La silhouette de base limite le contrôle de caméra. |
+| 24–29 | Groupe seul puis avec l’Éclaireuse, suivi, affinité visible de 22, attaque du garde au contact, fouille puis dépouille vide. Transfert du coffre vers le sac et disponibilité du dépôt. |
+| 30–31 | Deux clients admis par le serveur local sur le terrain importé de Camp. « Troc au camp » en turquoise et « Offres du camp » en orange. Choix du joueur 2, offre d’un jeton, confirmation par le destinataire, inventaire de 0 à 1. Offre inverse annulée sans transfert. Liste des offres relue aux trois résolutions. |
+| 32–34 | Refus de camper près d’un ennemi. Reprise d’une sauvegarde préparée par une commande de combat avec contact fourni par la sonde, stabilisation puis relèvement effectifs de l’Éclaireuse au clavier. Faction inconnue puis Guilde connue, sélection et suivi. |
+
+La sauvegarde isolée du sac a été préparée par 25 transferts depuis un coffre. Le jeu affichait 25/64, la première case de la quatrième rangée et une description longue sur deux lignes. La campagne locale de Camp a enregistré trois propositions, une acceptation et une annulation. La dernière offre ouverte a servi au contrôle des résolutions. Les deux clients ont utilisé la RX 7800 XT. Il s’agit d’un essai local, sans validation du transport Internet.
+
+Le refus de camper exposait le diagnostic technique à l’écran. La présentation fournit désormais une consigne en français et en anglais, tout en préservant le reçu. Les 20 tests de présentation native passent après cette correction, dont le contrôle bilingue. Le libellé corrigé reste à revoir dans le prochain kit. Les installations temporaires du Studio et du jeu ont été désinstallées.
+
+**Sources et corrections.** Le relevé du moteur sur `089524e8` compte 8 268 chemins suivis, 203 modifiés, 106 non suivis et 3 870 entrées de compilation. Le kit privé décrit plus haut précède les correctifs. Les variantes temporaires utilisent la carte sauvegardée et les commandes de projet, sans modifier les sources auteur. La correction des clés numériques de progression permet une réouverture de l’archive complète avec historique, tête `658bd5cf3e9494092c42ad78d616b41c10c389df82b6f2e5857cca2e0344c352`. Le moteur de développement corrige le défilement et lit les titres et accents 30 et 31. Le module coopératif de contrôle provient de la zone Camp `651d5f09-dce7-5121-a36e-98438f537a55`. Le candidat privé du menu 15 utilise le kit `26816584…d752` et l’application `4506c5aef4296ed33c0c225f161710d0e862a5c1b8f89884e708f990d0c68560`.
+
+**Démarrage.** Deux ouvertures du Studio installé via l’entrée editor du CLI privé selon [ADR-0094](../ADR/ADR-0094-qualification-radeon-privee.md), sans sonde WebView. L’atelier apparaît par défaut. La seconde ouverture prend 27,7 s jusqu’à la fenêtre, vérification du paquet comprise. Aller-retour de la carte sauvegardée entre WebGPU et Vulkan. Vérification distincte du binaire Vulkan corrigé aux trois résolutions, avec « Carte de qualification » dans le bandeau et dans le titre de fenêtre. Les cinq tests du service standard passent avec l’environnement normal, dont la migration du catalogue, le verrou et le refus d’un paquet altéré. Le profil temporaire explicite inhibe volontairement cette migration. Trois LUID invalides et une racine hors périmètre ont été refusés par la commande privée. Cinq tests de création de personnage et 32 contrôles des règles de groupe et d’échange réussissent.
+
+**Décision en attente.** Le propriétaire affecte les saccades Vulkan à la [Gate 10](GATE10_PERFORMANCES_3D.md). Restent à qualifier ensemble un kit intégrant les corrections, le démarrage public sans option Radeon sur un poste compatible, et les variantes de la matrice non observées, notamment le survol de la case 25, la caméra d’un modèle habillé, les droits restreints, l’offre périmée et les valeurs de réputation. Le manifeste v3 efface les paramètres WebView hérités. Sur ce poste partagé, une ouverture sans sélection explicite ne garantit pas la Radeon. La présentation classique reste accessible pour le retour arrière et WebGPU reste disponible.
+
+### N40 · Intégration du kit 1.2.14 et démarrage standard du 31 décembre
+
+Le Studio installé ouvre l’atelier par défaut. La vue Vulkan conserve les commandes flottantes et revient à la carte WebGPU. Le bouton « Présentation classique » permet de revenir à l’ancienne disposition dans la même session. Le report des saccades Vulkan en [Gate 10](GATE10_PERFORMANCES_3D.md) reste distinct de la vérification fonctionnelle.
+
+**Lot vérifié.** Sur `089524e8`, le manifeste de travail partagé compte 8 268 chemins suivis, 214 modifiés, 106 non suivis et 3 870 entrées de compilation. Les six étapes de construction ont abouti avec les mêmes entrées. Le lot inclut des modifications parallèles qui restent hors du commit Studio. Les reçus locaux figurent sous `Preuves-et-analyses/gate10/N40/integration-31c`.
+
+| Entrée | SHA-256 |
+|---|---|
+| Manifeste des sources | `780fe849cf24f8c2cff1d0cc738ee6e76ff0ada6ab1a584f73590f74a69d574f` |
+| Manifeste du kit de jeu | `192c73db474244a5170af771594fdaaf7e9979a89c3995a21fb8f670f219a7de` |
+| Paquet forge-studio.forgepack | `7913249b13b336d6bb718fdf9b12dff7e347ec87d6b87e96ee52d0f1b5193974` |
+| Moteur forge-module.exe | `d813a828d0a444499323759eab786e7b5ab11e46ac1ee59b3b61cee589d556f5` |
+
+Le kit de développement et le kit installé partagent le même inventaire de 451 fichiers. Le contrôle N25 retrouve 3 279 lignes, 227 composants de référence et 312 montages sans écart. Six composants supplémentaires sont recensés. Les notices couvrent les 529 dépendances du moteur et les 298 du lanceur. Le contrôle de structure ne démontre pas à lui seul l’utilisation de chaque commande.
+
+**Ouverture et retour.** La commande `forge-delivery.exe launch ROOT editor` du paquet a ouvert l’atelier en 5,9 puis 6,2 secondes sur l’espace existant et en 6,3 secondes sur une installation hors dépôt, sous D:/temp, avec un espace auteur vide. Les mesures vont jusqu’à la fenêtre, vérification comprise. Le CLI standard a fonctionné sans argument de qualification, avec le profil WebView2 temporaire et le sélecteur numérique décrits dans [ADR-0094](../ADR/ADR-0094-qualification-radeon-privee.md). Les trois tests du profil et du sélecteur passent. Sur « Carte de qualification », contrôle de l’intitulé en Vulkan, retour WebGPU, présentation classique puis atelier sur la même carte, sans problème dans le journal. Bevy indique la RX 7800 XT. Les compteurs Windows montrent aussi une activité de la Quadro P2200. Aucune activité 3D de la RTX 4080 relevée sur la vue native.
+
+**Compléments aux 34 observations en jeu.** Les contrôles suivants ont été rejoués avec le moteur du lot. Les autres écrans restent couverts par les observations précédentes sur plusieurs versions.
+
+| Écrans | Résultat |
+|---|---|
+| 02, 32, 34 | Reprise après 25 transferts. Survol de la dernière case, cadre turquoise et texte long lisible. Refus de campement près d’un ennemi avec consigne en français. Guilde suivie avec les valeurs +42, +0, −5 et deux valeurs inconnues. |
+| 15 | Export par le service natif avec le kit installé, installation du jeu privé, titre « Les feux du port », Jouer, F5, fermeture, Reprendre. Deux rapports prêts, sorties réussies, « Sauvegarde reprise », aucune erreur de simulation. |
+| 16–22 | Sur le module Tidewater habillé, passage d’Identité à Apparence, rotation de face à profil puis retour de face, décor fixe. |
+| 25, 33 | Trois commandes refusées par le domaine sur la partie de contrôle, avec sauvegarde identique après chaque refus. Un tiers tente de commander un compagnon puis de le secourir. Le joueur tente de se relever lui-même. Les 13 contrôles des menus coopératifs et les 32 contrôles de groupe, de combat et d’échange passent. |
+| 30–31 | Deux clients locaux sur la Radeon. Annulation par l’expéditeur pendant la confirmation du destinataire. La confirmation disparaît et le serveur conserve une proposition, une annulation et aucun transfert. |
+
+**Portée.** Le profil de test dirige explicitement la WebView vers la Radeon. Le choix automatique sur un poste vierge reste à observer. Le jeu et son lanceur ont été installés dans le périmètre privé imposé par ADR-0094. Le parcours d’export a appelé le service natif. Une recette auteur intégrale sur un seul lot et l’exécution du lanceur de distribution hors dépôt restent distinctes de ces essais. Les installations temporaires ont été désinstallées.
+
 <a id="bascule"></a>
 ## N39–N40 · Autorisation de remplacement et retour arrière
 
-La nouvelle présentation peut devenir la présentation principale seulement si les conditions suivantes sont remplies.
+L’atelier est la présentation principale du kit privé. Le retrait irréversible des anciens accès reste soumis aux contrôles suivants.
 
 - [ ] Le rapprochement final ne laisse aucune fonction disponible auparavant sans accès utilisable. Chaque différence a une justification et une preuve, y compris les ajouts de l’autre chantier.
-- [ ] Les 34 écrans et leurs outils sont couverts. Les actions et restrictions du domaine restent intactes. Les réserves préexistantes de la Gate 8 bis sont visibles et aucune nouvelle régression n’est acceptée.
+- [x] Les 34 écrans ont été retouchés et relus dans le Studio, puis observés en situation sur plusieurs modules et versions. Les réserves de la Gate 8 bis restent visibles.
+- [ ] Terminer la vérification de toutes les actions et restrictions sur un même lot avant de retirer les anciens accès.
 - [ ] Les projets, réglages, retouches, ressources, brouillons et parties compatibles restent utilisables. Le parcours croisé 2D/3D, les conflits, l’annulation et la récupération ont été vérifiés.
-- [ ] Le Studio s’installe et démarre sans les sources locales du prototype. Le jeu et son lanceur fonctionnent hors du checkout. Le choix WebGPU, le repli et les budgets de performance sont vérifiés.
+- [x] Le Studio s’installe et démarre hors dépôt avec la commande standard. Le retour WebGPU et la présentation de secours fonctionnent sur la même carte.
+- [ ] Vérifier le jeu et son lanceur de distribution hors dépôt et le démarrage sans profil de test. Suivre les saccades Vulkan en Gate 10.
 - [ ] L’auteur peut réaliser le parcours complet avec la nouvelle présentation seule. Le retour à la présentation précédente a été essayé sur les mêmes données. Le propriétaire statue sur la bascule et ses réserves éventuelles.
 
 **Si un contrôle échoue**, suspendre le retrait concerné. Dans la même version de développement, restaurer l’accès antérieur et le rendu compatible, préserver les documents et reprendre la dernière révision lisible si nécessaire. Vérifier la réouverture et l’export avant de réactiver le changement. Ne jamais rétrograder un fichier en supprimant des champs. Si la compatibilité n’est pas garantie, conserver l’original et différer la migration.

@@ -280,6 +280,13 @@ fn update(
         state.clear(&mut commands);
         if let PreviewRequest::Show(id, bytes, layout, physics, particles, attestations) = request {
             let particles = particles.map(|payload| *payload);
+            let bytes = match super::foliage::web(bytes) {
+                Ok(bytes) => bytes,
+                Err(reason) => {
+                    super::preview_status(&reason);
+                    return;
+                }
+            };
             let carrier = match classify_preview_carrier(&bytes) {
                 Ok(carrier) => carrier,
                 Err(reason) => {

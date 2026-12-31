@@ -3692,7 +3692,10 @@ dependencies = [
 name = "forge_studio"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bevy",
+ "bevy_ecs",
+ "bevy_rapier3d",
  "console_error_panic_hook",
  "flate2",
  "forge_assets",
@@ -3705,11 +3708,13 @@ dependencies = [
  "forge_nwn_rules",
  "forge_nwn_runtime",
  "forge_project",
+ "forge_runtime",
  "forge_tidewater",
  "forge_tidewater_assets",
  "forge_world",
  "js-sys",
  "leptos",
+ "petgraph",
  "reqwest",
  "serde",
  "serde-wasm-bindgen",
@@ -3720,6 +3725,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wry",
 ]
 
 [[package]]

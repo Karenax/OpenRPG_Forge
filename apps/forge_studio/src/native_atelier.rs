@@ -192,6 +192,10 @@ pub fn execute(window: &tauri::WebviewWindow, request: Request) -> Result<Studio
                 if let Some(directory) = crate::native_webview::data_directory()? {
                     builder = builder.data_directory(directory);
                 }
+                #[cfg(windows)]
+                if let Some(adapter) = crate::native_webview::test_adapter()? {
+                    builder = builder.additional_browser_args(&adapter);
+                }
                 let other = builder.build().map_err(|e| e.to_string())?;
                 let reveal = (|| -> Result<(), tauri::Error> {
                     if let Some(monitor) = target {

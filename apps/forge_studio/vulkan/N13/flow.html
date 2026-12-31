@@ -1,0 +1,31 @@
+<style>
+#lab11 #push13{display:block;width:100%;margin:7px 0}
+#lab11 #contact13{display:block;line-height:1.55;text-align:left;font-size:13px;margin:6px 0}
+#lab11 #contact13[hidden]{display:none}
+#lab11 .measure11{margin:6px 0}
+</style>
+<button id="push13" class="soft">Placer dans le courant</button>
+<output id="contact13" hidden></output>
+<script>
+$('gauges11').append($('push13'),$('contact13'));
+const report12=report11;
+report11=function(info){
+ report12(info);
+ const a=info.effect,w=info.walk;
+ const standing=!!a?.stand;
+ $('push13').textContent=standing?'Retirer le personnage':'Placer dans le courant';
+ $('push13').disabled=!standing&&(info.paused||w.on&&!w.done&&!w.failed);
+ if(info.water?.plain)$('peak12').textContent='Pic dès 1 cm d’eau · '+fmt11(info.water.plain.peak)+' m²';
+ $('contact13').hidden=!w.on||!info.water||info.paused;
+ if(a&&w.on){
+  $('contact13').textContent=a.depth<=0.01?'Pieds au sec':'Eau aux pieds · '+fmt11(a.depth*100)+' cm  ·  '+fmt11(a.speed,2)+' m/s';
+  if(standing){
+   $('contact13').textContent+=info.paused?'':'  ·  Dérive '+fmt11(a.offset,2)+' m';
+   $('dist11').hidden=true;
+   $('status11').textContent='';
+  }
+ }
+};
+$('push13').onclick=()=>edit(stats11.effect?.stand?'clear11':'current13 '+Number($('follow11').checked));
+report11(stats11)
+</script></html>

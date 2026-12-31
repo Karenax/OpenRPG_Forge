@@ -1,0 +1,16 @@
+<script>
+const previous15=report11;
+document.querySelector('[data-swim=shore]').textContent='Sortir de l’eau';
+report11=function(info){
+ previous15(info);
+ const a=info.effect,s=a?.swim;
+ if(!a?.stand||!s)return;
+ const waiting=info.paused;
+ const text=waiting?'En pause':s.blocked?'Passage bloqué. Choisissez un autre cap.':s.landed?'Sur la terre ferme':s.shore?(s.afloat?'Nage vers la rive':s.dry?'Arrivée au sec':'Marche vers la terre ferme'):null;
+ if(text)$('state14').textContent=text+(s.shore&&!s.dry?' · '+fmt11(s.depth,2)+' m de profondeur':'');
+ const button=document.querySelector('[data-swim=float]');
+ button.textContent=s.afloat?'Flotter':'S’arrêter';
+ if(s.landed)button.setAttribute('aria-pressed','false');
+};
+report11(stats11)
+</script></html>

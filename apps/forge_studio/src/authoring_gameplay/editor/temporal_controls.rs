@@ -85,30 +85,30 @@ pub(super) fn TemporalControls(
         <details><summary>"Commerce et artisanat"</summary><fieldset disabled=temporal_disabled>
             <workshop::WorkshopControls state=state send=send/>
         </fieldset></details>
-        <details><summary>"Déplacement des personnages"</summary><fieldset disabled=temporal_disabled>
+        <details id="actor-movement"><summary>"Déplacement des personnages"</summary><fieldset disabled=temporal_disabled>
             <navigation::NavigationControls state=state send=send/>
             <player_body::PlayerBodyControls state=state send=send/>
             <follow::FollowControls state=state send=send/>
         </fieldset></details>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Calendar))>
-            <details><summary>"Horloge et calendrier"</summary><fieldset disabled=temporal_disabled>
+            <details id="story-time"><summary>"Horloge et calendrier"</summary><fieldset disabled=temporal_disabled>
                 <calendar::CalendarControls state=state send=send/>
             </fieldset></details>
         </Show>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::AbilitiesAndEffects))>
-            <details><summary>"Effets temporaires"</summary><fieldset disabled=temporal_disabled>
+            <details id="actor-abilities"><summary>"Effets temporaires"</summary><fieldset disabled=temporal_disabled>
                 <effects::EffectControls state=state send=send/>
                 <abilities::AbilityControls state=state send=send/>
             </fieldset></details>
         </Show>
         <Show when=move || document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Encounters))>
-            <details><summary>"Rencontres planifiées"</summary><fieldset disabled=temporal_disabled>
+            <details id="actor-encounters"><summary>"Rencontres planifiées"</summary><fieldset disabled=temporal_disabled>
                 <encounters::EncounterControls state=state send=send/>
             </fieldset></details>
-            <details><summary>"Progression et expérience"</summary><fieldset disabled=temporal_disabled>
+            <details id="actor-progression"><summary>"Progression et expérience"</summary><fieldset disabled=temporal_disabled>
                 <progression::ProgressionControls state=state send=send/>
             </fieldset></details>
-            <details><summary>"Combat d’équipe"</summary><fieldset disabled=temporal_disabled>
+            <details id="actor-party"><summary>"Combat d’équipe"</summary><fieldset disabled=temporal_disabled>
                 <party_combat::PartyCombatControls state=state send=send/>
             </fieldset></details>
         </Show>

@@ -1,0 +1,12 @@
+<script>
+const previous16=report11;
+report11=function(info){
+ previous16(info);
+ const swim=info.effect?.swim;
+ if(!info.effect?.stand||!swim?.shore||info.paused)return;
+ const left=swim.route.remaining;
+ const text=swim.afloat?'Nage vers la rive':swim.dry?'Arrivée au sec':'Marche vers la terre ferme';
+ $('state14').textContent=left?text+' · Environ '+left+' m à parcourir':text;
+};
+report11(stats11)
+</script></html>

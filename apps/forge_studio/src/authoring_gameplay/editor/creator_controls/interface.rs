@@ -15,43 +15,8 @@ fn InterfaceControls(
             .and_then(|head| head.corrections.gameplay)
     };
     let form = RwSignal::new(GameInterface::default());
-    const SCREENS: [&str; 34] = [
-        "Exploration",
-        "Inventaire et équipement",
-        "Personnage",
-        "Techniques",
-        "Grimoire",
-        "Journal",
-        "Carte locale",
-        "Dialogue",
-        "Commerce",
-        "Artisanat",
-        "Alchimie",
-        "Pause",
-        "Sauvegardes",
-        "Préférences",
-        "Menu principal",
-        "Identité et caractéristiques",
-        "Compétences initiales",
-        "Catalogue des compétences",
-        "Talent initial",
-        "Apparence",
-        "Finalisation",
-        "Catalogue des talents",
-        "Progression",
-        "Groupe",
-        "Ordres",
-        "Relations",
-        "Combat",
-        "Fouille",
-        "Coffre",
-        "Proposer un échange",
-        "Recevoir une offre",
-        "Campement",
-        "Secours",
-        "Factions",
-    ];
-    let selected = RwSignal::new(2u8);
+    use crate::authoring_controls::creation_compass::{InterfaceScreen, SCREENS};
+    let selected = use_context::<InterfaceScreen>().map_or_else(|| RwSignal::new(2u8), |s| s.0);
     let design = move || form.with(|f| f.screen(selected.get()).cloned().unwrap_or_default());
     let emblem = move || {
         let tile = match selected.get() {
@@ -115,7 +80,7 @@ fn InterfaceControls(
             <fieldset disabled=move || busy.get() || state.get().is_none_or(|s|s.playtest_hash.is_some())>
                 <legend>"Présentation des écrans"</legend>
                 <label>"Écran à personnaliser"
-                    <select prop:value=move || selected.get().to_string() on:change=move |e| {
+                    <select id="forge-interface-screen" prop:value=move || selected.get().to_string() on:change=move |e| {
                         if let Ok(id @ 1..=34)=event_target_value(&e).parse::<u8>(){selected.set(id);}
                     }>
                         {SCREENS.into_iter().enumerate().map(|(i,name)|view!{

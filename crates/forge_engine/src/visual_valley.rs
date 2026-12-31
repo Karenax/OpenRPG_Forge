@@ -718,11 +718,7 @@ fn spawn_visual_valley(
             Name::new("Visual Valley overview camera"),
             VisualValleyOverviewCamera,
             Camera3d::default(),
-            AmbientLight {
-                color: Color::srgb(0.48, 0.58, 0.72),
-                brightness: 95.0,
-                ..default()
-            },
+            crate::scene_look::terrain_camera_ambient(),
             Projection::Perspective(PerspectiveProjection {
                 fov: 52.0_f32.to_radians(),
                 near: 0.25,

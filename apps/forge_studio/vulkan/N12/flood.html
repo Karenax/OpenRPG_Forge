@@ -1,0 +1,34 @@
+<style>
+#lab11 #plain12{border-left:3px solid #60cfc6;background:#102e36;border-radius:4px;padding:10px 12px;margin:12px 0}
+#plain12 .measure11{margin:0 0 6px}
+#plain12 small{display:block;color:#cfe7e5;line-height:1.55;font-size:13px;font-variant-numeric:tabular-nums}
+#lab11 summary{cursor:pointer;color:#cfe7e5;padding:6px 0}
+#lab11 summary:focus-visible{outline:2px solid var(--gold)}
+</style>
+<div id="plain12">
+ <div class="measure11"><strong>Terrain inondé</strong><output id="area12"></output></div>
+ <small id="depth12"></small>
+ <small id="peak12"></small>
+</div>
+<details id="levels12"><summary>Niveaux et débits par tracé</summary></details>
+<script>
+$('gauges11').append($('plain12'),$('levels12'));
+$('levels12').append($('rows11'));
+$('way11').add(new Option('Aller-retour','2'),0);
+$('way11').value='2';
+$('walk11').onclick=()=>edit('walk11 '+JSON.stringify([$('bridge11').value,$('way11').value==='1',$('follow11').checked,$('way11').value==='2']));
+const previousReport12=report11;
+report11=function(info){
+ previousReport12(info);
+ const p=info.water?.plain,a=info.walk;
+ if(p){
+  $('area12').value=fmt11(p.area)+' m²';
+  $('depth12').textContent=fmt11(p.stored,2)+' m³ hors du lit · '+fmt11(p.max*100)+' cm au plus';
+  $('peak12').textContent='Pic de surface à partir de 1 cm d’eau · '+fmt11(p.peak)+' m²';
+ }
+ if(a.round&&a.on&&!a.failed){
+  $('status11').textContent=a.done?'Retour au départ · '+fmt11(a.distance)+' m parcourus':a.turning?'Demi-tour sur la rive opposée':(a.back?'Retour':'Aller')+' · '+fmt11(a.distance)+' m sur '+fmt11(a.total)+' m';
+ }
+};
+report11(stats11)
+</script></html>

@@ -157,7 +157,7 @@ pub(super) fn CinematicControls(
     };
     view! {
         <Show when=move ||document(state).is_some_and(|source|source.surface_visible(CreatorSurface::Cinematics))>
-            <details><summary>"Séquences cinématiques"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
+            <details id="story-scenes"><summary>"Séquences cinématiques"</summary><fieldset disabled=disabled><super::draft::DraftNotice notice=draft_notice/>
                 <p>"Assemblez les répliques et les plans de caméra. Le joueur peut passer la scène ou l’interrompre."</p>
                 <label>"Séquence à retoucher"<select prop:value=move ||fields.selected.get() on:change=move |event|fields.selected.set(event_target_value(&event))>
                     <option value="">"Préparer une nouvelle séquence"</option>

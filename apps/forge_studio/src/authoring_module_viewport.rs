@@ -199,7 +199,7 @@ fn vegetation(
     owner: EntityId,
 ) -> Result<plants::PreparedHost, String> {
     let hash = head.content_hash()?;
-    let (terrain, _) = head.effective()?;
+    let terrain = crate::authoring_scene::terrain(head)?;
     let raw = crate::authoring_raster::source_bytes(&terrain)?;
     let package = data.imported.as_ref().ok_or("Paquet végétal absent")?;
     let population = crate::authoring_imported_population::current_population(hash)?;
@@ -345,6 +345,10 @@ pub(crate) fn install(app: &mut App, document: &TerrainDocument) -> Result<(), S
         return Err("Les lumières locales requièrent l'environnement déclaré de la carte.".into());
     }
     light_input.install(app)?;
+    if families.environment {
+        let (camera, _) = forge_engine::scene_camera::primary(app.world_mut())?;
+        forge_engine::source_graphics::install_preview_exposure(app, camera)?;
+    }
     IMPORTED.with(|imported| imported.set(families.imported));
     ENVIRONMENT.with(|environment| environment.set(families.environment));
     app.insert_resource(State {
@@ -549,7 +553,7 @@ fn apply(world: &mut World) {
     {
         return;
     }
-    let Ok((terrain, _)) = head.effective() else {
+    let Ok(terrain) = crate::authoring_scene::terrain(&head) else {
         return;
     };
     let Ok(terrain_hash) = terrain.content_hash() else {

@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 if (-not $Output) { throw 'Missing Studio frontend directory.' }
 $index = Join-Path $Output 'index.html'
 $html = [IO.File]::ReadAllText($index)
-foreach ($name in 'styles.css','authoring_gold.css','asset_library.css','asset_import.css') {
+foreach ($name in 'styles.css','authoring_gold.css','asset_library.css','asset_import.css','creation_compass.css') {
+    if ($name -eq 'creation_compass.css' -and !$html.Contains('/creation_compass.css')) { continue }
     $file = Join-Path $Output $name
     $digest = [Security.Cryptography.SHA384]::HashData([IO.File]::ReadAllBytes($file))
     $integrity = 'sha384-' + [Convert]::ToBase64String($digest)

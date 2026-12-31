@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><title>Forge • {{map_label}}</title>
+<style>
+:root{color-scheme:dark;--ink:#12232b;--panel:#13262eeF;--gold:#ffcf80;--dim:#b3c6cb;--line:#ffffff22;--paper:#fffaf0;font:15px "Segoe UI Variable","Segoe UI",sans-serif;color:var(--paper);user-select:none}
+*{box-sizing:border-box}body{margin:0;overflow:hidden}#scene{position:absolute;inset:0;touch-action:none;cursor:crosshair}
+header,footer,.row,button,label,.line,nav{display:flex;align-items:center;gap:10px}
+header,footer{position:absolute;left:0;right:0;background:var(--ink);padding:0 18px}
+header{height:60px;border-bottom:1px solid var(--line)}footer{bottom:0;height:36px;font-size:13px;color:var(--dim)}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,select,input{font:inherit;color:inherit}button,select{cursor:pointer;border:1px solid transparent;border-radius:7px;min-height:36px;padding:6px 11px;background:transparent;justify-content:center;font-weight:550}
+button:hover:not(:disabled),select:hover{background:#ffffff1a}button:disabled{opacity:.42;cursor:default}
+.primary,.primary:hover:not(:disabled){background:var(--gold);color:var(--ink)}.primary:hover:not(:disabled){filter:brightness(1.09)}
+button[aria-pressed=true]{color:var(--gold);background:#ffcf8019;border-color:#ffcf8066}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.grow{flex:1}.divider{height:24px;width:1px;background:var(--line);margin:0 6px}
+#brand{color:var(--gold);letter-spacing:2px;font-weight:700;font-size:16px;gap:8px}#brand svg{width:27px;height:27px}
+#status{color:var(--dim);font-size:13px}#status.dirty,output,#label{color:var(--gold)}
+h1,h2,p{margin:0}h1{font-size:17px;font-weight:600}h2{font-size:21px;font-weight:620;letter-spacing:-.4px}p,small{font-size:14px;line-height:1.5;color:var(--dim)}
+.float,dialog{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:13px;box-shadow:0 5px 20px #06141c38;color:inherit}
+nav{top:84px;left:22px;flex-direction:column;padding:6px;gap:3px}nav button{width:93px;min-height:64px;flex-direction:column;gap:4px;font-size:13px;padding:5px}nav svg{width:24px;height:24px}
+#views{top:84px;left:50%;transform:translateX(-50%);padding:4px;gap:3px}
+#views select{background:transparent}option{background:var(--ink)}#views button,header button.icon{padding:7px}
+aside{top:84px;right:22px;width:306px;padding:18px;max-height:calc(100vh - 144px);overflow:auto;scrollbar-width:thin}
+#fold{position:absolute;right:10px;top:11px;padding:7px}aside.fold{width:46px;height:46px;overflow:hidden}aside.fold #fold{top:4px;right:4px;transform:rotate(180deg)}aside.fold>:not(#fold){display:none}
+section{margin-top:16px}article{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}label,.line{justify-content:space-between;font-size:14px;margin:12px 0 6px;min-height:26px}
+input[type=range]{width:100%;margin:4px 0;accent-color:var(--gold);cursor:pointer}input[type=number],aside select{background:#07171d88;border:1px solid var(--line);border-radius:6px;padding:7px;width:84px}
+aside select{width:auto}.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.grid button,.soft,#list button{border:1px solid var(--line);font-size:14px}.wide{width:100%;margin-top:12px}.warn{color:#ffb6a7}
+.swatch{height:30px;width:37px;border-radius:5px;box-shadow:inset 0 0 0 1px #ffffff30}.mat,#list button{width:100%;margin-top:6px;justify-content:flex-start}.mat{border-color:var(--line);padding:9px}
+#list{max-height:154px;overflow:auto;scrollbar-width:thin}#list:empty:after{content:"Ajoutez un objet ou un bâtiment pour le retrouver ici.";display:block;color:var(--dim);font-size:14px;line-height:1.5}
+#hint{position:absolute;bottom:60px;left:50%;transform:translateX(-50%);background:var(--panel);border-radius:9px;padding:11px 17px;font-size:14px;box-shadow:0 3px 14px #0002;pointer-events:none;max-width:49vw;text-align:center}
+#notice{position:absolute;top:146px;left:50%;transform:translateX(-50%);padding:12px 18px;background:#501f20;color:#fff4ea;max-width:44vw;border-radius:8px}
+[hidden]{display:none!important}dialog{background:var(--ink);max-width:400px;padding:24px}dialog p{margin:14px 0 22px}dialog::backdrop{background:#04111677}
+#card{cursor:grab;height:94px;flex-direction:column;width:100%;background:#233e44;color:var(--gold);border:1px dashed #ffcf8099}#card svg{width:38px;height:38px}
+@media(max-width:1150px){#status,.extra{display:none}aside{width:270px;right:10px}nav{left:10px}#views,#hint{left:43%}#views{font-size:13px}}
+@media(max-height:700px){nav button{min-height:50px}nav svg{width:19px;height:19px}nav{gap:0}}
+</style>
+<div id="scene"></div>
+<header><div class="row" id="brand"><svg viewBox="0 0 28 28"><path d="M2 23 14 3l12 20H2Zm7-1 5-9 5 9M6 17h5m6 0h5"/></svg>FORGE</div><div class="divider"></div>
+<h1>{{map_label}}</h1><span id="status">Ouverture…</span><div class="grow" id="bar" style="height:100%"></div>
+<button id="undo" class="icon" title="Annuler (Ctrl+Z)" aria-label="Annuler" disabled></button><button id="redo" class="icon" title="Rétablir (Ctrl+Y)" aria-label="Rétablir" disabled></button>
+<div class="divider"></div><button id="open" disabled>Rouvrir</button><button id="save" class="primary" disabled>Enregistrer</button><div class="divider"></div>
+<button id="expand" class="icon" title="Agrandir ou restaurer" aria-label="Agrandir ou restaurer"></button><button class="icon" id="close" title="Fermer" aria-label="Fermer"></button></header>
+<nav class="float" aria-label="Outils"></nav>
+<div class="row float" id="views"><button id="home" title="Vue d’ensemble" aria-label="Vue d’ensemble"></button><select id="shot" aria-label="Point de vue"><option>Vue d’ensemble</option><option>Rive du pont</option><option>Rivière</option><option>Crête</option></select><button id="top" title="Vue de dessus" aria-label="Vue de dessus"></button><div class="divider"></div><button id="out" title="Éloigner" aria-label="Éloigner"></button><button id="in" title="Rapprocher" aria-label="Rapprocher"></button></div>
+<aside class="float"><button id="fold" title="Afficher ou masquer les réglages" aria-label="Afficher ou masquer les réglages"></button><h2 id="title"></h2>
+<section id="select">
+<p id="empty">Cliquez sur une maison ou un pin pour le modifier.</p>
+<div id="details" hidden><div class="line"><strong id="name"></strong><output id="angle"></output></div><p id="coords"></p>
+<button class="primary wide" id="moveIt">Déplacer</button>
+<div class="grid" style="margin-top:8px"><button id="left">−15°</button><button id="right">+15°</button></div>
+<div id="sizes"></div><button class="soft wide" id="resize">Redimensionner</button><button class="wide warn" id="delete">Retirer de la carte</button></div>
+<article><strong>Éléments ajoutés</strong><div id="list"></div></article></section>
+<section id="relief"><div class="grid" id="ops"></div></section>
+<section id="soil"><div id="mats"></div></section>
+<section id="brush"><article>
+<label for="radius">Rayon <output id="rVal"></output></label><input id="radius" type="range" min="2" max="35" value="6">
+<label for="strength">Intensité <output id="sVal"></output></label><input id="strength" type="range" min="5" max="100" step="5" value="85">
+</article><article><p>Un tracé continu compte pour une seule modification. Utilisez Ctrl+Z pour l’annuler.</p></article></section>
+<section id="add"><button draggable="true" id="card"></button><div id="config"></div><article><p>Glissez le modèle sur la carte ou cliquez sur le terrain pour le poser.</p></article></section>
+<section id="sky">
+<label for="time">Heure <output id="hour"></output></label><input type="range" id="time" min="0" max="1425" step="15" value="960">
+<label for="weather">Ciel <select id="weather"><option>Clair</option><option>Couvert</option><option>Brumeux</option></select></label>
+<label for="exposure">Exposition <output id="ev"></output></label><input type="range" id="exposure" min="-30" max="30" value="0">
+<button class="primary wide" id="apply">Appliquer l’ambiance</button></section>
+</aside><div id="hint"></div><div id="notice" role="alert" hidden></div>
+<footer><span id="label" role="status"></span><span class="grow"></span><span class="extra">Clic droit maintenu · Orbite</span><span class="divider"></span>Espace + glisser · Déplacement<span class="divider"></span>Molette · Zoom<span class="divider"></span>Échap · Sélection</footer>
+<dialog id="dialog"><h2>Modifications en cours</h2><p id="question"></p><div class="row"><button id="cancel" class="soft">Annuler</button><button id="confirm" class="primary"></button></div></dialog>
+<script>
+'use strict';
+const send=s=>window.ipc.postMessage(s), $=id=>document.getElementById(id),edit=s=>send('edit '+s);
+const gl=document.createElement('canvas').getContext('webgl'), info=gl?.getExtension('WEBGL_debug_renderer_info');
+send('gpu '+(info?gl.getParameter(info.UNMASKED_RENDERER_WEBGL):'inconnu'));
+gl?.getExtension('WEBGL_lose_context')?.loseContext();
+const icons={
+ select:'M5 3l15 10-7 1-3 7z',relief:'M2 19 10 5l5 8 3-4 5 10H2M7 11l3 2 3-2',
+ soil:'M4 13 14 3l6 6-10 10H6l-3 2 1-4zM11 6l6 6M4 13l6 6',
+ objects:'M12 2 5 12h3l-5 6h18l-5-6h3zM12 18v4',
+ build:'M2 11 12 3l10 8M5 9v12h14V9M10 21v-7h4v7',
+ sky:'M2 17h20M6 17a6 6 0 0 1 12 0M12 4v3M3 9l2 2M21 9l-2 2M5 21h14',
+ undo:'M9 5 3 11l6 6M4 11h10q7 0 7 8',redo:'M15 5l6 6-6 6M20 11H10q-7 0-7 8',
+ open:'M3 18V5h7l3 3h7v3M3 19l3-7h16l-3 7H3',save:'M4 3h12l4 4v14H4zM8 3v6h7V3M8 21v-7h8v7',
+ close:'M6 6l12 12M6 18 18 6',expand:'M5 5h14v14H5z',home:'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6M9 12h6m-3-3v6',
+ top:'M3 12l9-5 9 5-9 5zM3 16l9 5 9-5M12 2v3',out:'M5 12h14',in:'M5 12h14M12 5v14',fold:'M9 5l7 7-7 7',moveIt:'M12 3v18M3 12h18M9 6l3-3 3 3M6 9l-3 3 3 3M18 9l3 3-3 3M9 18l3 3 3-3',left:'M4 11a8 8 0 1 1 2 7M4 5v6h6',right:'M20 11a8 8 0 1 0-2 7M20 5v6h-6'};
+const icon=id=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[id]+'"/></svg>';
+for(const k of Object.keys(icons))if($(k)?.tagName==='BUTTON')$(k).insertAdjacentHTML('afterbegin',icon(k));
+let mode='select',op='raise',mat=0,moving=false,space=false,state={},pointer=null,placing=false;
+const modes={select:['Sélection','Sélection','Sélectionnez un élément ajouté à la carte'],relief:['Relief','Sculpter le relief','Glissez pour modeler le terrain'],soil:['Matières','Peindre le sol','Glissez pour peindre le sol'],objects:['Objets','Placer un objet','Cliquez pour planter un pin'],build:['Bâtiments','Construire','Cliquez pour poser une maison'],sky:['Ambiance','Ambiance','Réglez la lumière et le ciel dans le panneau']};
+const scene=$('scene'),panel=document.querySelector('aside');
+function button(parent,html,fn,cls=''){let b=document.createElement('button');b.innerHTML=html;b.className=cls;b.onclick=fn;parent.append(b);return b}
+function active(parent,index){Array.from(parent.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)))}
+const nav=document.querySelector('nav');
+Object.entries(modes).forEach(([k,v],i)=>{button(nav,icon(k)+v[0],()=>tool(k)).title=v[1]+' ('+(i+1)+')'});
+['Élever','Creuser','Lisser','Aplanir'].forEach((s,i)=>button($('ops'),s,()=>{op=['raise','lower','smooth','level'][i];active($('ops'),i)}));
+['Herbe','Terre','Roche','Effacer'].forEach((s,i)=>button($('mats'),'<span class="swatch" style="background:'+['#7c9953','#ab7957','#929699','linear-gradient(135deg,#40515b 46%,#d1dce0 47% 53%,#40515b 54%)'][i]+'"></span>'+s,()=>{mat=i;active($('mats'),i)},'mat'));
+active($('ops'),0);active($('mats'),0);
+function field(id,label,v,min,max){return '<label>'+label+'<input type="number" id="'+id+'" value="'+v+'" step="0.5" min="'+min+'" max="'+max+'"></label>'}
+function fields(prefix,scale,w=8,d=6){return scale?field(prefix+'scale','Échelle',scale,0.5,12):field(prefix+'w','Largeur (m)',w,4,30)+field(prefix+'d','Profondeur (m)',d,4,30)}
+function values(id){return Array.from($(id).querySelectorAll('input')).map(x=>x.value).join(' ')}
+function tool(k){
+ mode=k;edit('mode '+k);moving=false;pointer=null;panel.classList.remove('fold');panel.scrollTop=0;active(nav,Object.keys(modes).indexOf(k));
+ $('title').textContent=modes[k][1];$('hint').textContent=modes[k][2];$('notice').hidden=true;
+ for(let id of ['select','relief','soil','sky'])$(id).hidden=k!==id;
+ $('brush').hidden=!['relief','soil'].includes(k);$('add').hidden=!['objects','build'].includes(k);
+ if(!$('add').hidden){$('card').innerHTML=icon(k)+(k==='build'?'Maison simple':'Pin sylvestre');$('config').innerHTML=fields('new',k==='objects'?4:0)}
+ scene.style.cursor=k==='select'?'default':'crosshair';aim(-1,-1)
+}
+function sliders(){
+ $('rVal').textContent=$('radius').value+' m';$('sVal').textContent=$('strength').value+' %';
+ const m=+$('time').value;$('hour').textContent=Math.floor(m/60)+' h '+String(m%60).padStart(2,'0');$('ev').textContent=(+$('exposure').value/10).toLocaleString('fr')+' IL'
+}
+document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>e.preventDefault());
+document.oninput=sliders;sliders();
+function sync(s){
+ state=s;$('status').textContent=s.dirty?'Non enregistré':s.saved?'Enregistré':'Carte originale';$('status').classList.toggle('dirty',s.dirty);
+ for(let id of ['undo','redo'])$(id).disabled=!s[id];$('save').disabled=!s.dirty && s.saved;$('open').disabled=!s.saved;
+ $('label').textContent=s.label;$('notice').hidden=true;$('list').replaceChildren();
+ const row=s.rows.find(r=>r.selected);$('empty').hidden=!!row;$('details').hidden=!row;
+ s.rows.forEach((v,i)=>{const b=button($('list'),icon(v.scale?'objects':'build'),()=>edit('item '+i));b.append(v.name);b.setAttribute('aria-pressed',String(v.selected))});
+ if(row){$('name').textContent=row.name;$('angle').textContent=Math.round(row.yaw)+'°';$('coords').textContent='Altitude '+row.at[1].toFixed(1).replace('.',',')+' m';$('sizes').innerHTML=fields('sel',row.scale,row.size[0],row.size[2]);}
+ if(placing&&row){placing=false;tool('select')}
+ if(mode==='select'&&!moving)$('hint').textContent=row?'Déplacez, tournez ou redimensionnez la sélection':modes.select[2];
+ const [m,c,x]=s.light||[960,0,0];$('time').value=m;$('weather').selectedIndex=c;$('exposure').value=x;sliders()
+}
+function failure(s){placing=false;$('notice').textContent=s;$('notice').hidden=false}
+function paint(i){$('shot').selectedIndex=i}
+function aim(x,y){edit('aim '+x+' '+y+' '+($('brush').hidden?0:$('radius').value))}
+function commit(points){
+ let [x,y]=points.at(-1),path='|'+points.flat().join(' '),brush=' '+$('radius').value+' '+$('strength').value/100;
+ if(mode==='select'&&!moving){edit('select '+x+' '+y);return}
+ if(mode==='sky')return;
+ if(moving){moving=false;scene.style.cursor='default';edit('move'+path);return}
+ if(mode==='build'||mode==='objects'){placing=true;edit((mode==='build'?'house ':'pine ')+values('config')+path);return}
+ edit((mode==='relief'?op:mat===3?'erase':'paint')+brush+' '+mat+path)
+}
+function xy(e){return [e.clientX/innerWidth,e.clientY/innerHeight]}
+scene.oncontextmenu=e=>e.preventDefault();
+scene.onpointerdown=e=>{if(pointer)return;document.activeElement?.blur();if(e.isTrusted)scene.setPointerCapture(e.pointerId);pointer={kind:space||e.button===1?'pan':e.button===2||e.altKey?'drag':'act',x:e.clientX,y:e.clientY,points:[xy(e)]}};
+scene.onpointermove=e=>{
+ if(!pointer){aim(...xy(e));return}
+ let dx=e.clientX-pointer.x,dy=e.clientY-pointer.y;
+ if(pointer.kind!=='act')send(pointer.kind+' '+dx+' '+dy);
+ else{aim(...xy(e));if(Math.hypot(dx,dy)<6)return;if(!$('brush').hidden)pointer.points.push(xy(e))}
+ pointer.x=e.clientX;pointer.y=e.clientY;
+};
+scene.onpointerup=e=>{const p=pointer;pointer=null;if(!p||p.kind!=='act'||document.elementFromPoint(e.clientX,e.clientY)!==scene)return;let q=xy(e);if($('brush').hidden)p.points=[q];else if(String(q)!==String(p.points.at(-1)))p.points.push(q);commit(p.points)};
+scene.onpointercancel=()=>pointer=null;scene.onpointerleave=()=>{if(!pointer)aim(-1,-1)};
+scene.onwheel=e=>send('zoom '+Math.sign(e.deltaY));
+$('card').ondragstart=e=>e.dataTransfer.setData('text/plain','forge-local');
+scene.ondragover=e=>{e.preventDefault();aim(...xy(e))};scene.ondrop=e=>{e.preventDefault();if(e.dataTransfer.getData('text/plain')==='forge-local')commit([xy(e)])};
+$('card').onclick=()=>{$('hint').textContent=modes[mode][2]+' sur le terrain';scene.style.cursor='copy'};
+function guard(action){
+ const act=()=>action==='open'?edit('open'):send('close');
+ if($('dialog').open)return;if(!state.dirty)return act();
+ $('question').textContent=action==='open'?'Rouvrir la dernière sauvegarde et perdre les modifications en cours ?':'Fermer la carte sans enregistrer vos modifications ?';
+ $('confirm').textContent=action==='open'?'Rouvrir':'Fermer sans enregistrer';$('dialog').showModal();$('confirm').onclick=()=>{$('dialog').close();act()}
+}
+$('cancel').onclick=()=>$('dialog').close();
+for(let k of ['close','open'])$(k).onclick=()=>guard(k);
+for(let k of ['save','undo','redo','delete'])$(k).onclick=()=>edit(k);
+for(let k of ['home','top','expand'])$(k).onclick=()=>send(k);
+$('shot').onchange=e=>send('go '+e.target.selectedIndex);$('in').onclick=()=>send('zoom -1');$('out').onclick=()=>send('zoom 1');
+$('fold').onclick=()=>panel.classList.toggle('fold');
+$('bar').onmousedown=e=>{if(!e.button)send('move')};$('bar').ondblclick=()=>send('expand');
+$('left').onclick=()=>edit('rotate -15');$('right').onclick=()=>edit('rotate 15');$('resize').onclick=()=>edit('resize '+values('sizes'));
+$('moveIt').onclick=()=>{moving=true;$('hint').textContent='Cliquez sur le nouvel emplacement · Échap pour annuler';scene.style.cursor='move'};
+$('apply').onclick=()=>edit('light '+$('time').value+' '+$('weather').selectedIndex+' '+$('exposure').value);
+onkeydown=e=>{
+ if(window.sceneKeys6)return;
+ if($('dialog').open||['INPUT','SELECT'].includes(e.target.tagName))return;
+ let k=e.key.toLowerCase(),action=e.ctrlKey?({s:'save',z:e.shiftKey?'redo':'undo',y:'redo',o:'open'})[k]:null;
+ if(action){e.preventDefault();$(action).click();return}
+ if(e.key==='Escape')tool('select');
+ if(e.key==='Delete'&&mode==='select'&&!$('details').hidden)$('delete').click();
+ if(e.key===' '){space=true;e.preventDefault()}
+ if(!e.ctrlKey&&/^[1-6]$/.test(k))tool(Object.keys(modes)[+k-1])
+};
+onkeyup=e=>{if(e.key===' ')space=false};onblur=()=>{space=false;pointer=null};
+tool('select');
+</script></html>

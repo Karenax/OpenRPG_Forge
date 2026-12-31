@@ -1,0 +1,102 @@
+<style>
+#civil9 #tabs11{display:flex;gap:4px;padding:4px;margin:0 0 15px;background:#0b1c22;border-radius:8px}
+#tabs11 button{flex:1;min-height:32px;background:transparent;border:0;color:#cbdbde}
+#tabs11 button[aria-pressed=true]{background:var(--gold);color:var(--ink);font-weight:700}
+#lab11 select{max-width:62%}
+#lab11 .measure11{display:flex;align-items:baseline;justify-content:space-between;margin:9px 0;gap:8px}
+#lab11 output{font-variant-numeric:tabular-nums;color:var(--gold);text-align:right}
+#lab11 .stream11{padding:9px 0;border-bottom:1px solid #82adad38}
+#lab11 .stream11 div{display:flex;justify-content:space-between;align-items:baseline;gap:5px}
+#lab11 .stream11 strong{overflow-wrap:anywhere}
+#lab11 .stream11 small{display:block;color:#cadad8;margin-top:3px;font-size:13px}
+#lab11 .actions11{display:flex;gap:7px;margin:10px 0}
+#lab11 .actions11 button{flex:1}
+#lab11 input[type=checkbox]{width:17px;height:17px;accent-color:var(--gold)}
+#lab11 .status11{line-height:1.45;color:#d9ebe7;margin:8px 0}
+#lab11 progress{width:100%;height:8px;accent-color:var(--gold)}
+#lab11 h3{margin-top:4px}
+</style>
+<div id="tabs11" role="group" aria-label="Tracés"><button id="draw11" aria-pressed="true">Dessiner</button><button id="play11" aria-pressed="false">Simuler</button></div>
+<section id="lab11" hidden>
+ <h3>Écoulement <output id="time11"></output></h3>
+ <p id="dry11" class="rule9">Dessinez une rivière pour simuler son débit.</p>
+ <div id="wet11">
+  <label>Apport aux sources<select id="rate11"><option value="0">Coupé · 0 %</option><option value="0.5">Réduit · 50 %</option><option value="1" selected>Normal · 100 %</option><option value="1.5">Fort · 150 %</option><option value="2">Double · 200 %</option></select></label>
+  <div class="actions11"><button class="primary" id="start11">Démarrer</button><button class="soft" id="reset11">Réinitialiser</button></div>
+  <div id="gauges11" hidden>
+   <div class="measure11">Débit entrant<output id="in11"></output></div>
+   <div class="measure11">Variation du volume<output id="volume11"></output></div>
+   <div class="measure11">Volume évacué<output id="out11"></output></div>
+   <div id="rows11"></div>
+  </div>
+ </div>
+ <article><h3>Traversée à pied</h3>
+  <p id="empty11" class="rule9">Créez un pont pour tester le passage.</p>
+  <div id="cross11">
+   <label>Pont<select id="bridge11"></select></label>
+   <label>Trajet<select id="way11"><option value="0">Aller</option><option value="1">Retour</option></select></label>
+   <label>Suivre le personnage<input type="checkbox" id="follow11" checked></label>
+   <div class="actions11"><button class="primary" id="walk11">Traverser</button><button class="soft" id="clear11">Arrêter</button></div>
+   <progress id="dist11" aria-label="Progression sur le trajet" hidden></progress>
+   <p class="status11" id="status11" role="status"></p>
+  </div>
+ </article>
+ <p class="rule9">L’essai utilise les tracés validés. Revenir au dessin rétablit les niveaux d’eau.</p>
+</section>
+<script>
+const lab11=$('lab11'),canvas11=document.createElement('div'),civil11=$('civil9');
+canvas11.append(...civil11.children);
+civil11.append($('tabs11'),canvas11,lab11);
+let stats11={walk:{}};
+const previous11={refresh9,commit,tool,escape:window.escape7};
+const fmt11=(n,k=1)=>n.toLocaleString('fr',{maximumFractionDigits:k});
+function report11(info){
+ stats11=info;
+ const w=info.water,a=info.walk;
+ $('start11').textContent=!w?'Démarrer':info.paused?'Reprendre':'Pause';
+ $('reset11').disabled=!w;$('gauges11').hidden=!w;
+ $('time11').value=w?fmt11(w.time)+' s':'';
+ if(w){
+  $('in11').value=fmt11(w.inlet,2)+' m³/s';$('volume11').value=fmt11(w.volume,2)+' m³';$('out11').value=fmt11(w.out,2)+' m³';
+  $('rows11').replaceChildren(...w.rows.map(([name,level,flow,dh])=>{
+   const el=document.createElement('div'),head=document.createElement('div'),title=document.createElement('strong'),out=document.createElement('output'),detail=document.createElement('small');
+   el.className='stream11';title.textContent=name;out.value=flow===null?'Lac':fmt11(flow,2)+' m³/s';
+   detail.textContent='Niveau '+fmt11(level,2)+' m · '+(dh>0?'+':'')+fmt11(dh*100)+' cm';
+   head.append(title,out);el.append(head,detail);return el
+  }))
+ }
+ const running=a.on&&!a.done&&!a.failed;
+ $('walk11').disabled=$('bridge11').disabled=$('way11').disabled=running;$('clear11').disabled=!a.on;
+ $('dist11').hidden=!a.on;$('dist11').max=a.total||1;$('dist11').value=a.done?a.total:a.distance||0;
+ $('status11').textContent=!a.on?'':a.failed?'Passage bloqué. Vérifiez la pente et les appuis.':a.done?'Rive atteinte · '+fmt11(a.distance)+' m parcourus':a.deck?'Traversée en cours':'Approche du pont';
+}
+function select11(open){
+ if(open&&state.draft9)return failure('Appliquez ou annulez le tracé en cours.');
+ if(!open&&!lab11.hidden){edit('reset11');edit('clear11')}
+ lab11.hidden=!open;canvas11.hidden=open;
+ $('draw11').setAttribute('aria-pressed',String(!open));$('play11').setAttribute('aria-pressed',String(open));
+ refresh9()
+}
+refresh9=function(){
+ previous11.refresh9();
+ if(mode!=='works')return;
+ const list=state.works9||[],bridges=list.filter(o=>o[1]==='bridge'),wet=list.some(o=>o[1]==='river'||o[1]==='lake');
+ const sel=$('bridge11'),choice=sel.value;
+ sel.replaceChildren(...bridges.map(([id,,name])=>new Option(name,id)));
+ if(bridges.some(o=>o[0]===choice))sel.value=choice;
+ $('wet11').hidden=!wet;$('dry11').hidden=wet;
+ $('cross11').hidden=!bridges.length;$('empty11').hidden=!!bridges.length;
+ if(!lab11.hidden)$('hint').textContent='Simulation temporaire · Échap pour revenir au dessin'
+};
+$('draw11').onclick=()=>select11(false);$('play11').onclick=()=>select11(true);
+$('start11').onclick=()=>edit(stats11.water&&!stats11.paused?'pause11':'flow11 '+$('rate11').value);
+$('rate11').onchange=()=>{if(stats11.water&&!stats11.paused)edit('flow11 '+$('rate11').value)};
+$('reset11').onclick=()=>edit('reset11');
+$('walk11').onclick=()=>edit('walk11 '+JSON.stringify([$('bridge11').value,$('way11').value==='1',$('follow11').checked]));
+$('follow11').onchange=()=>edit('follow11 '+Number($('follow11').checked));
+$('clear11').onclick=()=>edit('clear11');
+commit=function(points){if(mode==='works'&&!lab11.hidden)return;previous11.commit(points)};
+tool=function(k){if(k!=='works'&&!lab11.hidden)select11(false);previous11.tool(k)};
+window.escape7=()=>{if(!lab11.hidden){select11(false);return true}return previous11.escape()};
+report11(stats11)
+</script></html>

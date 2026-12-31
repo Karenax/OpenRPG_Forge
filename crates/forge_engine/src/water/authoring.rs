@@ -11,7 +11,7 @@ use forge_project::zone_authoring::ZoneAuthoringHead;
 mod readiness;
 #[cfg(test)]
 mod tests;
-pub use readiness::ready;
+pub use readiness::{owns_surface, ready};
 
 /// Install the existing water shaders/materials without spawning a proof-scene river.
 pub struct AuthoringWaterPlugin;

@@ -1,0 +1,250 @@
+@scope (html:not(:has(.forge-switch-presentation[aria-pressed="true"]))) {
+/* N26 · dark frame around the map, paper for tools and documents. */
+.authoring-shell {
+  --night: #122831;
+  --sea: #1c3c45;
+  --brass: #f0ca82;
+  --studio-action: #145963;
+  --studio-selection-fill: #d6eae6;
+  --studio-surface: #f4f1e9;
+  --studio-paper: #fffdf7;
+  --studio-divider: #d4d1c6;
+  --studio-ink: #1d3137;
+  --studio-boundary: #79837e;
+  --studio-dock-height: 72px;
+}
+@media(min-width:1350px){
+  .authoring-shell { --left: clamp(248px,15vw,312px); --right:clamp(340px,21vw,450px); }
+}
+.authoring-shell .topbar,
+.authoring-shell .authoring-body { background:var(--night); }
+.authoring-shell .topbar { color:#eee9da; border-bottom:1px solid #496069; }
+.authoring-shell .topbar .authoring-brand-caption {white-space:nowrap; flex-shrink:0}
+.authoring-shell .authoring-view aside.forge-compass {left:12px;right:auto;top:12px}
+.authoring-shell .forge-document-tabs {align-items:center}
+.authoring-shell .authoring-tools .forge-document-tabs button {
+  border-radius:4px 4px 0 0; min-height:32px; padding:6px 12px;
+}
+.authoring-shell .authoring-tools .forge-document-tabs button[aria-current="page"] {
+  background:var(--studio-paper); color:var(--studio-action); font-weight:600;
+}
+.authoring-shell .topbar :is(h1,.authoring-brand-caption,.forge-technical-menu > summary){color:#fff3dc}
+.authoring-shell .topbar .forge-technical-menu > summary:focus-visible {outline-color:var(--brass)}
+.authoring-shell .topbar .forge-technical-menu > div {color:var(--studio-ink)}
+.authoring-shell .topbar > .forge-window-controls button,
+.authoring-shell .topbar .forge-asset-actions > button:not(:disabled) {
+  color:#fff6e3; background:var(--sea); border:1px solid #6e8d90;
+}
+.authoring-shell .topbar .forge-window-controls button:enabled:hover,
+.authoring-shell .topbar .forge-asset-actions > button:enabled:hover {
+  color:var(--night); background:var(--brass)
+}
+.authoring-shell .topbar .forge-asset-actions > button:focus-visible {outline-color:var(--brass)}
+.authoring-shell .topbar h1::before {
+  background:var(--sea); border:1px solid var(--brass); color:var(--brass);
+  border-radius:50%;
+}
+.authoring-shell .authoring-toolbar { background:#ebe7dc; gap:5px 9px; }
+.authoring-shell .authoring-toolbar .authoring-context {
+  color:var(--sea); font:600 16px/1.2 Georgia,serif;
+}
+.authoring-shell .authoring-tools button {border-radius:6px}
+.authoring-shell .authoring-tools .authoring-command-bar button {min-height:32px}
+.authoring-shell .authoring-tools .authoring-command-bar .gold-save-state {font-size:12px;line-height:1.35}
+.authoring-shell .authoring-tools .authoring-command-bar button[title*="Ctrl+S"]:enabled,
+.authoring-shell .authoring-tools .forge-focus-map[aria-pressed=true] {
+  background:var(--studio-action); color:white; border-color:var(--studio-action);
+}
+.authoring-shell .authoring-tools .forge-focus-map {
+  width:auto; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; padding:6px 9px;
+}
+.authoring-shell .forge-focus-map svg,.authoring-shell nav:has(.forge-destinations) svg {
+  width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65;
+  stroke-linejoin:round; stroke-linecap:round; flex:none;
+}
+.authoring-shell .authoring-scene-tree {
+  background:var(--studio-surface); scrollbar-gutter:stable; padding:10px;
+}
+.authoring-shell .authoring-scene-tree h2 {
+  font:600 17px/1.4 Georgia,serif; color:var(--sea);
+  border-bottom:1px solid var(--line); padding-bottom:6px; margin:12px 0 8px;
+}
+.authoring-shell .authoring-scene-tree h2:first-child {
+  margin:0 -10px 0; min-height:58px; padding:16px 12px; color:#fff2cf;
+  background:var(--sea) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 60'%3E%3Ccircle cx='176' cy='24' r='15' fill='%23f0ca82'/%3E%3Cpath fill='%23477074' d='M50 60l66-33 10 4 25-23 23 25 15-6 28-14 23 19v28Z'/%3E%3Cpath fill='%23fbefc6' d='m133 25 18-17 13 14-13-7-5 7-1-4Z'/%3E%3Cpath fill='%232d5258' d='M39 60l61-24 34 8 24-10 42 13 40-30v43Z'/%3E%3Cpath fill='%23122831' d='M0 49q35-9 85 1l17-4-4-1 6-9h-3l5-11 5 11h-3l5 8 13 7 11 2 17 2 30-7-3-1 6-11h-3l6-12 5 12h-2l5 9 11-2-5-3 9-14h-5l9-19 8 19h-4l8 13 11-6v27H0Z'/%3E%3C/svg%3E") right bottom / auto 100% no-repeat;
+  font-size:19px;
+}
+.authoring-shell .authoring-tools nav:has(.forge-destinations) {
+  position:static; width:100%; transform:none; inset:auto; z-index:auto; min-width:0; max-width:none; padding:0; border:0;
+  background:none; box-shadow:none; pointer-events:auto; backdrop-filter:none;
+  margin:12px 0; display:grid; grid-template-columns:minmax(0,1fr); gap:7px; color:var(--studio-ink);
+}
+.authoring-shell .authoring-tools nav:has(.forge-destinations) label {
+  position:relative; margin:0; display:block;
+}
+.authoring-shell nav:has(.forge-destinations) label svg {
+  position:absolute; left:9px; top:50%; transform:translateY(-50%); pointer-events:none; color:var(--studio-action)
+}
+.authoring-shell .authoring-tools nav:has(.forge-destinations) input {
+  width:100%; min-width:0; height:36px; margin:0; padding:6px 6px 6px 33px;
+  font:14px "Segoe UI",sans-serif; border-radius:6px;
+}
+.authoring-shell .authoring-tools .forge-creation-tools > select {
+  width:100%; min-width:0; max-width:100%; margin:0; min-height:36px;
+  padding:6px 8px; font:600 14px "Segoe UI",sans-serif;
+  color:var(--sea); background-color:var(--studio-paper); border:1px solid var(--studio-boundary); border-radius:6px;
+}
+.authoring-shell .forge-destinations {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr)); gap:5px}
+.authoring-shell .authoring-tools .forge-destinations button {
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:4px; padding:7px 2px; min-height:54px; margin:0; color:var(--sea);
+  font:600 13px/1.25 "Segoe UI",sans-serif; background:var(--studio-paper); border:1px solid #b1b8ae;
+}
+.authoring-shell nav:has(.forge-destinations) span:empty {display:none}
+.authoring-shell .forge-destinations button svg {color:var(--studio-action)}
+.authoring-shell .authoring-tools .forge-destinations button:hover:enabled {
+  background:var(--studio-selection-fill);border-color:var(--studio-action);color:var(--night)
+}
+.authoring-shell .authoring-tools .forge-panel-header {background:#e5ebe4;border-bottom:1px solid #aebfb8}
+.authoring-shell .authoring-tools .authoring-panel > h2 {
+  font:600 21px/1.25 Georgia,serif; color:var(--sea); margin:4px 0 12px;
+}
+.authoring-shell .authoring-tools .authoring-panel > details > summary {
+  padding:8px 4px; font-weight:600; color:var(--studio-action);
+}
+.authoring-shell .authoring-tools .authoring-panel > details[open] > summary {
+  background:var(--studio-selection-fill); border-left:3px solid var(--studio-action); padding-left:8px;
+}
+.authoring-shell .authoring-body .authoring-view {border-color:var(--sea)}
+.authoring-shell .authoring-tools .authoring-main-tabs {
+  background:var(--night); gap:5px; padding:6px; border-top:1px solid #54737b;
+}
+.authoring-shell .authoring-tools .authoring-main-tabs button {
+  font:600 13px/1.2 "Segoe UI",sans-serif; color:#e7f0ed; min-width:clamp(76px,6.6vw,124px);
+  background:transparent; min-height:56px; padding:5px 9px; border:1px solid transparent;
+}
+.authoring-shell .authoring-tools .authoring-main-tabs button:disabled {color:#b4c6ca;opacity:.82}
+.authoring-shell .authoring-tools .authoring-main-tabs button:hover:enabled:not([aria-current="page"]) {
+  color:white; background:var(--sea); border-color:#819994;
+}
+.authoring-shell .authoring-tools .authoring-main-tabs button[aria-current="page"],
+.authoring-shell .authoring-tools .authoring-main-tabs button[aria-current="page"]:hover:enabled {
+  border:1px solid #c8a05d; color:var(--brass); background:#263f45; box-shadow:inset 0 -3px var(--brass);
+}
+.authoring-shell .authoring-tools .authoring-main-tabs button:focus-visible {outline:2px solid var(--brass);outline-offset:1px}
+.authoring-shell .authoring-tools .authoring-main-tabs button .authoring-tool-icon {width:23px;height:23px;stroke:currentColor}
+.authoring-shell .forge-document-heading {background:#e5ebe4}
+.authoring-shell .forge-document-heading h2 {font-family:Georgia,serif}
+.authoring-shell .game-interface-editor > summary:focus {outline:2px solid var(--studio-action); outline-offset:-2px}
+.authoring-shell .game-interface-editor {scroll-margin-top:70px}
+/* Keep commands, status and keyboard navigation. Restore both docks in place. */
+.authoring-shell .authoring-body:has(.forge-focus-map[aria-pressed=true]:not([hidden])) {
+  grid-template-columns:minmax(0,1fr);
+}
+.authoring-shell .authoring-body:has(.forge-focus-map[aria-pressed=true]:not([hidden])) :is(.authoring-scene-tree,.forge-topic-window,.gold-library) {display:none!important}
+.authoring-shell .authoring-body:has(.forge-focus-map[aria-pressed=true]:not([hidden])) :is(.authoring-view,.forge-event-console) {grid-column:1!important; margin:0!important}
+@media(max-width:1300px){
+  .authoring-shell .authoring-tools .authoring-main-tabs button{padding:4px 7px;min-width:69px}
+  .authoring-shell .authoring-tools .authoring-main-tabs{gap:2px;overflow-x:auto}
+}
+@media(prefers-reduced-motion:no-preference){
+  .authoring-shell .authoring-main-tabs svg {transition:transform .15s ease-out}
+  .authoring-shell .authoring-main-tabs button:enabled:hover svg {transform:translateY(-2px)}
+}
+
+.authoring-shell .authoring-scene-tree:has(.forge-destinations) { display:flex; flex-direction:column; min-width:0; }
+.authoring-shell .authoring-scene-tree > * { flex:none; }
+.authoring-shell .authoring-scene-tree > h2:first-child {order:-2}
+.authoring-shell .authoring-scene-tree > nav:has(.forge-destinations) {order:-1}
+.authoring-shell .authoring-tools .forge-destinations button {overflow-wrap:anywhere}
+
+/* The numbered slots echo Ctrl+Shift+1…8. Keep the tool names visible. */
+@media(min-width:1350px){
+  .authoring-shell .authoring-tools .authoring-main-tabs {
+    counter-reset:slot; border-top:0; align-items:center;
+  }
+  .authoring-shell .authoring-tools .authoring-main-tabs button {
+    position:relative; counter-increment:slot;
+    background:#18333d; border:1px solid #36515b;
+  }
+  .authoring-shell .authoring-tools .authoring-main-tabs button::before {
+    content:counter(slot); position:absolute; top:4px; left:7px; color:#b5c8ca;
+    font:600 11px/1.3 "Segoe UI",sans-serif;
+  }
+  .authoring-shell .authoring-tools .authoring-main-tabs button[aria-current="page"]::before {color:var(--brass)}
+}
+@media(min-width:1100px){
+  .authoring-shell .authoring-body:has(.forge-focus-map[aria-pressed=true]:not([hidden])) {
+    padding-bottom:0;
+  }
+  .authoring-shell .authoring-body:has(.forge-focus-map[aria-pressed=true]:not([hidden])) .authoring-main-tabs {
+    bottom:46px; background:#122831f5; border:1px solid #b59866; border-radius:12px;
+    box-shadow:0 6px 20px #06141d47;
+  }
+}
+
+}
+/* Keep both presentations in one session, including history and drafts. */
+.authoring-shell .authoring-tools .forge-creation-tools[hidden] {display:none}
+.authoring-shell .authoring-tools .forge-switch-presentation {
+  position:static; width:100%; min-height:32px; padding:5px 8px; margin:4px 0 8px;
+  font:13px "Segoe UI",sans-serif; background:transparent; color:var(--studio-action,#145963);
+  border:1px solid var(--studio-boundary,#79837e); border-radius:5px;
+}
+.authoring-shell .authoring-tools .forge-switch-presentation:hover {background:#d6eae6}
+.authoring-shell .authoring-tools .forge-delivery {
+  padding:0; margin:0; background:var(--studio-paper); border:1px solid var(--studio-divider); border-radius:6px;
+}
+.authoring-shell .authoring-tools .forge-delivery summary {padding:8px; color:var(--studio-action); font-weight:600}
+.authoring-shell .authoring-tools .forge-delivery p {font:13px/1.4 "Segoe UI",sans-serif; margin:5px 9px; overflow-wrap:anywhere}
+.authoring-shell .authoring-tools .forge-delivery button {
+  display:block; text-align:left; width:calc(100% - 12px); padding:7px; margin:5px 6px;
+  color:var(--studio-action); background:var(--studio-surface); border:1px solid var(--studio-divider); border-radius:4px;
+}
+.authoring-shell .authoring-tools .forge-delivery button:enabled:hover {background:var(--studio-selection-fill)}
+.authoring-shell:has(.forge-switch-presentation[aria-pressed="true"]) :is(.forge-focus-map,.actor-desk,.story-desk) {display:none}
+.authoring-shell:has(.forge-switch-presentation[aria-pressed="true"]) {
+  --studio-action:#145963; --studio-surface:#f4f1e9; --studio-paper:#fffdf7;
+  --studio-selection-fill:#d6eae6; --studio-boundary:#79837e;
+}
+
+/* N32 · Keep actor navigation inside the gameplay document. */
+.authoring-shell .actor-desk {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px;
+  padding:12px 16px; border-inline-start:3px solid var(--studio-action);
+  background:var(--studio-surface); color:var(--studio-ink);
+}
+.authoring-shell .actor-desk label { display:grid; gap:5px; flex:0 1 320px; min-width:0 }
+.authoring-shell .actor-desk select { width:100%; min-width:0 }
+.authoring-shell .actor-desk [role=status] { flex:1 1 220px; overflow-wrap:anywhere; font-size:14px }
+.authoring-shell :is(.actor-desk,.story-desk,.economy-desk) nav { position:static; transform:none; width:100%; min-width:0; z-index:auto; padding:0; border:0; background:transparent; box-shadow:none; flex:1 0 100%; display:flex; flex-wrap:wrap; gap:6px }
+.authoring-shell :is(.actor-desk,.story-desk,.economy-desk) nav button { width:auto; flex:0 0 auto; text-align:center; min-height:34px; padding:5px 10px; background:var(--studio-paper); color:var(--studio-action); border:1px solid var(--studio-boundary); border-radius:5px }
+.authoring-shell :is(.actor-desk,.story-desk,.economy-desk) button[hidden] {display:none}
+.authoring-shell :is(.actor-desk,.story-desk,.economy-desk) button:is(:hover,:focus-visible) {background:var(--studio-selection-fill)}
+.authoring-shell .gameplay-document-content:not([data-gameplay-view="gameplay"]) .actor-desk {display:none}
+
+/* N33 · Document navigation stays outside the 3D viewport. */
+.authoring-shell .story-desk {
+  padding:10px 16px; background:var(--studio-surface); color:var(--studio-ink);
+  border-inline-start:3px solid var(--studio-action); min-width:0;
+}
+.authoring-shell .story-desk nav {align-items:center}
+.authoring-shell .story-desk strong {padding-inline-end:8px}
+.authoring-shell .story-desk details {margin-top:8px}
+.authoring-shell .story-desk ul {list-style:none; margin:4px 0; padding:0}
+.authoring-shell .story-desk li button {text-align:left; white-space:normal; overflow-wrap:anywhere; max-width:100%}
+
+/* N34 · The catalogue and its editors share the same selection. */
+.authoring-shell .economy-desk {
+  display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center;
+  border-inline-start:3px solid var(--studio-action);
+  background:var(--studio-surface); color:var(--studio-ink); padding:14px 16px;
+}
+.authoring-shell .economy-desk h3 {flex:1 0 100%; margin:0; scroll-margin-block-start:12px}
+.authoring-shell .economy-desk label {display:grid; gap:5px; flex:0 1 320px; min-width:0}
+.authoring-shell .economy-desk select {width:100%; min-width:0}
+.authoring-shell .economy-desk [role=status] {flex:1 1 240px; overflow-wrap:anywhere}
+.authoring-shell .economy-desk details {flex:1 0 100%; min-width:0; overflow-wrap:anywhere}
+.authoring-shell .economy-desk ul {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:8px; padding:0; list-style:none; margin:8px 0}
+.authoring-shell .economy-desk li {padding:8px 12px; background:var(--studio-paper); border-radius:5px}
+.authoring-shell .forge-destinations button:last-child:nth-child(odd) {grid-column:1 / -1}

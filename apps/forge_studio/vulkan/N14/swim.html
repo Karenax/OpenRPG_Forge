@@ -1,0 +1,44 @@
+<style>
+#lab11 #pool14{width:100%;margin-bottom:5px}
+#lab11 #swim14{margin-top:8px}
+#lab11 #swim14 button[aria-pressed=true]{color:var(--ink);background:var(--gold)}
+#lab11 #state14{display:block;color:#dcece8;text-align:left;line-height:1.55}
+#lab11 #swim14 .actions11{gap:4px}
+#lab11 #swim14 button{padding-inline:6px;min-height:34px}
+</style>
+<button id="pool14" class="soft">Placer en eau profonde</button>
+<section id="swim14" hidden>
+<h3>Nage en surface</h3>
+<output id="state14"></output>
+<div class="actions11" role="group" aria-label="Déplacement">
+<button class="soft" data-swim="float">Flotter</button><button class="soft" data-swim="shore">Rejoindre la rive</button>
+</div>
+<div class="actions11" role="group" aria-label="Cap de nage">
+<button class="soft" data-swim="north">Nord</button><button class="soft" data-swim="east">Est</button><button class="soft" data-swim="south">Sud</button><button class="soft" data-swim="west">Ouest</button>
+</div>
+</section>
+<script>
+$('push13').after($('pool14'));
+$('contact13').after($('swim14'));
+$('pool14').onclick=()=>edit('pool14 '+Number($('follow11').checked));
+const caps14=Array.from($('swim14').querySelectorAll('[data-swim]'));
+for(const button of caps14)button.onclick=()=>edit('swim14 '+button.dataset.swim);
+const previous14=report11;
+report11=function(info){
+ previous14(info);
+ const a=info.effect,s=a?.swim,free=!!a?.stand;
+ $('pool14').hidden=free;
+ $('pool14').disabled=$('push13').disabled;
+ $('swim14').hidden=!free;
+ $('cross11').closest('article').hidden=free;
+ if(!free||!s)return;
+ $('contact13').hidden=true;
+ $('state14').textContent=(info.paused?'En pause':s.landed?'Rive atteinte':s.afloat?(s.moving?'Nage en cours':'En flottaison'):s.depth<0.01?'Marche à pied':'Marche dans l’eau')+' · '+fmt11(s.depth,2)+' m de profondeur';
+ $('state14').textContent+=' · Courant '+fmt11(a.speed,2)+' m/s';
+ for(const b of caps14){
+  b.disabled=info.paused;
+  b.setAttribute('aria-pressed',String(b.dataset.swim===s.command));
+ }
+};
+report11(stats11)
+</script></html>

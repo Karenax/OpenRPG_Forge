@@ -49,7 +49,7 @@ fn CharacterCreationControls(
             .map(|e| e.to_string())
     };
     view! {
-        <details class="creator-configuration">
+        <details class="creator-configuration" id="actor-creation">
             <summary>"Création du personnage"</summary>
             <super::draft::DraftNotice notice=notice/>
             <fieldset disabled=move || busy.get() || document().is_none() || state.get().is_some_and(|s|s.playtest_hash.is_some())>

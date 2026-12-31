@@ -5,6 +5,7 @@ use forge_project::authoring::{
     workspace::{WorkspaceHostRequest, WorkspaceHostState},
 };
 use leptos::prelude::*;
+pub(crate) mod adoption;
 mod create;
 mod history;
 mod recent;
@@ -21,6 +22,7 @@ pub fn ModuleBrowser(
     preview_pending: Signal<bool>,
     refresh: RwSignal<u64>,
     on_open: Callback<forge_core::AreaId>,
+    on_independent: Callback<forge_core::AreaId>,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let drafts = expect_context::<crate::authoring_controls::DraftRegistry>();
@@ -144,7 +146,7 @@ pub fn ModuleBrowser(
     };
     view! {
         <div class="module-map-browser" aria-busy=move || busy.get().to_string()>
-            <create::CreateControls state=state busy=busy error=error authoring=authoring host_busy=host_busy preview_pending=preview_pending selected=selected/>
+            <create::CreateControls on_independent=on_independent state=state busy=busy error=error authoring=authoring host_busy=host_busy preview_pending=preview_pending selected=selected/>
             <recent::RecentControls state=state/>
             <recovery::RecoveryControls state=recovery_state send=recover/>
             <label>"Module"

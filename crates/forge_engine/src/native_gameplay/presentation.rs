@@ -376,8 +376,11 @@ pub(super) fn spawn(
             ScrollPosition::default(),
         ))
         .with_children(|panel| {
-            nautical::chrome::surround(panel, false)
-                .insert((PanelLining, nautical::part("trim-panel")));
+            nautical::chrome::surround(panel, false).insert((
+                PanelLining,
+                nautical::part("trim-panel"),
+                bevy::ui::IgnoreScroll(bevy::math::BVec2::TRUE),
+            ));
             panel.spawn((
                 PanelHelp,
                 nautical::part("back-help"),
@@ -848,11 +851,13 @@ impl PanelControls<'_, '_> {
         let Ok((children, layout, transform, mut scroll)) = self.panel.single_mut() else {
             return None;
         };
-        if let Some(nav) = self.nav.as_deref_mut()
-            && nav.reset_scroll
-        {
+        let reset_scroll = self
+            .nav
+            .as_deref_mut()
+            .is_some_and(|nav| std::mem::take(&mut nav.reset_scroll));
+        if reset_scroll {
             scroll.y = 0.0;
-            nav.reset_scroll = false;
+            focus.revealed = None;
         }
         let mut order = Vec::new();
         for child in children.iter() {
@@ -934,7 +939,8 @@ impl PanelControls<'_, '_> {
         }
         if clicked.is_some() {
             focus.revealed = Some(*entity);
-        } else if focus.revealed != Some(*entity)
+        } else if !reset_scroll
+            && focus.revealed != Some(*entity)
             && let Ok((_, _, _, _, button, button_transform, _)) = self.buttons.get(*entity)
             && button.size().y > 0.0
             && layout.size().y > 0.0
@@ -1382,6 +1388,7 @@ fn panel_feedback(
     let message = match notice {
         "action refused: target out of range" => label("action.too_far"),
         "action refused: target is occluded" => label("action.occluded"),
+        "action refused: party combat: rest cannot start here" => label("action.rest_unavailable"),
         _ => notice.to_owned(),
     };
     if latest.is_empty() {
@@ -1649,7 +1656,7 @@ fn flanks(page: Page) -> bool {
 )]
 fn place_panel(
     ui: Res<NativeGameplayUi>,
-    mut panels: Query<(&mut Node, &mut BackgroundColor), With<Panel>>,
+    mut panels: Query<(&mut Node, &mut BackgroundColor, &mut ScrollPosition), With<Panel>>,
     mut linings: Query<&mut nautical::chrome::MarineFrame, With<PanelLining>>,
     mut headings: Query<&mut Node, (With<PanelHelp>, Without<Panel>)>,
     menus: Option<Res<NativeMenuRequest>>,
@@ -1683,7 +1690,10 @@ fn place_panel(
     let shop = page == Page::Merchant;
     let spread =
         shop || flanks(page) || matches!(page, Page::Bag | Page::Journal | Page::Spellbook);
-    for (mut node, mut backdrop) in &mut panels {
+    for (mut node, mut backdrop, mut scroll) in &mut panels {
+        // The next layout must start at the top even if the previous menu
+        // revealed a deeply nested choice immediately before the transition.
+        scroll.y = 0.;
         node.padding = UiRect::all(px(if spread { 0. } else { 38. }));
         node.border = UiRect::all(px(if spread { 0. } else { 1. }));
         for mut lining in &mut linings {
@@ -3313,6 +3323,11 @@ fn an_old_action_receipt_cannot_contradict_a_later_refusal_or_save() {
             "action refused: target is occluded",
             "Un obstacle bloque l’accès.",
             "An obstacle blocks the way.",
+        ),
+        (
+            "action refused: party combat: rest cannot start here",
+            "Impossible de camper ici. Éloignez-vous des ennemis puis réessayez.",
+            "You can’t camp here. Move away from enemies and try again.",
         ),
     ] {
         runtime.report_interaction_error(diagnostic.into());

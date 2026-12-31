@@ -1029,6 +1029,7 @@ pub(super) fn register(app: &mut App) {
     super::source_graph_placement::register(app);
     super::source_decal_placement::register(app);
     app.add_plugins(forge_engine::ManualPlacementCollisionPlugin);
+    super::foliage::install(app);
     app.add_systems(PostUpdate, physics_status::report_status);
     app.add_systems(
         PostUpdate,
@@ -1552,6 +1553,7 @@ async fn prepare_geometry(
                     .await
                     .map_err(|e| format!("Catalogue : {kit_error}; Modèle installé : {e}"))?,
             };
+            let bytes = super::foliage::web(bytes)?;
             let kind = classify_carrier(&bytes)?;
             let layout = layout_for_carrier(kind, layout);
             if kind.uses_source_route()

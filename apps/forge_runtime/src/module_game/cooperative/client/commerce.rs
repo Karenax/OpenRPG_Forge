@@ -222,6 +222,8 @@ struct Waiting {
 
 pub(super) struct Commerce {
     catalog: PartyCatalog,
+    proposal: Option<forge_gameplay::ScreenDesign>,
+    offers: Option<forge_gameplay::ScreenDesign>,
     view: Option<PartyView>,
     screen: Option<Screen>,
     page: u32,
@@ -235,6 +237,14 @@ impl Commerce {
     pub(super) fn new(document: &GameplayDocument) -> Self {
         Self {
             catalog: PartyCatalog::new(document),
+            proposal: document
+                .game_interface()
+                .and_then(|ui| ui.screen(30))
+                .cloned(),
+            offers: document
+                .game_interface()
+                .and_then(|ui| ui.screen(31))
+                .cloned(),
             view: None,
             screen: None,
             page: 0,
@@ -927,6 +937,13 @@ impl Commerce {
         body.push_str("Le serveur revérifie les stocks et les capacités à l’acceptation.\n");
     }
 
+    fn design(&self) -> Option<&forge_gameplay::ScreenDesign> {
+        match self.screen.as_ref()? {
+            Screen::Offers { .. } | Screen::ConfirmOffer { .. } => self.offers.as_ref(),
+            _ => self.proposal.as_ref(),
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "The proposal and reception recaps are kept beside their keyboard state machine."
@@ -1195,11 +1212,12 @@ impl Commerce {
             }
             body.push_str(&self.status);
         }
-        let title = if context.is_empty() {
-            "Commerce".to_owned()
-        } else {
-            format!("Commerce{context}")
-        };
+        let heading = self
+            .design()
+            .map(|d| d.title.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Commerce");
+        let title = format!("{heading}{context}");
         let controls = if self.waiting.is_some() {
             "Envoi en cours · Échap Fermer".to_owned()
         } else {
@@ -1275,7 +1293,7 @@ fn push_confirm(body: &mut String, confirm: bool) {
 pub(super) fn render_commerce(
     client: Res<Client>,
     mut menu: Query<&mut Visibility, With<CommercePanel>>,
-    mut labels: Query<(&CommerceLine, &mut Text)>,
+    mut labels: Query<(&CommerceLine, &mut Text, &mut TextColor)>,
 ) {
     let Ok(mut visibility) = menu.single_mut() else {
         return;
@@ -1287,9 +1305,21 @@ pub(super) fn render_commerce(
         return;
     }
     let (title, body, controls) = client.commerce.display();
-    for (line, mut label) in &mut labels {
+    for (line, mut label, mut color) in &mut labels {
         let value = match line {
-            CommerceLine::Title => &title,
+            CommerceLine::Title => {
+                let accent = client.commerce.design().map_or_else(
+                    || Color::srgb(1.0, 0.85, 0.58),
+                    |design| {
+                        let [r, g, b] = design.accent;
+                        Color::srgb_u8(r, g, b)
+                    },
+                );
+                if color.0 != accent {
+                    color.0 = accent;
+                }
+                &title
+            }
             CommerceLine::Body => &body,
             CommerceLine::Controls => &controls,
         };

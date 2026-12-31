@@ -28,6 +28,7 @@ mod solo;
 mod source_terrain;
 mod species;
 mod streamed;
+pub mod studio;
 mod temporal;
 mod water;
 

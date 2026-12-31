@@ -43,6 +43,20 @@ pub struct SceneMood {
 }
 
 impl SceneMood {
+    /// The fixed daylight meter otherwise loses all surface detail near the
+    /// horizon. Fade in the terrain preview's diffuse night sky through dusk.
+    fn twilight(&self) -> f32 {
+        self.solar.map_or(0.0, |frame| {
+            let altitude = frame.sun.as_vec3().y;
+            let x = ((0.09 - altitude) / 0.1).clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        })
+    }
+
+    pub(crate) fn exposure_offset(&self) -> f32 {
+        self.settings.map_or(0.0, exposure_offset)
+    }
+
     /// Only accepted heads reach the host. Geometry uses the same dimensions,
     /// rotation and doorway override as the building projection.
     pub fn from_head(head: &ZoneAuthoringHead) -> Result<Self, String> {
@@ -150,7 +164,9 @@ pub fn install(app: &mut App, mood: SceneMood) {
     app.insert_resource(mood)
         .add_systems(
             PostUpdate,
-            sun.before(bevy::transform::TransformSystems::Propagate),
+            (sun, terrain_daylight, terrain_horizon)
+                .chain()
+                .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
             PostUpdate,
@@ -158,6 +174,184 @@ pub fn install(app: &mut App, mood: SceneMood) {
                 .in_set(ApplySceneLook)
                 .after(bevy::transform::TransformSystems::Propagate),
         );
+}
+
+/// Default camera tint outside an authored scene. The terrain daylight system
+/// only owns this fallback, never an acquired sky or a custom inspection light.
+pub(crate) fn terrain_camera_ambient() -> AmbientLight {
+    AmbientLight {
+        color: Color::srgb(0.48, 0.58, 0.72),
+        brightness: 95.0,
+        ..default()
+    }
+}
+
+/// 55 klx direct sunlight at noon, metered for a neutral outdoor scene.
+pub const TERRAIN_DAYLIGHT_EV100: f32 = 13.8;
+
+#[derive(Component)]
+struct SkyFill {
+    original: Option<AmbientLight>,
+    applied: AmbientLight,
+}
+
+fn same_ambient(a: &AmbientLight, b: &AmbientLight) -> bool {
+    a.brightness.to_bits() == b.brightness.to_bits()
+        && a.color == b.color
+        && a.affects_lightmapped_meshes == b.affects_lightmapped_meshes
+}
+
+type TerrainCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static AmbientLight>,
+        Option<&'static SkyFill>,
+        &'static mut Exposure,
+        Has<AutoExposure>,
+        Has<BaselineCamera>,
+    ),
+    (
+        SceneCameraFilter,
+        Without<crate::source_refraction::CaptureCamera>,
+    ),
+>;
+
+type TerrainSuns<'w, 's> = Query<
+    'w,
+    's,
+    &'static DirectionalLight,
+    Or<(
+        With<crate::visual_valley::VisualValleySun>,
+        With<InspectionSun>,
+    )>,
+>;
+
+#[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
+fn terrain_daylight(
+    mut commands: Commands,
+    mood: Res<SceneMood>,
+    host: Option<Res<Status>>,
+    suns: TerrainSuns<'_, '_>,
+    mut views: TerrainCameras<'_, '_>,
+) {
+    // The projected sun already accounts for time, cloud cover and mist.
+    // Approximate a diffuse sky of 25% of direct irradiance. Bevy's ambient
+    // input is radiance in cd/m², not the directional illuminance in lux.
+    let key = suns.single().ok().filter(|_| host.is_none());
+    for (entity, current, previous, mut exposure, auto, authored) in &mut views {
+        let mut view = commands.entity(entity);
+        let owned = previous.filter(|fill| current.is_some_and(|v| same_ambient(v, &fill.applied)));
+        // A temporary work light can replace, then restore, our exact value.
+        // Keep its ownership record while the inspection override is active.
+        let Some(sun) = key else {
+            if let Some(fill) = owned {
+                if let Some(original) = &fill.original {
+                    view.insert(original.clone());
+                } else {
+                    view.remove::<AmbientLight>();
+                }
+                view.remove::<SkyFill>();
+            }
+            continue;
+        };
+        if !auto && !authored && exposure.ev100.to_bits() == Exposure::default().ev100.to_bits() {
+            exposure.ev100 = TERRAIN_DAYLIGHT_EV100;
+        }
+        if owned.is_none() && current.is_some_and(|v| !same_ambient(v, &terrain_camera_ambient())) {
+            continue;
+        }
+        let applied = terrain_fill(sun, &mood);
+        if current.is_some_and(|v| same_ambient(v, &applied)) {
+            continue;
+        }
+        let original = owned.map_or_else(|| current.cloned(), |fill| fill.original.clone());
+        view.insert((applied.clone(), SkyFill { original, applied }));
+    }
+}
+
+fn terrain_fill(sun: &DirectionalLight, mood: &SceneMood) -> AmbientLight {
+    let dusk = mood.twilight();
+    let weather = match mood.settings.map(|value| value.weather) {
+        Some(Weather::Mist) => 0.78,
+        Some(Weather::Overcast) => 0.65,
+        _ => 1.0,
+    };
+    // These are artistic fill values for the procedural sky at the fixed
+    // terrain meter. Do not amplify the authored sun or the interior lamps.
+    let diffuse = sun.illuminance * 0.25 / std::f32::consts::PI;
+    AmbientLight {
+        color: Color::srgb(0.82 - 0.33 * dusk, 0.89 - 0.21 * dusk, 1.0),
+        brightness: diffuse.max(680.0 * dusk * weather),
+        ..default()
+    }
+}
+
+#[derive(Component)]
+struct NightHorizon(Color);
+
+type TerrainBackdrop<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Camera,
+        Option<&'static NightHorizon>,
+        Option<&'static AmbientLight>,
+        Option<&'static SkyFill>,
+    ),
+    (
+        SceneCameraFilter,
+        Without<crate::source_refraction::CaptureCamera>,
+    ),
+>;
+
+/// Only replace the default backdrop of a camera using our procedural fill.
+/// Never replace an authored clear colour or clear an overlaid camera.
+#[allow(clippy::needless_pass_by_value, reason = "Bevy system parameters")]
+fn terrain_horizon(
+    mut commands: Commands,
+    mood: Res<SceneMood>,
+    clear: Option<Res<ClearColor>>,
+    mut views: TerrainBackdrop,
+) {
+    use bevy::camera::ClearColorConfig;
+    let dusk = mood.twilight();
+    for (entity, mut camera, previous, current, fill) in &mut views {
+        let ours = matches!((camera.clear_color, previous),
+            (ClearColorConfig::Custom(c), Some(previous)) if c == previous.0);
+        let procedural = current
+            .zip(fill)
+            .is_some_and(|(light, sky)| same_ambient(light, &sky.applied));
+        if !procedural
+            || dusk <= 0.0
+            || !(ours || matches!(camera.clear_color, ClearColorConfig::Default))
+        {
+            if ours {
+                camera.clear_color = ClearColorConfig::Default;
+            }
+            if previous.is_some() {
+                commands.entity(entity).remove::<NightHorizon>();
+            }
+            continue;
+        }
+        let base = clear
+            .as_deref()
+            .map_or_else(ClearColor::default, Clone::clone)
+            .0
+            .to_srgba();
+        let color = Color::srgba(
+            base.red + (0.075 - base.red) * dusk,
+            base.green + (0.125 - base.green) * dusk,
+            base.blue + (0.205 - base.blue) * dusk,
+            base.alpha,
+        );
+        if !ours || previous.is_none_or(|v| v.0 != color) {
+            camera.clear_color = ClearColorConfig::Custom(color);
+            commands.entity(entity).insert(NightHorizon(color));
+        }
+    }
 }
 
 type Suns<'w, 's> = Query<
@@ -243,8 +437,7 @@ pub(crate) fn grade_offset(world: &World, auto: bool) -> f32 {
     if auto {
         world
             .get_resource::<SceneMood>()
-            .and_then(|v| v.settings)
-            .map_or(0.0, exposure_offset)
+            .map_or(0.0, SceneMood::exposure_offset)
     } else {
         0.0
     }

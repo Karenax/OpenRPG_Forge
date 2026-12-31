@@ -1,0 +1,52 @@
+<style>
+#civil9 #arrival10,#civil9 #bank10 {max-width:60%;text-overflow:ellipsis}
+#civil9 #arrival10:disabled,#civil9 #drop9:disabled{opacity:.7}
+#civil9 .rule9{line-height:1.35}
+</style>
+<label id="shore10" hidden>Forme<select id="bank10"><option value="free">Contour libre</option><option value="oval">Ovale</option></select></label>
+<label id="to10" hidden>Raccorder à<select id="arrival10"></select></label>
+<script>
+$('width9').parentElement.before($('shore10'));
+$('drop9').parentElement.before($('to10'));
+const old10={refresh9,form9,setPoint9};
+form9=function(){
+ const s=old10.form9();if(!s)return;
+ const d=state.draft9, f=JSON.parse(s);
+ f.free=d.kind==='lake'&&$('bank10').value==='free';
+ f.outlet=d.kind==='river'&&$('arrival10').value||null;
+ return JSON.stringify(f)
+};
+setPoint9=function(i){
+ old10.setPoint9(i);
+ const d=state.draft9;
+ if(d?.form.free&&d.points.length>=3)$('split9').disabled=false
+};
+refresh9=function(){
+ old10.refresh9();
+ const d=state.draft9;
+ if(!d||mode!=='works')return;
+ const river=d.kind==='river',lake=d.kind==='lake',bridge=d.kind==='bridge';
+ $('shore10').hidden=!lake;
+ $('bank10').value=d.form.free?'free':'oval';
+ $('bank10').disabled=d.points.length>2;
+ $('width9').parentElement.hidden=d.form.free;
+ const to=$('arrival10');
+ to.replaceChildren(new Option('Arrivée libre',''));
+ for(const [id,type,name] of state.works9){
+  if(id!==d.id&&(type==='river'||type==='lake'))to.add(new Option(name,id))
+ }
+ $('to10').hidden=!river||to.options.length<2;
+ to.value=d.form.outlet||'';
+ $('drop9').disabled=!!d.form.outlet;
+ $('split9').hidden=lake&&!d.form.free;
+ if(d.form.free){
+  $('tips9').textContent='Dessinez la rive avec au moins trois points. Le contour se ferme automatiquement.';
+  $('length9').value='Tour · '+$('length9').value;
+  $('apply9').disabled=d.points.length<3
+ }
+ if(bridge)$('tips9').textContent='Tracez le pont d’une rive à l’autre. Ajoutez des points pour courber le tablier.';
+ if(river)$('tips9').textContent=d.form.outlet?'L’arrivée rejoint le tracé choisi. La descente suit son niveau.':'Tracez vers l’aval.'+(to.options.length>1?' Choisissez un tracé pour y poser l’arrivée.':' La source et l’arrivée s’affinent aux extrémités.');
+ setPoint9(current9)
+};
+$('bank10').onchange=$('arrival10').onchange=()=>order9('change9');
+</script></html>

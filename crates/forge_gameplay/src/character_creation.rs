@@ -7,6 +7,37 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 mod tests;
 
+// Tagged editing commands buffer JSON keys as strings before the profile is
+// decoded. Read the same decimal keys in direct and buffered documents.
+fn thresholds<'de, D, V>(deserializer: D) -> Result<BTreeMap<u32, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Thresholds<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for Thresholds<V> {
+        type Value = BTreeMap<u32, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("numeric progression thresholds")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut values = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                let score = key.parse::<u32>().map_err(M::Error::custom)?;
+                if key != score.to_string() || values.contains_key(&score) {
+                    return Err(M::Error::custom(
+                        "invalid or duplicate progression threshold",
+                    ));
+                }
+                values.insert(score, map.next_value()?);
+            }
+            Ok(values)
+        }
+    }
+    deserializer.deserialize_map(Thresholds(std::marker::PhantomData))
+}
+
 fn refused(message: &str) -> GameplayError {
     GameplayError::ActionRefused(message.into())
 }
@@ -32,8 +63,10 @@ pub struct CharacterCreationProfile {
     pub initial_talent_points: u32,
     pub initial_milestones: u32,
     /// Requirements keyed by the score reached, not by a display label.
+    #[serde(deserialize_with = "thresholds")]
     pub practice: BTreeMap<u32, PracticeStep>,
     /// Milestone threshold to rewards, applied once when crossed.
+    #[serde(deserialize_with = "thresholds")]
     pub level_rewards: BTreeMap<u32, LevelReward>,
     /// Explicit author-selected, unique situations with a meaningful learning result.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -84,6 +117,7 @@ pub struct SkillRule {
     pub family: String,
     pub attributes: BTreeSet<String>,
     /// Threshold to stable automatic-acquisition identifier.
+    #[serde(deserialize_with = "thresholds")]
     pub acquisitions: BTreeMap<u32, String>,
 }
 

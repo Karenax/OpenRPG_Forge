@@ -1,4 +1,15 @@
 fn main() {
+    // The historical native renderer is composed of cumulative editing layers.
+    // Enable those switches only for the Windows viewport build.
+    if cfg!(feature = "vulkan") && std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        for layer in [
+            "edit", "catalog", "atelier", "scene", "batch", "land", "works", "curves",
+            "simulation", "flood", "current", "swim", "dry", "detour", "studio24",
+        ] {
+            println!("cargo:rustc-check-cfg=cfg({layer})");
+            println!("cargo:rustc-cfg={layer}");
+        }
+    }
     #[cfg(feature = "desktop")]
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
         let app_manifest = tauri_build::AppManifest::new().commands(&[
@@ -19,6 +30,7 @@ fn main() {
             "read_asset_model",
             "read_asset_physics",
             "read_asset_particles",
+            "edit_vulkan",
             "launch_native_game",
             "launch_exported_module",
             "native_game_running",

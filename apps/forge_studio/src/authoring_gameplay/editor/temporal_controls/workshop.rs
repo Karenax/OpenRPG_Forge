@@ -55,7 +55,7 @@ pub(super) fn WorkshopControls(
     let difficulty = RwSignal::new("0".to_owned());
     let skill = RwSignal::new(String::new());
     view! {
-        <h4>"Marchand"</h4>
+        <h4 id="economy-vendor" tabindex="-1">"Marchand"</h4>
         <WorkshopPreview state=state/>
         <label>"Vendeur"<select prop:value=move || vendor.get() on:change=move |e|vendor.set(event_target_value(&e))><option value="">"Choisir"</option>{move || document(state).map(|d| d.actors.into_iter().map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}</select></label>
         <label>"Objet vendu"<select prop:value=move || item.get() on:change=move |e|item.set(event_target_value(&e))><option value="">"Choisir"</option>{move || document(state).map(|d| d.items.into_iter().map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}</select></label>
@@ -80,7 +80,7 @@ pub(super) fn WorkshopControls(
             shop.offers.push(ShopOffer { item, currency, unit_price: integer(&price.get_untracked(), "Prix")?, buyback_price: (buyback > 0).then_some(buyback) });
             *source = source.with_simulation_definition(Some(simulation)).map_err(|error| error.to_string())?; Ok(())
         }))>"Examiner l’offre"</button>
-        <h4>"Propriété à découvrir"</h4>
+        <h4 id="economy-alchemy" tabindex="-1">"Propriété à découvrir"</h4>
         <label>"Nom"<input prop:value=move ||property_name.get() on:input=move |e|property_name.set(event_target_value(&e))/></label>
         <label>"Description"<input prop:value=move ||property_description.get() on:input=move |e|property_description.set(event_target_value(&e))/></label>
         <button type="button" on:click=move |_|send.run(edit(state.get_untracked(), move |_, source| {
@@ -90,7 +90,7 @@ pub(super) fn WorkshopControls(
             simulation.workshop.get_or_insert_with(catalog).properties.insert(key, property);
             *source = source.with_simulation_definition(Some(simulation)).map_err(|error| error.to_string())?; Ok(())
         }))>"Examiner la propriété"</button>
-        <h4>"Recette d’atelier"</h4>
+        <h4 id="economy-recipe" tabindex="-1">"Recette d’atelier"</h4>
         {move || document(state).and_then(|d| d.simulation).and_then(|s| s.workshop).and_then(|w| {
             let cycles = w.cyclic_recipes();
             (!cycles.is_empty()).then(|| format!("Attention : {} recette(s) participent à un cycle de matériaux. Vérifiez les rendements avant utilisation.", cycles.len()))
@@ -152,7 +152,7 @@ fn WorkshopPreview(state: RwSignal<Option<AuthoringState>>) -> impl IntoView {
     let capacity = RwSignal::new("100".to_owned());
     let skill = RwSignal::new("0".to_owned());
     view! {
-        <details><summary>"Simuler sans modifier le jeu"</summary>
+        <details id="economy-preview"><summary>"Simuler sans modifier le jeu"</summary>
             <label>"Vendeur"<select prop:value=move ||vendor.get() on:change=move |e|vendor.set(event_target_value(&e))><option value="">"Choisir"</option>{move || document(state).and_then(|d| d.simulation.clone().and_then(|s|s.workshop).map(|w| (d,w))).map(|(d,w)|w.shops.into_iter().filter_map(|s|d.actor(s.vendor).map(|a|(s.vendor,a.name.clone()))).map(|(id,name)|view!{<option value=id.to_string()>{name}</option>}).collect_view())}</select></label>
             <label>"Objet"<select prop:value=move ||selected_item.get() on:change=move |e|selected_item.set(event_target_value(&e))><option value="">"Choisir"</option>{move || document(state).map(|d|d.items.into_iter().map(|item|view!{<option value=item.id.to_string()>{item.name}</option>}).collect_view())}</select></label>
             <label>"Quantité du lot"<input type="number" min="1" prop:value=move ||quantity.get() on:input=move |e|quantity.set(event_target_value(&e))/></label>

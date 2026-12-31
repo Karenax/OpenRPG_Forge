@@ -22,6 +22,7 @@ mod map_shelf;
 mod model_read_gate;
 pub(crate) mod objects;
 mod placement_controls;
+mod foliage;
 pub(crate) mod placements;
 pub(crate) mod preview;
 mod scene_wind;

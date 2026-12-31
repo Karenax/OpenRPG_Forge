@@ -351,6 +351,53 @@ pub fn start(root: &Path, app_name: &str) -> Result<Child> {
     })
 }
 
+/// Private Windows qualification only. Use normal editor admission and logging.
+/// Never forward browser arguments supplied by the calling environment.
+#[cfg(all(windows, feature = "qualification-radeon"))]
+pub fn start_editor_radeon(root: &Path, luid: &str) -> Result<Child> {
+    let (hi, lo) = luid.split_once(',').ok_or("LUID attendu")?;
+    let hi = hi.parse::<i32>().map_err(|_| "LUID haut invalide")?;
+    let lo = lo.parse::<u32>().map_err(|_| "LUID bas invalide")?;
+    if (hi, lo) == (0, 0) || format!("{hi},{lo}") != luid {
+        return Err("LUID Radeon non canonique".into());
+    }
+    let tmp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .ok_or("Checkout absent")?
+        .join(".build/tmp");
+    let lot = root.parent().ok_or("Dossier privé absent")?;
+    let user = lot.join("user");
+    if lot.parent() != Some(&tmp) || root != lot.join("studio") || user_root()? != user {
+        return Err("Qualification réservée à une installation temporaire du Studio".into());
+    }
+    manifest::safe_chain(root)?;
+    manifest::safe_chain(&user)?;
+    start_with(root, "editor", |mut command| {
+        let state = install::state(root)?;
+        if Path::new(&state.user_root) != user
+            || install::product(root, &state.active)?.schema != manifest::STUDIO_PRODUCT_SCHEMA
+        {
+            return Err("Installation de qualification différente".into());
+        }
+        let profile = user.join("webview-radeon");
+        manifest::safe_chain(&profile)?;
+        command
+            .env("FORGE_WEBVIEW_DATA_ROOT", profile)
+            .env(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                format!("--use-adapter-luid={hi},{lo}"),
+            )
+            .env("FORGE_VERIFY_RADEON", "1")
+            .env("WGPU_BACKEND", "vulkan")
+            .env("WGPU_ADAPTER_NAME", "AMD Radeon RX 7800 XT")
+            .env("WGPU_FORCE_FALLBACK_ADAPTER", "0")
+            .env("VK_LOADER_DRIVERS_SELECT", "*amd*")
+            .spawn()
+            .map_err(|e| format!("Impossible de lancer le Studio : {e}"))
+    })
+}
+
 /// Start only the exact standalone application revision approved by the
 /// installer; the check and native spawn share the delivery lock.
 pub fn start_standalone_pinned(root: &Path, expected: &install::InstalledPack) -> Result<Child> {

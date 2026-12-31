@@ -14,6 +14,7 @@ use leptos::prelude::*;
 
 type Edit = Result<AuthoringRequest, String>;
 
+mod actor_desk;
 mod audio_controls;
 mod blueprint_controls;
 mod cinematic_controls;
@@ -21,11 +22,13 @@ mod container_controls;
 mod creator_controls;
 mod dialogue_controls;
 mod draft;
+mod economy_desk;
 mod faction_controls;
 mod item_controls;
 mod quest_definition_controls;
 mod quest_flow_controls;
 mod script_controls;
+mod story_desk;
 mod temporal_controls;
 mod variable_controls;
 mod variable_value_field;
@@ -377,6 +380,8 @@ pub(crate) fn GameplayEditor(
             <button on:click=move |_|send.run(initialize(state.get_untracked()))>"Activer les règles de jeu dans cette carte"</button>
         </Show>
         <Show when=move ||document().is_some()>
+            <actor_desk::ActorDesk state=state/>
+            <story_desk::StoryDesk state=state/>
             <div class="gameplay-extra-controls"><creator_controls::CreatorControls state=state busy=busy send=send/></div>
             <For each=move ||state.get().and_then(|state|state.document.map(|document|document.area_id))
                 key=|area|*area children=move |_|view! {
@@ -509,19 +514,19 @@ pub(crate) fn GameplayEditor(
                 </details>
             </Show>
             <button on:click=move |_|send.run(remove(state.get_untracked(),&selected.get_untracked()))>"Examiner la suppression de cet élément"</button>
-            <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Actors)><details><summary>"Statistiques du personnage sélectionné"</summary>
+            <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Actors)><details id="actor-stats"><summary>"Statistiques du personnage sélectionné"</summary>
                 <label>"Vitalité maximale"<input type="number" min="1" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Vitalité").to_string() prop:value=move ||vitality.get() on:input=move |e|vitality.set(event_target_value(&e))/></label>
                 <label>"Protection"<input type="number" min="0" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Protection").to_string() prop:value=move ||protection.get() on:input=move |e|protection.set(event_target_value(&e))/></label>
-                <label>"Capacité d’inventaire"<input type="number" min="0" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Capacité d’inventaire").to_string() prop:value=move ||capacity.get() on:input=move |e|capacity.set(event_target_value(&e))/></label>
+                <label>"Capacité d’inventaire"<input id="economy-capacity" type="number" min="0" step="1" aria-describedby="gameplay-field-error" aria-invalid=move ||field_error.get().starts_with("Capacité d’inventaire").to_string() prop:value=move ||capacity.get() on:input=move |e|capacity.set(event_target_value(&e))/></label>
                 <label><input type="checkbox" prop:checked=move ||flees.get() on:change=move |e|flees.set(event_target_checked(&e))/>"Réagit au danger par la fuite"</label>
                 <button on:click=move |_|stats_send.run(retouch_actor(state.get_untracked(),&selected.get_untracked(),&vitality.get_untracked(),&protection.get_untracked(),&capacity.get_untracked(),flees.get_untracked()))>"Examiner les statistiques"</button>
             </details>
-            <details><summary>"Patrouille du personnage sélectionné"</summary>
+            <details id="actor-patrol"><summary>"Patrouille du personnage sélectionné"</summary>
                 <label>"Points dans l’ordre : X Z hauteur du centre (m), un point par ligne. Hauteur facultative = terrain."<textarea aria-label="Points de patrouille" prop:value=move ||patrol.get() on:input=move |event|patrol.set(event_target_value(&event))/></label>
                 <p>"Le personnage suit les points en boucle. Effacer tous les points arrête la patrouille. Les obstacles peuvent rendre un trajet inaccessible."</p>
                 <button on:click=move |_|patrol_send.run(retouch_patrol(state.get_untracked(),&selected.get_untracked(),&patrol.get_untracked()))>"Examiner la patrouille"</button>
             </details></Show>
-            <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Quests)><details><summary>"Quête de récupération"</summary>
+            <Show when=move ||surface_visible(forge_gameplay::CreatorSurface::Quests)><details id="story-create-quest"><summary>"Quête de récupération"</summary>
                 <label>"PNJ donneur"<select prop:value=move ||giver.get() on:change=move |e|giver.set(event_target_value(&e))><option value="">"Choisir"</option>{move ||document().map(|d|d.actors.into_iter().filter(|a|a.dialogue.is_some()).map(|a|view!{<option value=a.id.to_string()>{a.name}</option>}).collect_view())}</select></label>
                 <label>"Objet demandé"<select prop:value=move ||required_item.get() on:change=move |e|required_item.set(event_target_value(&e))><option value="">"Choisir"</option>{move ||document().map(|d|d.items.into_iter().map(|i|view!{<option value=i.id.to_string()>{i.name}</option>}).collect_view())}</select></label>
                 <button on:click=move |_|quest_send.run(quest(state.get_untracked(),&name.get_untracked(),&giver.get_untracked(),&required_item.get_untracked()))>"Examiner la quête et ses réponses"</button>

@@ -187,6 +187,11 @@ fn run() -> Result<()> {
         Some("rollback-plan") if args.len() == 2 => print(&install::prepare_rollback(Path::new(&args[1]))?),
         Some("uninstall") if args.len() == 2 => print(&install::uninstall(Path::new(&args[1]))?),
         Some("uninstall-studio") if args.len() == 2 => print(&install::uninstall_studio(Path::new(&args[1]))?),
+        #[cfg(all(windows, feature = "qualification-radeon"))]
+        Some("launch") if args.len() == 5 && args[2] == "editor" && args[3] == "--qualification-radeon" => {
+            let child = launch::start_editor_radeon(Path::new(&args[1]), &args[4])?;
+            print(&serde_json::json!({"process_id": child.id()}))
+        }
         Some("launch") if args.len() == 3 => print(&serde_json::json!({"process_id":launch::start(Path::new(&args[1]), &args[2])?.id()})),
         Some("launch-plan") if args.len() == 3 => {
             let command = launch::command(Path::new(&args[1]), &args[2])?;

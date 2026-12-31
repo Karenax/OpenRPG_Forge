@@ -49,6 +49,31 @@ fn head() -> ZoneAuthoringHead {
 }
 
 #[test]
+fn owned_river_surface_rejects_borrowed_handles_and_retired_or_replaced_geometry() {
+    let source = head();
+    let batch = PreparedAuthoringWater::prepare(&source).unwrap();
+    let mut world = world();
+    accept_terrain(&mut world, batch.terrain());
+    replace(&mut world, source.content_hash().unwrap(), batch).unwrap();
+    let river = &world.resource::<AuthoringWaterState>().owned[0];
+    let [surface, bank] = river.entities;
+    let [water_mesh, bank_mesh] = river.meshes.clone();
+    let material = river.material.clone();
+    assert!(owns_surface(&world, surface));
+    assert!(!owns_surface(&world, bank));
+    let unrelated = world
+        .spawn((Mesh3d(water_mesh.clone()), MeshMaterial3d(material)))
+        .id();
+    assert!(!owns_surface(&world, unrelated));
+    world.entity_mut(surface).insert(Mesh3d(bank_mesh));
+    assert!(!owns_surface(&world, surface));
+    world.entity_mut(surface).insert(Mesh3d(water_mesh));
+    assert!(owns_surface(&world, surface));
+    clear(&mut world);
+    assert!(!owns_surface(&world, surface));
+}
+
+#[test]
 fn all_editor_river_materials_use_forward_rendering_without_deferred_camera() {
     let head = head();
     let batch = PreparedAuthoringWater::prepare(&head).unwrap();

@@ -118,7 +118,9 @@ fn lighten_cameras(
         // A shared module environment publishes its own sun. Applying the
         // inspection calibration there darkened the live scene by 4.1 stops.
         if fast_editing.is_some() && needs_calibration {
-            commands.entity(entity).insert(Exposure { ev100: 13.8 });
+            commands.entity(entity).insert(Exposure {
+                ev100: forge_engine::scene_look::TERRAIN_DAYLIGHT_EV100,
+            });
         }
     }
 }

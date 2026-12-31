@@ -882,6 +882,8 @@ mod authoring_building_view;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_buildings;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod authoring_catalog;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_controls;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod authoring_density;

@@ -1,0 +1,212 @@
+<style>
+#axes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none;overflow:hidden}
+#axes.subtle:not(:hover){opacity:.42}
+#axes [data-axis]{cursor:grab;pointer-events:stroke;stroke:transparent;stroke-width:21}
+#axes g:hover .rail,#axes g.held .rail{stroke:#fff6bc;stroke-width:5}
+#axes text{font:bold 14px "Segoe UI";stroke:#17232a;stroke-width:4;paint-order:stroke;fill:white;text-anchor:middle;dominant-baseline:central}
+#marquee{position:absolute;pointer-events:none;background:#ffc86924;border:1px solid var(--gold)}
+#tools3{bottom:107px;left:50%;transform:translateX(-50%);padding:5px;gap:4px;white-space:nowrap}
+#tools3 button{font-size:14px;gap:7px}
+#tools3 kbd{font:12px "Segoe UI";opacity:.8;border:1px solid #ffffff44;padding:0 4px;border-radius:4px}
+#tools3 output{padding:0 9px;font-weight:600;min-width:76px;text-align:center}
+#tabs5{margin:16px 0 12px;background:#0b1b22;border-radius:9px;padding:4px}
+#tabs5 button{border-color:transparent}
+#tabs5 button[aria-pressed=true]{background:#365053}
+#shape5>.grid:first-of-type{margin:0}
+#select #name{font-size:16px;overflow-wrap:anywhere}
+#select #coords{font-size:13px}
+#select #list button[aria-pressed=true]{border-color:#ffcf8077}
+#select #list button{overflow-wrap:anywhere;text-align:left}
+#coat5 input[type=color]{border:1px solid var(--line);border-radius:8px;background:#0c1a21;width:116px;height:36px;padding:2px;cursor:pointer}
+#coat5 label{margin:9px 0 0}
+#coat5 output{font-variant-numeric:tabular-nums}
+#presets{display:flex;gap:6px;margin-bottom:14px}
+#presets button{border:1px solid var(--line);padding:6px 2px;flex:1;flex-direction:column;gap:5px;font-size:13px}
+#presets i{width:26px;height:26px;border-radius:50%;box-shadow:inset -3px -4px 7px #0006,inset 2px 3px 4px #fff3}
+#original5{font-size:14px;color:var(--dim);margin-top:5px}
+#coat5 p,#group5 p{font-size:13px}
+#group5 .grid{margin-top:15px}
+#select .line{margin:0 0 3px}
+#select .line output{white-space:nowrap}
+#coat5 .grid{margin-top:12px}
+#select #tabs5 .primary{color:var(--ink)}
+#select #moveIt{margin-top:0}
+#details .warn{border:1px solid var(--line)}
+#notice{z-index:2}
+@media(max-width:1250px){#tools3{left:43%}#tools3 kbd{display:none}}
+@media(max-width:1010px){#tools3 button span{display:none}}
+</style>
+<svg id="axes" aria-label="Axes de transformation de la sélection"></svg>
+<div id="marquee" hidden></div>
+<div class="row float" id="tools3" role="group" aria-label="Transformer la sélection" hidden>
+ <output id="measure5"></output><span class="divider"></span>
+ <button id="move5" title="Déplacer sur un axe (W)" aria-label="Déplacer"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M5 9l-3 3 3 3M9 19l3 3 3-3M19 9l3 3-3 3"/></svg><span>Déplacer</span><kbd>W</kbd></button>
+ <button id="turn5" title="Tourner autour du pivot (E)" aria-label="Tourner"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M3 4v7h7"/></svg><span>Tourner</span><kbd>E</kbd></button>
+ <button id="size5" title="Changer l’échelle du groupe (R)" aria-label="Échelle"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 13h7v7M11 13l5-5m-4 0h4v4"/></svg><span>Échelle</span><kbd>R</kbd></button>
+ <span class="divider"></span><button id="snap5" aria-pressed="false" title="Par pas de 50 cm, 15° ou 10 % (Maj)" aria-label="Activer les pas fixes"><svg viewBox="0 0 24 24"><path d="M3 3h6v11a3 3 0 0 0 6 0V3h6v11a9 9 0 0 1-18 0ZM3 8h6m6 0h6"/></svg><span>Par pas</span></button>
+</div>
+<div id="tabs5" class="grid"><button id="shapeTab">Position</button><button id="coatTab">Matériau</button></div>
+<div id="shape5"></div>
+<div id="group5" hidden><p id="guide5"></p><div class="grid"><button id="lock5"></button><button id="clear5">Désélectionner</button></div><button id="delete5" class="wide warn">Retirer le groupe</button></div>
+<div id="coat5" hidden>
+ <div id="presets"></div>
+ <label for="tint">Teinte<input type="color" id="tint"></label>
+ <div id="sliders5"></div>
+ <div class="grid"><button id="revert5">Annuler</button><button class="primary" id="finish5">Appliquer</button></div>
+ <button id="original5" class="wide">Rétablir les matériaux d’origine</button>
+ <p id="help5" role="status"></p>
+</div>
+<script>
+const axes=$('axes'), marquee=$('marquee'), tools5=['move','turn','size'];
+scene.after(axes,marquee);$('coords').after($('tabs5'),$('shape5'),$('group5'),$('coat5'));
+$('shape5').append($('moveIt'),$('left').parentNode,$('transform'),$('sizes'),$('resize'),$('delete'));
+$('empty').textContent='Cliquez sur un objet ou tracez un cadre pour en sélectionner plusieurs.';
+const oldSync5=sync,oldTool5=tool,oldChoose5=choose;
+let grip=null,frame5=null,kind5='move',snapped=false,painting=false,pending5=false;
+const defaults5={tint:[255,255,255],metal:0,rough:55,varnish:0,glow:0};
+const fields5={metal:'Métal',rough:'Rugosité',varnish:'Poli',glow:'Émission'};
+for(const [k,name] of Object.entries(fields5)){
+ $('sliders5').insertAdjacentHTML('beforeend','<label for="'+k+'">'+name+'<output id="'+k+'Val"></output></label><input id="'+k+'" type="range" min="0" max="100">')
+}
+const hex5=t=>'#'+t.map(x=>x.toString(16).padStart(2,'0')).join('');
+function setCoat(v){
+ $('tint').value=hex5(v.tint);
+ for(let k in fields5){$(k).value=v[k];$(k+'Val').value=v[k]+' %'}
+}
+function readCoat(){
+ let value={tint:$('tint').value.slice(1).match(/../g).map(x=>parseInt(x,16))};
+ for(let k in fields5)value[k]=+$(k).value;
+ return JSON.stringify(value)
+}
+function draft5(p){
+ pending5=p;$('finish5').disabled=$('revert5').disabled=!p;
+ $('help5').textContent=p?'Aperçu en cours. Appliquez pour conserver ces réglages.':state.count>1?'Ces réglages s’appliqueront à tout le groupe.':'La finition s’applique à cet objet uniquement.'
+}
+function preview5(){
+ for(let k in fields5)$(k+'Val').value=$(k).value+' %';
+ edit('preview '+readCoat());draft5(true)
+}
+for(const [name,tint,metal,rough,varnish,glow] of [
+ ['Argile',[216,133,98],0,88,0,0],['Laiton',[255,203,119],86,32,12,0],['Émail',[54,215,223],8,42,90,0],['Ambre',[255,158,53],4,33,38,64]
+]){
+ const b=button($('presets'),'<i></i>'+name,()=>{setCoat({tint,metal,rough,varnish,glow});preview5()});
+ b.firstChild.style.background='radial-gradient(circle at 35% 29%,#fffb,transparent 30%),'+hex5(tint)
+}
+$('coat5').oninput=preview5;
+$('finish5').onclick=()=>{pending5=false;edit('coat '+readCoat())};
+$('original5').onclick=()=>edit('coat null');
+function discard5(){if(pending5)edit('discard');draft5(false);setCoat(state.coat||defaults5)}
+$('revert5').onclick=discard5;
+function tab5(material){
+ painting=!!(material&&state.paintable);
+ axes.classList.toggle('subtle',painting);
+ $('shape5').hidden=painting||state.count>1;$('group5').hidden=painting||state.count<2;
+ $('coat5').hidden=!painting;active($('tabs5'),+painting);discard5()
+}
+$('shapeTab').onclick=()=>tab5(false);$('coatTab').onclick=()=>tab5(true);
+for(let k of ['lock','clear','delete'])$(k+'5').onclick=()=>edit(k);
+function toolbar5(){
+ $('tools3').hidden=mode!=='select'||!state.count||state.locked||moving;
+ if(mode!=='select'||moving)return;
+ $('measure5').value=frame5?.value||(state.count===1?'1 objet':state.count+' objets');
+ for(let k of tools5)$(k+'5').setAttribute('aria-pressed',String(kind5===k));
+ $('snap5').setAttribute('aria-pressed',String(snapped));
+ let hint=kind5==='move'?'Glissez une flèche':kind5==='turn'?'Glissez un anneau':'Glissez une poignée pour changer l’échelle';
+ if(snapped)hint+=' · Pas de '+({move:'50 cm',turn:'15°',size:'10 %'})[kind5];
+ $('hint').textContent=state.locked?'Déverrouillez la sélection pour la modifier':(state.count?hint+'   ·   ':'Cadrez plusieurs objets   ·   ')+'Ctrl + clic pour ajouter ou retirer';
+}
+for(let k of tools5)$(k+'5').onclick=()=>{kind5=k;edit('mode3 '+k);toolbar5()};
+$('snap5').onclick=()=>{snapped=!snapped;toolbar5()};
+choose=function(i){oldChoose5(i);if(state.count>1)$('swap').hidden=true};
+tool=function(k){if(pending5)discard5();oldTool5(k);toolbar5();marquee.hidden=true;axes.style.visibility=''};
+sync=function(s){
+ if(pending5)edit("discard");pending5=false;oldSync5(s);
+ const totals=new Map(),sequence=new Map();
+ for(const row of s.rows)totals.set(row.name,(totals.get(row.name)||0)+1);
+ for(const [i,b] of [...$('list').children].entries()){
+  const row=s.rows[i];
+  if(totals.get(row.name)>1){
+   const order=(sequence.get(row.name)||0)+1;
+   sequence.set(row.name,order);
+   const item=document.createElement('small');item.style.marginLeft='auto';item.textContent='n° '+order;
+   b.append(item);
+   if(row.selected&&s.count===1)$('name').textContent=row.name+' · n° '+order
+  }
+  b.setAttribute('aria-pressed',String(s.rows[i].chosen));
+  b.onclick=e=>edit((e.ctrlKey||e.shiftKey?'toggle ':'item ')+i)
+ }
+ $('copy').disabled=s.locked||s.count>1;
+ $('coatTab').disabled=!s.paintable;
+ $('coatTab').title=s.paintable?'Modifier la finition':s.locked?'Déverrouillez la sélection':s.buildings?'Choisissez uniquement des objets':'Ce modèle utilise son propre matériau';
+ if(s.count>1){
+  $('name').textContent=s.count+' éléments';$('angle').value='Groupe';
+  $('coords').textContent=s.locked?'Sélection verrouillée':'Pivot au centre de la sélection';
+  $('guide5').textContent=s.locked?'Déverrouillez le groupe pour le transformer.':'Utilisez les poignées dans la vue. Une seule annulation rétablit tout le groupe.'+(s.buildings?' Les bâtiments restent verticaux.':'');
+  $('lock5').textContent=s.locked?'Déverrouiller':'Verrouiller';$('delete5').disabled=s.locked
+ }
+ tab5(painting);toolbar5();axes.style.visibility=''
+};
+$('moveIt').addEventListener('click',()=>{axes.style.visibility='hidden';toolbar5()});
+function pixel5(p){return [p[0]*innerWidth,p[1]*innerHeight]}
+function handles(f){
+ frame5=f;axes.replaceChildren();if(!f)return;
+ let html='';
+ for(const {key,points} of f.paths){
+  const color={x:'#ff7566',y:'#86f398',z:'#68bdff'}[key], pts=points.map(pixel5);
+  const d='M'+pts.map(p=>p.join(',')).join('L');
+  const [x,y]=pts.at(-1), [u,v]=pts[0], a=Math.atan2(y-v,x-u)*180/Math.PI;
+  html+='<g class="'+(grip===key?'held':'')+'"><path stroke="#11212ec9" stroke-width="7" d="'+d+'"/><path class="rail" stroke="'+color+'" stroke-width="3.5" d="'+d+'"/>';
+  if(f.kind!=='turn'){
+   html+='<g transform="translate('+x+' '+y+') rotate('+a+')"><path fill="'+color+'" stroke="#132632" d="'+(f.kind==='move'?'M9 0L-10 -8V8Z':'M-7 -7H7V7H-7Z')+'"/><text transform="translate(22 0) rotate('+(-a)+')">'+key.toUpperCase()+'</text></g>'
+  }
+  html+='<path data-axis="'+key+'" d="'+d+'"/></g>'
+ }
+ const [x,y]=pixel5(f.center);
+ axes.innerHTML=html+'<circle cx="'+x+'" cy="'+y+'" r="5" stroke="#132632" fill="white"/>';
+ toolbar5()
+}
+axes.onpointerdown=e=>{
+ const k=e.target.dataset.axis;if(!k||e.button||grip)return;
+ if(e.isTrusted)axes.setPointerCapture(e.pointerId);
+ document.activeElement?.blur();grip=k;edit('grab '+k+' '+xy(e).join(' '));e.preventDefault()
+};
+axes.onpointermove=e=>{if(grip)edit('slide '+xy(e).join(' ')+' '+(snapped||e.shiftKey?0.5:0))};
+axes.onpointerup=e=>{if(!grip)return;axes.onpointermove(e);grip=null;edit('release')};
+function abort5(){
+ if(grip){edit('cancel3');grip=null;discard5()}
+ pointer=null;marquee.hidden=true
+}
+axes.onpointercancel=abort5;addEventListener('blur',abort5);
+const down5=scene.onpointerdown,move5ptr=scene.onpointermove,up5=scene.onpointerup;
+scene.onpointerdown=e=>{
+ down5(e);
+ if(mode==='select'&&!moving&&pointer?.kind==='act')pointer.box=[e.clientX,e.clientY]
+};
+scene.onpointermove=e=>{
+ if(!pointer?.box)return move5ptr(e);
+ const [x,y]=pointer.box,w=Math.abs(x-e.clientX),h=Math.abs(y-e.clientY);
+ marquee.hidden=w+h<6;
+ Object.assign(marquee.style,{left:Math.min(x,e.clientX)+'px',top:Math.min(y,e.clientY)+'px',width:w+'px',height:h+'px'})
+};
+scene.onpointerup=e=>{
+ if(!pointer?.box)return up5(e);
+ const add=e.ctrlKey||e.shiftKey;
+ if(!marquee.hidden)edit('box '+[...pointer.points[0],...xy(e),+add].join(' '));
+ else if(add)edit('plus '+xy(e).join(' '));
+ else return up5(e);
+ abort5()
+};
+scene.onpointercancel=abort5;
+document.addEventListener('keydown',e=>{
+ if(window.sceneKeys6)return;
+ if($('dialog').open||mode!=='select'||['INPUT','SELECT'].includes(e.target.tagName))return;
+ let k=e.key.toLowerCase();
+ if(k==='escape'&&!moving){
+  if(grip||pointer)abort5();else if(pending5)discard5();else edit('clear')
+ }else if(e.ctrlKey&&k==='a')edit('all');
+ else if(!e.ctrlKey&&!e.altKey&&['w','e','r'].includes(k)&&!$('tools3').hidden)$(({w:'move5',e:'turn5',r:'size5'})[k]).click();
+ else return;
+ e.preventDefault();e.stopImmediatePropagation()
+},true);
+toolbar5();
+</script></html>

@@ -1,0 +1,185 @@
+<style>
+nav.float {max-height:calc(100vh - 90px);overflow-y:auto;scrollbar-width:thin}
+#ops button:last-child{grid-column:span 2}
+#growth8,#paths8,#advanced8{font-size:14px}
+#growth8 p,#paths8 p,#advanced8 p{font-size:13px;line-height:1.45;margin:10px 0}
+#growth8 label,#paths8 label,#advanced8 label{font-size:14px;margin:10px 0}
+#paths8 input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
+#layers8 button{display:flex;flex-direction:column;gap:4px;padding:10px 4px;min-height:77px}
+#layers8 svg{width:26px;height:26px;color:#90d9bb}
+#layers8 [aria-pressed=true] svg{color:var(--gold)}
+#paths8 output,#growth8 output{font-weight:600;color:var(--gold)}
+#paths8 .strip8,#advanced8 p,.note8{border-left:2px solid var(--cyan6);padding-left:10px}
+#paths8 h3,#growth8 h3{margin:0 0 11px;font-size:15px}
+#paths8 article,#growth8 article{margin-top:14px;padding-top:14px}
+#paths8 .span8{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#paths8 .span8 label{display:grid;gap:6px;margin:4px 0}
+#paths8 .span8 input{width:100%}
+#count8{display:block;font-size:15px;margin-bottom:8px}
+#paths8 button,#growth8 button{font-size:14px}
+#paths8 .grid button{padding:7px 3px}
+#clear8{margin-top:7px}
+body.follow8 #brush{display:none}
+#brush input[type=range],#growth8 input[type=range]{cursor:pointer}
+#traceInk8{position:fixed;inset:0;pointer-events:none;width:100vw;height:100vh;overflow:hidden}
+</style>
+<div id="advanced8" hidden>
+ <div id="slope8" hidden>
+  <label for="grade8">Pente (%)<input type="number" id="grade8" min="-400" max="400" value="15" step="any" required></label>
+  <label for="angle8">Direction (°)<input type="number" id="angle8" step="any" value="0" required></label>
+  <p>La pente part du premier point. À 0°, elle monte vers X positif et à 90°, vers Z positif.</p>
+ </div>
+ <div id="noise8" hidden>
+  <label for="amplitude8">Amplitude (m)<input type="number" id="amplitude8" min="0.01" max="64" step="any" value="1.5" required></label>
+  <label for="period8">Taille des bosses (m)<input type="number" id="period8" min="4" max="256" step="any" value="12" required></label>
+  <label for="seed8">Motif<input type="number" id="seed8" min="0" max="999999" value="42" required></label>
+  <p>Gardez le même motif pour prolonger les irrégularités du relief.</p>
+ </div>
+ <div id="bench8" hidden>
+  <label for="height8">Altitude (m)<input type="number" id="height8" step="any" value="5" required></label>
+  <p>Peignez plusieurs zones à la même altitude. L’intensité règle la transition.</p>
+ </div>
+</div>
+<section id="growth8" hidden>
+ <div id="layers8" class="grid" role="group" aria-label="Végétation à peindre"></div>
+ <article>
+  <div class="grid" id="intent8"><button>Peindre</button><button>Retirer</button></div>
+  <div id="target8">
+   <label for="density8">Densité cible<output id="densityOut8"></output></label>
+   <input type="range" id="density8" min="1" max="100" value="100">
+  </div>
+  <p class="note8" id="eco8"></p>
+  <button class="soft wide" id="reset8">Rétablir la couche d’origine</button>
+ </article>
+</section>
+<section id="paths8" hidden>
+ <div id="noPath8"><p>Sélectionnez un objet ou un groupe à répéter le long du chemin.</p><button class="primary wide" id="pick8">Choisir dans la scène</button></div>
+ <div id="ready8">
+  <h3 id="source8"></h3>
+  <div class="grid" id="type8"><button>Tracé libre</button><button>Route existante</button></div>
+  <p class="strip8" id="help8"></p>
+  <article>
+   <h3>Disposition</h3>
+   <label for="step8">Espacement (m)<input id="step8" type="number" min="0.25" step="any" value="4" required></label>
+   <label for="side8">Décalage latéral (m)<input id="side8" type="number" min="-128" max="128" step="any" value="0" required></label>
+   <label for="follow8">Suivre les virages<input type="checkbox" id="follow8" checked></label>
+   <label for="yaw8">Rotation (°)<input id="yaw8" type="number" step="any" value="0" required></label>
+   <div class="span8">
+    <label for="start8">Début (%)<input type="number" id="start8" min="0" max="99.99" step="any" value="0" required></label>
+    <label for="end8">Fin (%)<input type="number" id="end8" min="0.01" max="100" step="any" value="100" required></label>
+   </div>
+  </article>
+  <article>
+   <output id="count8" aria-live="polite"></output>
+   <button id="plant8" class="primary wide" disabled>Placer les copies</button>
+   <button id="clear8" class="soft wide">Effacer le tracé</button>
+  </article>
+ </div>
+</section>
+<svg id="traceInk8" aria-hidden="true"><polyline id="ink8" stroke="#ffd484" stroke-width="3" stroke-linecap="round" fill="none"/></svg>
+<script>
+$('ops').after($('advanced8'));$('brush').before($('growth8'),$('paths8'));
+const extra8={slope8:['Pente','grade8','angle8'],noise8:['Bosses','amplitude8','period8','seed8'],bench8:['Altitude fixe','height8']};
+function relief8(){
+ $('advanced8').hidden=!(op in extra8);
+ for(const id of Object.keys(extra8))$(id).hidden=op!==id
+}
+for(const [id,[label]] of Object.entries(extra8)){
+ const i=$('ops').children.length;
+ button($('ops'),label,()=>{op=id;active($('ops'),i)})
+}
+$('ops').addEventListener('click',relief8);
+const shapes8=['M12 2 6 10h3l-5 7h16l-5-7h3zM12 17v5','M5 18a4 4 0 0 1-1-8 5 5 0 0 1 9-3 5 5 0 0 1 6 5 3 3 0 0 1 0 6zM12 21v-8m0 4 4-4','M5 22 17 4M9 16l-4-1m6-2-4-3m6 0-3-4m5 1-1-4m-5 13 5 1m-3-4 6 1m-4-4 6 1m-4-4 5 1','M3 20h18M8 20 4 9m8 11Q10 10 14 3m0 17q1-8 6-11M9 20q0-9-2-15'];
+modes.flora=['Végétation','Peindre la végétation','Glissez le pinceau sur le sol'];
+modes.trail=['Chemins','Suivre un chemin','Dessinez un chemin sur le terrain'];
+for(const [key,shape] of [['flora',shapes8[0]],['trail','M6 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0m0 0h9a4 4 0 0 1 0 8H8a4 4 0 0 0 0 8h10m4 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0']]){
+ button(nav,svg6(shape)+modes[key][0],()=>tool(key)).title=modes[key][1]
+}
+let layer8=0,remove8=false,road8=false,hasLine8=false;
+function growth8(){
+ const layers=state.flora8||[];
+ if($('layers8').children.length!==layers.length){
+  $('layers8').replaceChildren();
+  layers.forEach(([name],i)=>button($('layers8'),svg6(shapes8[i])+name,()=>{layer8=i;growth8()}))
+ }
+ active($('layers8'),layer8);active($('intent8'),+remove8);
+ $('reset8').disabled=!layers[layer8]?.[1];
+ $('densityOut8').value=$('density8').value+' %';$('target8').hidden=remove8;
+ $('eco8').textContent=remove8?'Passez le pinceau pour éclaircir cette couche.':'La densité dépend aussi du sol et de la pente. À 100 %, les zones déjà pleines restent intactes.'
+}
+$('density8').oninput=growth8;
+[...$('intent8').children].forEach((b,i)=>b.onclick=()=>{remove8=!!i;growth8()});
+$('reset8').onclick=()=>edit('reset8 '+layer8);
+const oldSync8=sync,oldTool8=tool,oldCommit8=commit,oldAim8=aim,oldEscape8=window.escape7;
+function clearInk8(){$('ink8').setAttribute('points','')}
+function invalidate8(){
+ $('plant8').disabled=true;$('count8').textContent='';clearInk8()
+}
+function cancel8(){
+ hasLine8=false;invalidate8();edit('cancel8');$('clear8').disabled=true
+}
+function path8(){
+ const has=!!state.count;
+ $('noPath8').hidden=has;$('ready8').hidden=!has;
+ $('source8').textContent=state.count===1?state.rows.find(r=>r.chosen)?.name:state.count+' éléments par copie';
+ active($('type8'),+road8);
+ $('help8').textContent=road8?'Décalez les copies pour dégager la chaussée.':'Dessinez un chemin dans la vue. Ajustez ensuite l’espacement ou retracez-le.';
+ $('hint').textContent=has?(road8?($('use9')?.selectedOptions[0]?.text||'Route de la vallée'):modes.trail[2]):'Choisissez d’abord une sélection';
+ const [length,count,hasPath]=state.trail8||[0,0,false];
+ hasLine8=hasPath;
+ $('plant8').disabled=!count;$('clear8').disabled=!hasPath;
+ $('count8').textContent=count?length.toLocaleString('fr',{maximumFractionDigits:1})+' m · '+count+(count===1?' ajout':' ajouts'):'';
+ if(count)$('hint').textContent='Aperçu du chemin · Échap pour annuler'
+}
+function preview8(points){
+ invalidate8();
+ if(!state.count)return failure('Sélectionnez un objet à répéter.');
+ for(const input of $('ready8').querySelectorAll('input'))if(!input.reportValidity())return;
+ if(!road8&&!points&&!hasLine8)return;
+ const data={step:+$('step8').value,side:+$('side8').value,start:+$('start8').value,end:+$('end8').value,follow:$('follow8').checked,angle:+$('yaw8').value};
+ hasLine8=true;$('clear8').disabled=false;
+ if(road8&&$('use9')?.value)data.route=$('use9').value;
+ edit((road8?'route8 ':points?'trace8 ':'adjust8 ')+JSON.stringify(data)+(points?'|'+points.flat().join(' '):''))
+}
+$('pick8').onclick=()=>tool('select');
+[...$('type8').children].forEach((b,i)=>b.onclick=()=>{
+ if(!i){road8=false;path8();cancel8()}else{road8=true;path8();preview8()}
+});
+$('ready8').oninput=invalidate8;$('ready8').onchange=()=>preview8();
+$('plant8').onclick=()=>{invalidate8();edit('plant8')};
+$('clear8').onclick=()=>{road8=false;cancel8()};
+window.escape7=()=>{if(mode==='trail'&&hasLine8){$('clear8').click();return true}return oldEscape8()};
+sync=function(s){oldSync8(s);growth8();if(mode==='trail')path8()};
+tool=function(k){
+ if(mode==='trail'&&k!=='trail')cancel8();
+ oldTool8(k);
+ if(mode!==k)return;
+ $('growth8').hidden=k!=='flora';$('paths8').hidden=k!=='trail';
+ document.body.classList.toggle('follow8',k==='trail');
+ if(k==='flora'||k==='trail'){
+  if(!config6.inspector){config6.inspector=true;fit6()}
+  $('brush').hidden=false;
+  if(k==='flora')growth8();else{road8=false;path8()}
+ }
+};
+aim=function(x,y){if(mode==='trail')edit('aim -1 -1 0');else oldAim8(x,y)};
+commit=function(points){
+ const brush=' '+$('radius').value+' '+$('strength').value/100+' ';
+ const path='|'+points.flat().join(' ');
+ if(mode==='flora')return edit('leaf8 '+layer8+brush+(remove8?0:$('density8').value)+path);
+ if(mode==='trail'){if(!road8)preview8(points);return}
+ if(mode==='relief'&&op in extra8){
+  const args=[0,0,0];
+  for(const [i,id] of extra8[op].slice(1).entries()){
+   if(!$(id).reportValidity())return;
+   args[i]=+$(id).value
+  }
+  return edit(op+brush+args.join(' ')+path)
+ }
+ oldCommit8(points)
+};
+scene.addEventListener('pointermove',()=>{
+ if(mode==='trail'&&!road8&&pointer?.kind==='act')$('ink8').setAttribute('points',pointer.points.map(([x,y])=>x*innerWidth+','+y*innerHeight).join(' '))
+});
+for(const event of ['pointerup','pointercancel','lostpointercapture'])scene.addEventListener(event,clearInk8);
+</script></html>
