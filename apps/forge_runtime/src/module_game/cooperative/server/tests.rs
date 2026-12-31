@@ -1607,11 +1607,20 @@ fn await_party(server: &mut Server, link: &mut Link, sequence: u64) -> PartyRepl
 /// campaign checkpoint, the recipient learns about the offer while its overlay
 /// stays closed, and replaying a request cannot move the stack twice.
 #[test]
+fn party_trade_outcomes_wait_for_the_checkpoint_and_replay_once() {
+    trade_checkpoint(false);
+}
+
+#[test]
+fn party_trade_reconnect_with_two_offers_for_the_last_unit() {
+    trade_checkpoint(true);
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "One server checks proposal, closed-panel notification, acceptance, checkpoint and both replays."
+    reason = "The same two QUIC clients exercise checkpoint, reconnect, settlement and replays."
 )]
-fn party_trade_outcomes_wait_for_the_checkpoint_and_replay_once() {
+fn trade_checkpoint(competing: bool) {
     let (fixture, route, loaded, _) = linked_fixture();
     let campaign = fixture.root.join("party-trade");
     fs::create_dir(&campaign).unwrap();
@@ -1695,14 +1704,62 @@ fn party_trade_outcomes_wait_for_the_checkpoint_and_replay_once() {
         1
     );
 
+    let mut competing_offer = None;
+    if competing {
+        host.queue(&Request::Party(PartyRequest {
+            sequence: 2,
+            page: 0,
+            intent: Some(proposal),
+        }))
+        .unwrap();
+        let other = await_party(&mut server, &mut host, 2);
+        assert_eq!(other.outcome, Some(PartyOutcome::Accepted));
+        assert_eq!(other.view.offers_total, 2);
+        let id = other.view.offers.iter().find(|o| o.id != offer).unwrap().id;
+        competing_offer = Some(id);
+        drop(guest);
+        await_snapshot(&mut server, &mut host, |s| !s.players[1].online);
+        guest = join(address, &certificate, &config, 1, &loaded[0], true);
+        await_snapshot(&mut server, &mut guest, |s| s.players[1].online);
+        guest
+            .queue(&Request::Party(PartyRequest {
+                sequence: 1,
+                page: 0,
+                intent: None,
+            }))
+            .unwrap();
+        // Read-only refreshes push the view on sequence zero. Only
+        // mutations echo the request sequence with a settlement outcome.
+        let restored = await_party(&mut server, &mut guest, 0);
+        assert_eq!(restored.outcome, None);
+        assert_eq!(restored.view.offers_total, 2);
+        for expected in [offer, id] {
+            assert!(restored.view.offers.iter().any(|o| o.id == expected));
+        }
+        // The player can browse another page and return without a game action.
+        for (sequence, page) in [(2, 1), (3, 0)] {
+            guest
+                .queue(&Request::Party(PartyRequest {
+                    sequence,
+                    page,
+                    intent: None,
+                }))
+                .unwrap();
+            let reply = await_party(&mut server, &mut guest, 0);
+            assert_eq!(reply.view.page, page);
+            assert_eq!(reply.view.revision, restored.view.revision);
+            assert_eq!(reply.view.offers.len(), if page == 0 { 2 } else { 0 });
+        }
+    }
+
     guest
         .queue(&Request::Party(PartyRequest {
-            sequence: 2,
+            sequence: 4,
             page: 0,
             intent: Some(PartyIntent::AcceptTrade { offer }),
         }))
         .unwrap();
-    let accepted = await_party(&mut server, &mut guest, 2);
+    let accepted = await_party(&mut server, &mut guest, 4);
     assert_eq!(accepted.outcome, Some(PartyOutcome::Accepted));
     assert_eq!(
         accepted
@@ -1721,13 +1778,33 @@ fn party_trade_outcomes_wait_for_the_checkpoint_and_replay_once() {
     // Replaying the exact acceptance sequence cannot move the stack again.
     guest
         .queue(&Request::Party(PartyRequest {
-            sequence: 2,
+            sequence: 4,
             page: 0,
             intent: Some(PartyIntent::AcceptTrade { offer }),
         }))
         .unwrap();
     for _ in 0..6 {
         server.advance().unwrap();
+    }
+    if let Some(offer) = competing_offer {
+        guest
+            .queue(&Request::Party(PartyRequest {
+                sequence: 5,
+                page: 0,
+                intent: Some(PartyIntent::AcceptTrade { offer }),
+            }))
+            .unwrap();
+        let denied = await_party(&mut server, &mut guest, 5);
+        assert_eq!(denied.outcome, Some(PartyOutcome::Refused));
+        host.queue(&Request::Party(PartyRequest {
+            sequence: 5,
+            page: 0,
+            intent: Some(PartyIntent::CancelTrade { offer }),
+        }))
+        .unwrap();
+        let cancelled = await_party(&mut server, &mut host, 5);
+        assert_eq!(cancelled.outcome, Some(PartyOutcome::Accepted));
+        assert_eq!(cancelled.view.offers_total, 0);
     }
     let session = &server.worlds.areas[&route.source].zone.state().session;
     assert_eq!(session.state().actors[&guest_actor].inventory[&item], 1);

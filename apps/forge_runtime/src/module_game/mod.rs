@@ -394,6 +394,31 @@ pub fn preview_interface() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod qualification_scope_tests {
+    // One Bevy renderer per process. The matrix runner supplies an existing
+    // document on stdin and consumes a single frame without saving a game.
+    #[test]
+    #[ignore = "requires a verified adapter and an interface document on stdin"]
+    fn interface_frame() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let (doc, screen, band, size): (forge_gameplay::GameplayDocument, u8, usize, [u32; 2]) =
+            serde_json::from_reader(std::io::stdin().lock().take(67_108_864))?;
+        assert!(matches!(screen, 1..=14 | 16..=34));
+        assert!(band == 0 || (screen == 14 && band <= 6));
+        let frame = forge_engine::native_gameplay::render_interface_preview_at(
+            doc,
+            screen,
+            band,
+            size,
+            matches!(screen, 14 | 16..=23).then_some(|app: &mut bevy::prelude::App| {
+                super::character_creation::preview(app, screen, band);
+            }),
+        )?;
+        let mut out = std::io::stdout().lock();
+        out.write_all(b"FORGE-PREVIEW-1\n")?;
+        out.write_all(&frame)?;
+        Ok(())
+    }
+
     use super::source_companion_admission;
     use forge_project::module_package::ModulePlacementCompanionKind::{Particles, Physics};
 

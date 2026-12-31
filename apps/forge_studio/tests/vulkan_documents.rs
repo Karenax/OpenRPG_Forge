@@ -19,6 +19,66 @@ use forge_world::{
 use std::{fs, path::PathBuf};
 type Answer<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// Reuse an existing exported document, never save over the original project.
+#[test]
+#[ignore = "requires FORGE_INTERFACE_ZONE pointing to an exported zone.json"]
+fn all_interface_edits_survive_history_and_reopening() -> Answer<()> {
+    let path = PathBuf::from(std::env::var_os("FORGE_INTERFACE_ZONE").ok_or("zone absente")?);
+    let mut session = Session::from_archive_bytes(&fs::read(path)?)?;
+    let initial = session.head().corrections.clone();
+    let doc = initial.gameplay.as_deref().ok_or("gameplay absent")?;
+    let mut style = doc.game_interface().cloned().unwrap_or_default();
+    for id in 1..=34 {
+        let screen = style.screens.entry(id).or_default();
+        screen.title = format!("Écran {id} du port");
+        screen.accent = [80, 120 + id, 215];
+        screen.width_percent = 95;
+        let key = (1..=64)
+            .map(|i| format!("custom-{i}"))
+            .find(|key| !screen.parts.contains_key(key))
+            .ok_or("écran plein")?;
+        let part = screen.parts.entry(key).or_default();
+        part.custom = 1;
+        part.caption = Some(format!("Repère {id}"));
+        part.offset = [15, -12];
+        part.size = [120, 110];
+        part.rotation = 5;
+        part.opacity = 88;
+        part.layer = 2;
+        part.shadow = true;
+        part.version = part.edit_version();
+    }
+    let modified = doc.with_game_interface(Some(style.clone()))?;
+    let edit = session
+        .head()
+        .prepare_gameplay(Some(modified), CommandId::deterministic("n41-edit"))?;
+    let mut stale = edit.clone();
+    stale.command_id = CommandId::deterministic("n41-stale");
+    let preview = session.preview(&edit)?;
+    assert_eq!(session.head().corrections, initial);
+    session.execute(&edit)?;
+    assert_eq!(session.head().content_hash()?, preview.resulting_hash);
+    let changed = session.head().corrections.clone();
+    assert!(session.execute(&stale).is_err());
+    assert_eq!(session.head().corrections, changed);
+    session.execute(&request(session.head(), ZoneAction::Undo)?)?;
+    assert_eq!(session.head().corrections, initial);
+    let mut reopened = Session::from_archive_bytes(&session.archive_bytes()?)?;
+    reopened.execute(&request(reopened.head(), ZoneAction::Redo)?)?;
+    let saved = Session::from_archive_bytes(&reopened.archive_bytes()?)?;
+    assert_eq!(saved.head().corrections, changed);
+    let current = saved
+        .head()
+        .corrections
+        .gameplay
+        .as_ref()
+        .ok_or("gameplay absent")?;
+    assert_eq!(current.game_interface(), Some(&style));
+    style.screens.entry(34).or_default().width_percent = 126;
+    assert!(current.with_game_interface(Some(style)).is_err());
+    Ok(())
+}
+
 fn request(h: &Head, action: ZoneAction) -> Answer<ZoneRequest> {
     let hash = h.content_hash()?;
     Ok(ZoneRequest {

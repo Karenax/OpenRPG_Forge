@@ -100,12 +100,13 @@ fn face(ui: &UiFont, size: f32) -> TextFont {
 
 pub(super) fn banner(parent: &mut ChildrenUi, sheet: &Sheet, ui: &UiFont, scale: f32) {
     let title = sheet.design.title.trim();
-    let heading = if title.is_empty() {
-        sheet.page.title()
-    } else {
-        title
+    let id = sheet.screen;
+    let heading = match (title, id) {
+        ("", 30) => "Proposer un échange",
+        ("", 31) => "Offres reçues",
+        ("", _) => sheet.page.title(),
+        _ => title,
     };
-    let id = sheet.page.screen_id();
     let tint = accent(&sheet.design);
     if sheet.page != Page::Dialogue {
         parent

@@ -1,8 +1,8 @@
 # Remplacer l’éditeur actuel sans perdre de fonction
 
-**Plan N25 à N40 · 31 décembre 2026 · Atelier par défaut dans le kit Windows privé · Présentation classique disponible en secours**
+**Plan N25 à N41 · 31 décembre 2026 · Atelier par défaut dans le kit Windows privé · Présentation classique disponible en secours**
 
-[Bilan du kit Windows 1.2.14](#kit-windows-1214) · [Parcours à préserver](#parcours) · [Étapes et dépendances](#etapes) · [Édition des interfaces](#interfaces) · [34 écrans](#ecrans) · [Contrôles techniques](#contrats) · [Décision de bascule](#bascule)
+[N41 et les 34 interfaces](#n41) · [Bilan du kit Windows 1.2.14](#kit-windows-1214) · [Parcours à préserver](#parcours) · [Étapes et dépendances](#etapes) · [Édition des interfaces](#interfaces) · [34 écrans](#ecrans) · [Contrôles techniques](#contrats) · [Décision de bascule](#bascule)
 
 ## Résultat attendu
 
@@ -493,6 +493,51 @@ Le kit de développement et le kit installé partagent le même inventaire de 45
 | 30–31 | Deux clients locaux sur la Radeon. Annulation par l’expéditeur pendant la confirmation du destinataire. La confirmation disparaît et le serveur conserve une proposition, une annulation et aucun transfert. |
 
 **Portée.** Le profil de test dirige explicitement la WebView vers la Radeon. Le choix automatique sur un poste vierge reste à observer. Le jeu et son lanceur ont été installés dans le périmètre privé imposé par ADR-0094. Le parcours d’export a appelé le service natif. Une recette auteur intégrale sur un seul lot et l’exécution du lanceur de distribution hors dépôt restent distinctes de ces essais. Les installations temporaires ont été désinstallées.
+
+<a id="n41"></a>
+## N41 · Vérification des interfaces après réinstallation du pilote
+
+**Périmètre du 31 décembre 2026.** Branche `Rust`, base `6b0a91ab`, avec les changements locaux concurrents. Deux documents existants, sans modification des originaux. Les essais utilisent la Radeon RX 7800 XT, pilote Windows 32.0.32031.5009. Le kit privé 1.2.14 sert au contrôle des paquets et du lanceur. Les corrections ci-dessous sont dans le code de développement.
+
+### Retouches et exports
+
+Le [test du Studio](../../apps/forge_studio/tests/vulkan_documents.rs) modifie les 34 écrans dans une commande par document. Il change le titre, la couleur et la largeur, puis ajoute un texte avec position, taille, rotation, opacité, ordre et ombre. Il vérifie la prévisualisation sans écriture, le résultat de la commande, le refus d’une révision périmée sans mutation, l’annulation, la réouverture, le rétablissement et la seconde réouverture. Une largeur de 126 % est refusée.
+
+Les deux documents passent le test. Après export privé par le service natif, les octets de `_forge-export/zone.json` correspondent à ceux de chaque archive rouverte. Le contrôle `module-check` du kit accepte les deux paquets. Pour Tidewater, la sonde a dû fournir les sources des modèles et les justificatifs de licence du catalogue en plus des ressources de rendu.
+
+| Document | Zone | SHA-256 du paquet temporaire |
+|---|---|---|
+| Indépendant | `fa201c1c-f2a2-5957-9efc-524d083b27a7` | `c5d2d917a01d21550beebeb64c9da42f0f73f09333a2c74a50ddeeb650e5fea6` |
+| Tidewater | `e620dd19-ead9-5913-a6d6-0f93109148c0` | `cd0f57c1158d8f9b3688c2993f5f96895d6536b415a793fd1e4bc36bced57e7e` |
+
+### Rendu et corrections
+
+Le moteur a produit les 117 vues attendues à partir de la zone Tidewater sauvegardée. Les 33 écrans natifs donnent 39 vues par résolution avec les sept pages de préférences. Les planches de contrôle ont été inspectées en 1920 × 1080, 2560 × 1440 et 3840 × 2160. Chaque vue contient au moins six éléments éditables. Aucun des 4 254 éléments remontés par le moteur n’est entièrement hors cadre. Le contrôle géométrique ne détecte pas à lui seul un texte tronqué ou un chevauchement partiel.
+
+La suite de règles de jeu passe, ainsi que 100 tests de présentation native, 60 contrôles ciblés du jeu et deux exécutions du test d’archive du Studio. Les contrôles ignorés par défaut qui nécessitent les modules de passage et un itinéraire privé sont hors de ce décompte. Le rapprochement du kit privé retrouve les 34 écrans, 529 entrées du moteur et 298 du lanceur sans écart. La matrice initiale précède la distinction des titres des échanges. Les six bandeaux corrigés ont été rendus et inspectés à nouveau.
+
+- Après réinstallation du pilote, la première lecture de l’écran 01 a donné une image uniforme. Dans les aperçus fixes et animés, le moteur redemande une image dans la limite d’attente existante si la texture est uniforme ou entièrement transparente. Une expiration reste une erreur.
+- Les écrans 30 et 31 partagent la page des échanges. Le bandeau sans titre personnalisé distingue désormais « Proposer un échange » et « Offres reçues ». Le client coopératif applique la largeur du Studio à la largeur relative et au maximum en pixels. Les deux panneaux vides, sans destinataire et sans offre, mesurent respectivement 570 et 950 pixels à 75 et 125 % aux trois résolutions. Les contrôles restent visibles. Le test supplémentaire à 95 % passe en 1080p.
+- L’écran 15 a été inspecté séparément dans le lanceur installé du jeu privé. « Les feux du port », Jouer, Charger une partie, Paramètres et Quitter apparaissent aux trois tailles. Les deux grandes tailles utilisent une surface WebView2 virtuelle capturée par portions au-delà du bureau physique. Le jeu temporaire a été désinstallé. Le parcours Jouer, F5 et Reprendre est celui documenté en N40.
+
+### Échanges et reconnexion
+
+Le serveur ne recalculait pas toujours une page demandée si la révision de la campagne restait inchangée. Le changement de page déclenche désormais une nouvelle projection pour le seul client concerné, sans modifier la campagne.
+
+Deux [scénarios QUIC locaux](../../apps/forge_runtime/src/module_game/cooperative/server/tests.rs) passent. Le parcours de référence vérifie la notification quand le panneau est fermé, la confirmation après sauvegarde et la protection contre une double exécution. Le second ouvre deux offres pour la dernière unité, déconnecte le destinataire et le reconnecte au même siège. Les deux identifiants sont retrouvés. La page suivante est vide, le retour à la première page restaure les deux offres à révision identique. Une seule acceptation aboutit. La seconde est refusée puis l’expéditeur annule l’offre restante. Bilan vérifié sur le serveur, zéro unité chez l’expéditeur, une chez le destinataire et aucune offre ouverte.
+
+### Rejouer les contrôles
+
+Dans PowerShell, définir `$env:FORGE_INTERFACE_ZONE` sur le `zone.json` exporté, et `$env:FORGE_PREVIEW_ASSETS` sur la racine des ressources de prévisualisation contenant `avatars`. Utiliser le chemin du binaire de test indiqué par Cargo pour `$testRuntime`. Le [contrôle de rendu](../../scripts/Check-InterfaceFrames.py) attend la fin des exécutions de `forge-module.exe` et vérifie le nom de la carte retourné par le moteur. Il lit le document sans charger de partie.
+
+```powershell
+cargo test --locked --offline -p forge_studio --test vulkan_documents --features tauri/custom-protocol -- all_interface_edits_survive_history_and_reopening --ignored --exact
+cargo test --locked --offline -p forge_runtime --features qualification --lib -- module_game::cooperative::server::tests::party_trade
+python -B scripts/Check-InterfaceFrames.py $testRuntime $env:FORGE_INTERFACE_ZONE
+python -B scripts/Check-InterfaceFrames.py $testRuntime $env:FORGE_INTERFACE_ZONE --cooperative
+```
+
+**Portée.** Les tests de commandes et les aperçus hors écran complètent les observations en jeu de N40. Ils ne constituent pas une nouvelle partie complète, un essai avec deux joueurs distants ou la vérification de chaque variante de la [matrice](#ecrans) dans un même kit. La présentation de secours et WebGPU restent disponibles.
 
 <a id="bascule"></a>
 ## N39–N40 · Autorisation de remplacement et retour arrière

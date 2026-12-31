@@ -33,7 +33,7 @@ pub mod nautical;
 mod navigation;
 mod page_turn;
 mod screen_preview;
-pub use screen_preview::render_interface_preview;
+pub use screen_preview::{render_interface_preview, render_interface_preview_at};
 mod targeting;
 mod temporal;
 pub use inspection::{AvatarPreview, AvatarStyle, install_party_portrait};

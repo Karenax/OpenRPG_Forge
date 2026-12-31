@@ -120,16 +120,31 @@ fn place_frame(atlas: &mut [u8], index: usize, pixels: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
+// A freshly installed driver may still be compiling the UI pipelines
+// when Bevy completes its first readback. Never publish a clear texture.
+fn has_content(pixels: &[u8]) -> bool {
+    let mut rgba = pixels.as_chunks::<4>().0.iter();
+    rgba.next()
+        .is_some_and(|first| rgba.any(|pixel| pixel != first && (first[3] != 0 || pixel[3] != 0)))
+}
+
 fn read_motion_frame(app: &mut App, target: &Handle<Image>) -> Result<Vec<u8>, String> {
-    app.world_mut()
-        .spawn(Screenshot::image(target.clone()))
-        .observe(captured_motion);
+    let mut request = true;
     // Keep poses fixed until the GPU readback completes. A later request
     // must not replace an earlier frame if the transfer takes several ticks.
     for _ in 0..96 {
+        if request {
+            app.world_mut()
+                .spawn(Screenshot::image(target.clone()))
+                .observe(captured_motion);
+            request = false;
+        }
         app.update();
         if let Some(pixels) = app.world_mut().resource_mut::<ResultFrame>().0.take() {
-            return Ok(pixels);
+            if has_content(&pixels) {
+                return Ok(pixels);
+            }
+            request = true;
         }
         std::thread::sleep(Duration::from_millis(3));
     }
@@ -295,14 +310,19 @@ fn capture_still(
     name: &str,
     portrait: bool,
 ) -> Result<Vec<u8>, String> {
+    let mut request_at = if portrait { 64 } else { 24 };
     for i in 0..180 {
-        if i == if portrait { 64 } else { 24 } {
+        if i == request_at {
             app.world_mut()
                 .spawn(Screenshot::image(target.clone()))
                 .observe(captured);
         }
         app.update();
         if let Some(pixels) = app.world_mut().resource_mut::<ResultFrame>().0.take() {
+            if !has_content(&pixels) {
+                request_at = i + 4;
+                continue;
+            }
             let nodes = layout_nodes(app.world_mut());
             let mut bytes = serde_json::to_vec(&(name, nodes)).map_err(|e| e.to_string())?;
             bytes.push(b'\n');
@@ -343,7 +363,25 @@ pub fn render_interface_preview(
     band: usize,
     options: impl FnOnce(&mut App),
 ) -> Result<Vec<u8>, String> {
+    let overlay = matches!(screen, 14 | 16..=23).then_some(options);
+    render_interface_preview_at(doc, screen, band, [1920, 1080], overlay)
+}
+
+/// Render directly at a project display size. The Studio's animation atlas
+/// and its existing pipe still use the original 1080p reference layout.
+pub fn render_interface_preview_at(
+    doc: GameplayDocument,
+    screen: u8,
+    band: usize,
+    [width, height]: [u32; 2],
+    overlay: Option<impl FnOnce(&mut App)>,
+) -> Result<Vec<u8>, String> {
     let motion = band == MOTION_BAND;
+    if !matches!((width, height), (1920, 1080) | (2560, 1440) | (3840, 2160))
+        || (motion && height != 1080)
+    {
+        return Err("Résolution d’aperçu indisponible.".into());
+    }
     if motion && !matches!(screen, 2 | 3 | 5 | 6 | 16 | 17 | 19..=21) {
         return Err("Cet écran ne dispose pas d’une animation.".into());
     }
@@ -353,7 +391,7 @@ pub fn render_interface_preview(
         None,
         false,
     )?;
-    let custom = matches!(screen, 14 | 16..=23);
+    let custom = overlay.is_some();
     let mut view = game_view(runtime.session());
     if !custom {
         let sheet = interface_sheet(&runtime, &view, screen, motion)?;
@@ -379,7 +417,7 @@ pub fn render_interface_preview(
             .disable::<bevy::winit::WinitPlugin>()
             .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>(),
     );
-    let mut image = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
+    let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
     app.world_mut().spawn((
@@ -416,8 +454,8 @@ pub fn render_interface_preview(
     if portrait {
         install_party_portrait(&mut app);
     }
-    if custom {
-        options(&mut app);
+    if let Some(install) = overlay {
+        install(&mut app);
     }
     app.finish();
     app.cleanup();
@@ -426,4 +464,12 @@ pub fn render_interface_preview(
         return render_motion(&mut app, &target, &name, portrait);
     }
     capture_still(&mut app, &target, &name, portrait)
+}
+
+#[test]
+fn readback_requires_visible_interface_content() {
+    assert!(!has_content(&[]));
+    assert!(!has_content(&[255; 16]));
+    assert!(!has_content(&[0, 0, 0, 0, 255, 255, 255, 0]));
+    assert!(has_content(&[0, 0, 0, 0, 255, 255, 255, 255]));
 }

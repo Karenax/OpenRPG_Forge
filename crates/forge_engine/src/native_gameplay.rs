@@ -27,7 +27,7 @@ pub use presentation::{
     AvatarPreview, AvatarStyle, NativeMenuRequest, NativeOverlayFocus, attach_player_bookmarks,
     install_party_portrait,
 };
-pub use presentation::{nautical, render_interface_preview};
+pub use presentation::{nautical, render_interface_preview, render_interface_preview_at};
 pub use solo_passage::{SoloAreaNames, SoloDestination, SoloTransitionError};
 #[cfg(test)]
 mod tests;

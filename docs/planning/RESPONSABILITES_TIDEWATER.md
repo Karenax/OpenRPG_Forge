@@ -14,6 +14,8 @@
 La Gate 9 est ouverte par décision distincte du même jour. Son développement est en pause. Les 154 actions restent closes. Aucun feu vert de diffusion publique. Voir le [bilan par critère](#criteres-g8b) et les [critères de sortie](MIGRATION_ROADMAP.md#gate-8-bis).
 Les 154 actions sont closes. Les 34 points ci-dessous ont leur propre suivi. Chaque numéro renvoie à une maquette. Les colonnes décrivent le travail cible. Réutiliser les fonctions citées, établir ce qui manque sur le trajet complet et ne développer que cet écart. Une image ne prouve ni l’existence d’une règle ni son activation dans une partie.
 
+**Complément du 31 décembre.** Le [bilan N41](REMPLACEMENT_STUDIO.md#n41) distingue les retouches et les exports sur deux jeux, les rendus aux trois résolutions et les contrôles du lanceur installé. Les réserves historiques ci-dessus restent celles de la décision G8B-D.
+
 <a id="avancement-studio"></a>
 ## Avancement de l’édition des interfaces
 

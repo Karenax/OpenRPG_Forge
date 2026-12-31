@@ -681,6 +681,10 @@ impl Server {
             }
             if request.intent.is_none() {
                 peer.party.sequence = request.sequence;
+                // Paging changes the projection even at a fixed campaign revision.
+                if peer.party.page != request.page {
+                    peer.party.sent_revision = None;
+                }
                 peer.party.page = request.page;
                 peer.party.watch = true;
                 peer.party.request = None;

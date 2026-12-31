@@ -1290,25 +1290,45 @@ fn push_confirm(body: &mut String, confirm: bool) {
     push_choice(body, !confirm, "Retour");
 }
 
+// Scale both constraints so that the authored percentage still applies
+// when the pixel cap takes precedence over the viewport width.
+fn commerce_width(design: Option<&forge_gameplay::ScreenDesign>) -> (Val, Val) {
+    let factor = design.map_or(1.0, |d| f32::from(d.width_percent) / 100.0);
+    (percent(60.0 * factor), px(760.0 * factor))
+}
+
 pub(super) fn render_commerce(
     client: Res<Client>,
-    mut menu: Query<&mut Visibility, With<CommercePanel>>,
+    menu: Query<(&mut Visibility, &mut Node), With<CommercePanel>>,
+    labels: Query<(&CommerceLine, &mut Text, &mut TextColor)>,
+) {
+    present(&client.commerce, menu, labels);
+}
+
+fn present(
+    commerce: &Commerce,
+    mut menu: Query<(&mut Visibility, &mut Node), With<CommercePanel>>,
     mut labels: Query<(&CommerceLine, &mut Text, &mut TextColor)>,
 ) {
-    let Ok(mut visibility) = menu.single_mut() else {
+    let Ok((mut visibility, mut panel)) = menu.single_mut() else {
         return;
     };
-    if !client.commerce.is_open() {
+    if !commerce.is_open() {
         if *visibility != Visibility::Hidden {
             *visibility = Visibility::Hidden;
         }
         return;
     }
-    let (title, body, controls) = client.commerce.display();
+    let (width, limit) = commerce_width(commerce.design());
+    if panel.width != width || panel.max_width != limit {
+        panel.width = width;
+        panel.max_width = limit;
+    }
+    let (title, body, controls) = commerce.display();
     for (line, mut label, mut color) in &mut labels {
         let value = match line {
             CommerceLine::Title => {
-                let accent = client.commerce.design().map_or_else(
+                let accent = commerce.design().map_or_else(
                     || Color::srgb(1.0, 0.85, 0.58),
                     |design| {
                         let [r, g, b] = design.accent;
@@ -1340,4 +1360,61 @@ fn refresh_clamps_trade_cursor_before_confirmation() {
     assert_eq!(cursor, 1);
     step_cursor(&mut cursor, &keys, 0);
     assert_eq!(cursor, 0);
+}
+
+#[test]
+fn commerce_respects_authored_width_and_restores_the_default() {
+    for (width_percent, width, limit) in [(75, 45., 570.), (125, 75., 950.)] {
+        let design = forge_gameplay::ScreenDesign {
+            width_percent,
+            ..default()
+        };
+        assert_eq!(commerce_width(Some(&design)), (percent(width), px(limit)));
+    }
+    assert_eq!(commerce_width(None), (percent(60.), px(760.)));
+}
+
+/// Show the real cooperative panel without connecting or generating a trade.
+#[test]
+#[ignore = "requires a verified adapter and an interface document on stdin"]
+fn cooperative_frame() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let (doc, screen, band, size): (GameplayDocument, u8, usize, [u32; 2]) =
+        serde_json::from_reader(std::io::stdin().lock().take(67_108_864))?;
+    assert!(matches!(screen, 30 | 31) && band == 0);
+    let mut commerce = Commerce::new(&doc);
+    commerce.screen = Some(if screen == 30 {
+        Screen::Recipients { cursor: 0 }
+    } else {
+        Screen::Offers { cursor: 0 }
+    });
+    let overlay = move |app: &mut App| {
+        app.add_systems(
+            Startup,
+            |mut commands: Commands, mut fonts: ResMut<Assets<Font>>| {
+                spawn_panel(
+                    &mut commands,
+                    forge_engine::native_gameplay::native_ui_font(&mut fonts),
+                );
+            },
+        )
+        .add_systems(
+            Update,
+            move |menu: Query<(&mut Visibility, &mut Node), With<CommercePanel>>,
+                  labels: Query<(&CommerceLine, &mut Text, &mut TextColor)>| {
+                present(&commerce, menu, labels);
+            },
+        );
+    };
+    let frame = forge_engine::native_gameplay::render_interface_preview_at(
+        doc,
+        screen,
+        band,
+        size,
+        Some(overlay),
+    )?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"FORGE-PREVIEW-1\n")?;
+    out.write_all(&frame)?;
+    Ok(())
 }
