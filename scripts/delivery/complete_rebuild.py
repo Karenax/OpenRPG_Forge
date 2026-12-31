@@ -359,7 +359,7 @@ def shared_rebuild(args):
         raise ValueError('--without-local-assets requires a new frontend or Studio build')
     external_crt = getattr(args, 'windows_external_crt', False)
     windows_native_stage = os.name == 'nt' and args.stage in (
-        'studio', 'module-game', 'delivery-cli', 'standalone-launcher')
+        'studio', 'module-game', 'delivery-cli', 'studio-vulkan', 'standalone-launcher')
     if external_crt and (not windows_native_stage or validated_evidence):
         raise ValueError('External Windows CRT requires a new native Windows build')
     shared_jobs = getattr(args, 'shared_jobs', None)
@@ -389,7 +389,7 @@ def shared_rebuild(args):
     cache = args.cache.resolve()
     base = args.evidence.resolve()
     launcher_before, launcher_frontend = None, None
-    if args.stage in ('standalone-launcher', 'delivery-cli'):
+    if args.stage in ('standalone-launcher', 'delivery-cli', 'studio-vulkan'):
         import application_sources
         if os.name != 'nt':
             raise ValueError('This delivery build stage currently supports Windows only')
@@ -416,7 +416,7 @@ def shared_rebuild(args):
                 launcher_frontend.is_symlink()):
             raise ValueError('Standalone frontend must be a fresh direct child of the shared temporary directory')
         launcher_before = launcher_frontend_state(launcher_frontend)
-    if args.stage == 'delivery-cli' and not 1 <= args.delivery_jobs <= MAX_VALIDATED_CARGO_BUILD_JOBS:
+    if args.stage in ('delivery-cli', 'studio-vulkan') and not 1 <= args.delivery_jobs <= MAX_VALIDATED_CARGO_BUILD_JOBS:
         raise ValueError('Delivery CLI job count is outside the supported range')
     for location in (base, cache):
         if location == source or any(location.is_relative_to(source / scope)
@@ -589,19 +589,23 @@ def shared_rebuild(args):
             extra = {'application_role': 'module-game', 'profile': 'release',
                      'cargo_build_jobs': module_jobs,
                      'configuration': 'shared forge_runtime module-game entry point'}
-        elif args.stage == 'delivery-cli':
+        elif args.stage in ('delivery-cli', 'studio-vulkan'):
             import game_kit
             env.update(CARGO_HOME=str(args.cargo_home.resolve()), CARGO_BUILD_JOBS=str(args.delivery_jobs),
                        TEMP=str(args.temp_dir.resolve()), TMP=str(args.temp_dir.resolve()))
             for key in ('CARGO_ENCODED_RUSTFLAGS', 'RUSTUP_TOOLCHAIN'):
                 env.pop(key, None)
-            run(['cargo', 'build', '--manifest-path', source / 'tools/forge_delivery/Cargo.toml',
-                 '--bin', 'forge_delivery', '--release', '--locked', '--offline', '-j', str(args.delivery_jobs)],
-                source / 'tools/forge_delivery', 'shared-delivery-cli-native-build')
-            executable = release / 'forge_delivery.exe'
+            viewport = args.stage == 'studio-vulkan'
+            package = source / ('apps/forge_studio' if viewport else 'tools/forge_delivery')
+            binary = 'forge-studio-vulkan' if viewport else 'forge_delivery'
+            features = ['--features', 'vulkan'] if viewport else []
+            run(['cargo', 'build', '--manifest-path', package / 'Cargo.toml',
+                 '--bin', binary, *features, '--release', '--locked', '--offline', '-j', str(args.delivery_jobs)],
+                package, f'shared-{args.stage}-native-build')
+            executable = release / (binary + '.exe')
             regular_input(cache, executable)
             game_kit.require_windows_x64_executable(executable)
-            extra = {'application_role':'delivery-cli', 'profile':'release', 'built_executable_sha256':sha(executable)}
+            extra = {'application_role':args.stage, 'profile':'release', 'built_executable_sha256':sha(executable)}
         elif args.stage == 'standalone-launcher':
             # Keep the isolated frontend until game_kit has verified and staged it.
             import game_kit
@@ -714,10 +718,10 @@ def shared_rebuild(args):
                 raise ValueError('Studio game kit or frontend changed before the build receipt')
         except Exception as failure:
             error = failure
-    if args.stage == 'delivery-cli' and error is None:
+    if args.stage in ('delivery-cli', 'studio-vulkan') and error is None:
         try:
             if sha(manifest) != manifest_hash or sha(executable) != extra['built_executable_sha256']:
-                raise ValueError('Delivery CLI source or binary changed before the build receipt')
+                raise ValueError(f'{args.stage} source or binary changed before the build receipt')
         except Exception as failure:
             error = failure
     write(base / f'{args.stage}-source-after.json', after)
@@ -771,7 +775,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--stage', choices=['prepare-frontend', 'studio', 'game', 'module-game', 'delivery-cli',
-                                            'standalone-launcher', 'reuse-launcher'], required=True)
+                                            'standalone-launcher', 'studio-vulkan', 'reuse-launcher'], required=True)
     parser.add_argument('--cache', type=Path)
     parser.add_argument('--frontend-assets', type=Path)
     parser.add_argument('--previous-build', type=Path)
@@ -820,7 +824,7 @@ def main():
             args.frontend_trunk_version, args.frontend_wasm_opt,
             args.frontend_wasm_opt_sha256, args.frontend_wasm_opt_version)):
         parser.error('Offline frontend tool pins require --shared-working-tree')
-    if args.stage in ('module-game', 'standalone-launcher', 'delivery-cli'):
+    if args.stage in ('module-game', 'standalone-launcher', 'delivery-cli', 'studio-vulkan'):
         parser.error(f'{args.stage} is available only for the shared working tree')
     base = args.evidence.resolve()
     source = base / 'source'

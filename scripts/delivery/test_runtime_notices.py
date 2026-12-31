@@ -370,6 +370,19 @@ class WindowsDeliveryNoticeTests(unittest.TestCase):
         self.assertEqual(result["index_sha256"], notices.sha(self.index.read_bytes()))
         self.assertRegex(result["normalized_package_ids_sha256"], r"^[0-9a-f]{64}$")
 
+    def test_portable_cli_keeps_manifest_and_version_binding(self):
+        index = json.loads(self.index.read_bytes())
+        local = index["packages"][0]
+        with patch.object(notices.subprocess, "run", return_value=self.result()):
+            local["package_id"] = "path+workspace:tools/forge_delivery#forge_delivery@0.1.0"
+            write_json(self.index, index)
+            self.assertEqual(self.verify()["package_count"], 2)
+            for name in ("tools/unrelated#forge_delivery@0.1.0", "tools/forge_delivery#forge_delivery@0.2.0"):
+                local["package_id"] = "path+workspace:" + name
+                write_json(self.index, index)
+                with self.assertRaisesRegex(ValueError, "not covered"):
+                    self.verify()
+
     def test_refuses_cli_dependency_absent_from_the_pinned_index(self):
         write_json(self.index, {"schema":"forge.rust-dependency-notices.v2",
                                 "packages":[{"package_id":self.package_ids[0]}]})

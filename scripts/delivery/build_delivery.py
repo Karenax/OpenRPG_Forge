@@ -198,7 +198,7 @@ def verify_studio_notice_audit(repo, source, verified_kit, audit_path, audit_sha
             raise ValueError('Studio notice inventory IDs are invalid')
         ids_sha = hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
         missing_notices = sorted(set(ids) - covered_ids)
-        if (Path(request.get('manifest', '')).resolve() != repo / 'Cargo.toml' or
+        if (request.get('manifest') not in ('Cargo.toml', str(repo / 'Cargo.toml')) or
                 Path(result.get('manifest', '')).resolve() != repo / 'apps/forge_studio/Cargo.toml' or
                 result.get('features') != features or result.get('index_request_features') != request_features or
                 result.get('no_default_features') is not no_default or result.get('include_root_dev') is not False or
@@ -356,6 +356,15 @@ def assemble_studio_only(args, *, repo=None):
         raise ValueError('Studio redistribution requires a pinned Windows review')
     rights = 'redistributable' if review_path is not None else 'private_local_only'
     scope, status = STUDIO_SCOPES[rights]
+    viewport = getattr(args, 'studio_vulkan', None)
+    viewport_proof = getattr(args, 'studio_vulkan_proof', None)
+    viewport_pin = getattr(args, 'studio_vulkan_proof_sha256', None)
+    if any(v is not None for v in (viewport, viewport_proof, viewport_pin)):
+        if (platform != 'windows-x64' or review_path is not None or not viewport or
+                not viewport_proof or not re.fullmatch('[a-f0-9]{64}', viewport_pin or '')):
+            raise ValueError('Vulkan requires a pinned private Windows Studio build')
+        viewport = game_kit.physical_file(viewport)
+        viewport_proof = game_kit.physical_file(viewport_proof)
     repo = (repo or Path(__file__).resolve().parents[2]).resolve(strict=True)
     output = Path(args.output)
     if (not output.is_absolute() or '..' in output.parts or not output.parent.is_dir() or
@@ -431,6 +440,25 @@ def assemble_studio_only(args, *, repo=None):
                 not 1 <= int(command[0]['arguments'][-1]) <= 64):
             raise ValueError('Delivery CLI build proof does not match the dedicated release stage')
         game_kit.require_windows_x64_executable(cli)
+        if viewport is not None:
+            if digest(viewport_proof) != viewport_pin:
+                raise ValueError('Vulkan proof pin differs')
+            view = game_kit.read_document(viewport_proof)
+            validate_shared_native_application(repo, viewport, view, source_hash)
+            package = repo / 'apps/forge_studio'
+            cmd = ['cargo', 'build', '--manifest-path', str(package / 'Cargo.toml'),
+                   '--bin', 'forge-studio-vulkan', '--features', 'vulkan', '--release',
+                   '--locked', '--offline', '-j']
+            jobs = view.get('build_environment', {}).get('CARGO_BUILD_JOBS')
+            if (view.get('application_role') != 'studio-vulkan' or view.get('profile') != 'release'
+                    or view.get('orchestrator_sha256') != proof['orchestrator_sha256']
+                    or view.get('built_executable_sha256') != view['executable_sha256']
+                    or view['executable_sha256'] in (digest(studio), proof['executable_sha256'])
+                    or not isinstance(jobs, str) or not jobs.isdigit() or not 1 <= int(jobs) <= 64
+                    or view.get('commands') != [{'cwd': str(package), 'arguments': cmd + [jobs]}]
+                    or view['build_environment'].get('CARGO_HOME') != proof['build_environment']['CARGO_HOME']):
+                raise ValueError('Vulkan build does not match the Studio package')
+            game_kit.require_windows_x64_executable(viewport)
         verified = game_kit.read_assembled(args.kit_root, args.kit_receipt_sha256, source_hash)
         audit = verify_studio_notice_audit(repo, source, verified, args.studio_notice_audit,
                                            args.studio_notice_audit_sha256)
@@ -447,6 +475,9 @@ def assemble_studio_only(args, *, repo=None):
                 game_kit.read_document(studio_proof).get('without_local_assets') is not True or
                 verified.manifest.get('rights') != 'redistributable'):
             raise ValueError('Reviewed Studio requires complete notices, no local assets and a reviewed game kit')
+        if viewport is not None:
+            audit['private_studio_vulkan'] = {'sha256': view['executable_sha256'],
+                'proof_sha256': viewport_pin, 'redistribution_reviewed': False}
         return source_hash, proof['executable_sha256'], verified, audit
 
     before = check_inputs()
@@ -461,6 +492,11 @@ def assemble_studio_only(args, *, repo=None):
         adjacent = game_kit.stage_studio_adjacent(args.kit_root, studio, studio_proof, source_path,
                     args.kit_receipt_sha256, args.studio_proof_sha256, bins, repo=repo,
                     expected_platform=platform,linux_context=linux_context)
+        if viewport is not None:
+            staged = bins / 'forge-studio-vulkan.exe'
+            copy(viewport, staged)
+            if digest(staged) != before[3]['private_studio_vulkan']['sha256']:
+                raise ValueError('Staged Vulkan binary differs')
         (work / 'PROVENANCE.md').write_text(
             'See the package manifest for distribution rights and the included files for notices.\n',
             encoding='utf-8')
@@ -540,6 +576,9 @@ def validate_shared_native_application(repo, executable, proof, manifest_hash):
 def main():
     parser = argparse.ArgumentParser(description='Assemble the Forge Studio package')
     parser.add_argument('mode', choices=('studio-only',))
+    parser.add_argument('--studio-vulkan', type=Path)
+    parser.add_argument('--studio-vulkan-proof', type=Path)
+    parser.add_argument('--studio-vulkan-proof-sha256')
     for name in ('delivery-cli', 'delivery-cli-proof', 'studio', 'studio-proof', 'source-manifest',
                  'kit-root', 'studio-notice-audit', 'output'):
         parser.add_argument('--'+name, required=True, type=Path)

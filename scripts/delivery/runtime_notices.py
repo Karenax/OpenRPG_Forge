@@ -296,6 +296,25 @@ def _snapshot_module(root, manifest, name, label, *, input_label="Linux snapshot
     return module
 
 
+def staged_ids(current, indexed, repo):
+    """Match Cargo IDs against one consistent raw or portable notice inventory."""
+    portable = any(key.startswith("path+workspace:") for key in indexed)
+    if portable and any(key.startswith("path+file:") for key in indexed):
+        raise ValueError("Mixed portable and local package identities")
+    result = {}
+    for key, item in current.items():
+        target = key
+        if portable and key.startswith("path+file:"):
+            directory = Path(item["manifest_path"]).parent.relative_to(repo).as_posix()
+            if key.partition("#")[0] != "path+" + Path(item["manifest_path"]).parent.as_uri():
+                raise ValueError("Local package URL differs from its manifest")
+            target = f"path+workspace:{directory}#{key.partition('#')[2]}"
+        if target in result:
+            raise ValueError("Duplicate staged package identity")
+        result[target] = key
+    return result
+
+
 def windows_delivery_cli_scope(repo, source_manifest, registry, index_path):
     """Recompute the Windows delivery CLI closure against the staged notice index."""
     repo = Path(repo)
@@ -332,11 +351,12 @@ def windows_delivery_cli_scope(repo, source_manifest, registry, index_path):
     if result.returncode:
         raise ValueError("Cannot verify the Windows delivery CLI Cargo closure offline")
     current = collector.dependencies(document(result.stdout, "Windows delivery Cargo metadata"), "forge_delivery")
-    if not current or set(current) - set(indexed):
+    mapped = staged_ids(current, indexed, repo)
+    if not current or set(mapped) - set(indexed):
         raise ValueError("Windows delivery CLI Cargo closure is not covered by the notice index")
     package_map = {item["package_id"]: item for item in packages}
     windows_origin = bool(ntpath.splitdrive(str(repo))[0])
-    recorded = _canonical_packages({identity:package_map[identity] for identity in current}, str(repo),
+    recorded = _canonical_packages({key: package_map[pin] for pin, key in mapped.items()}, str(repo),
                                    source_manifest, windows_origin=windows_origin)
     resolved = _canonical_packages(current, str(repo), source_manifest,
                                    windows_origin=windows_origin, current=True)

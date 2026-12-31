@@ -137,6 +137,37 @@ class StudioDeliveryTests(unittest.TestCase):
     def assemble(self):
         return delivery.assemble_studio_only(self.args, repo=self.fixture.repo)
 
+    def test_private_viewport_requires_matching_build_and_remains_internal(self):
+        args = self.args
+        repo = self.fixture.repo
+        args.studio_vulkan = self.fixture.root / 'forge-studio-vulkan.exe'
+        args.studio_vulkan.write_bytes(test_game_kit.inert_windows_x64_pe(b'inert viewport'))
+        with self.assertRaisesRegex(ValueError, 'pinned private'):
+            self.assemble()
+        args.studio_vulkan_proof = self.fixture.root / 'viewport-proof.json'
+        proof = json.loads(args.delivery_cli_proof.read_bytes())
+        studio = repo / 'apps/forge_studio'
+        pin = delivery.digest(args.studio_vulkan)
+        proof.update(application_role='studio-vulkan', executable=str(args.studio_vulkan),
+                     executable_sha256=pin, built_executable_sha256=pin,
+                     commands=[{'cwd':str(studio), 'arguments':['cargo','build','--manifest-path',
+                         str(studio/'Cargo.toml'),'--bin','forge-studio-vulkan','--features','vulkan',
+                         '--release','--locked','--offline','-j','2']}])
+        proof['build_environment']['CARGO_BUILD_JOBS'] = '2'
+        test_game_kit.write(args.studio_vulkan_proof, proof)
+        args.studio_vulkan_proof_sha256 = delivery.digest(args.studio_vulkan_proof)
+        with args.studio_vulkan.open('ab') as stream:
+            stream.write(b'changed')
+        with self.assertRaisesRegex(ValueError, 'mismatched binary'):
+            self.assemble()
+        args.studio_vulkan.write_bytes(test_game_kit.inert_windows_x64_pe(b'inert viewport'))
+        self.assemble()
+        descriptor = json.loads((args.output/'forge-studio.manifest.json').read_bytes())
+        self.assertEqual(set(descriptor['product']['apps']), {'editor'})
+        self.assertEqual(descriptor['rights'], 'private_local_only')
+        self.assertEqual({e['path']: e['sha256'] for e in descriptor['files']}
+                         ['bin/forge-studio-vulkan.exe'], pin)
+
     def test_builds_private_editor_only_package_with_kit_and_reservations(self):
         result = self.assemble()
         output = self.args.output

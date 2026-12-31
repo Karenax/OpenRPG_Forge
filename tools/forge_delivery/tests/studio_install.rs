@@ -40,9 +40,16 @@ impl Fixture {
     }
 
     fn app(&self, version: &str, legacy: bool) -> PathBuf {
+        self.app_with_viewport(version, legacy, false)
+    }
+
+    fn app_with_viewport(&self, version: &str, legacy: bool, vulkan: bool) -> PathBuf {
         let source = self.root.join(format!("app-source-{version}"));
         fs::create_dir_all(source.join("bin/game-export-kit/bin")).unwrap();
         fs::write(source.join(EDITOR), format!("inert Studio {version}")).unwrap();
+        if vulkan {
+            fs::write(source.join("bin/forge-studio-vulkan.exe"), b"viewport").unwrap();
+        }
         fs::write(source.join(RUNTIME), b"inert module runtime").unwrap();
         fs::write(source.join(GAME_LAUNCHER), b"inert game launcher").unwrap();
         fs::write(source.join("LICENSE"), b"fixture license").unwrap();
@@ -494,6 +501,31 @@ mod linux_studio {
         assert_eq!(fs::read(asset.join("asset.bin")).unwrap(), b"user content");
         assert_eq!(fs::read(project).unwrap(), b"user-owned project");
     }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn viewport_upgrade_checks_integrity_and_rolls_back_to_webgpu_only() {
+    let fixture = Fixture::new();
+    let root = fixture.root.join("installation");
+    let plain = fixture.install_with_user(&root, &[fixture.app("webgpu", false)]);
+    let project = fixture.user.join("workspaces/openrpg-forge/scene.json");
+    fs::write(&project, b"saved project").unwrap();
+    let package = fixture.app_with_viewport("vulkan", false, true);
+    let next = install::apply(&install::prepare(&root, &[package]).unwrap()).unwrap();
+    let core = install::package_root(&root, &next.active.core).unwrap();
+    let viewport = core.join("bin/forge-studio-vulkan.exe");
+    install::verify(&root).unwrap();
+    assert_eq!(fs::read(&viewport).unwrap(), b"viewport");
+    fs::write(&viewport, b"modified").unwrap();
+    assert!(install::verify(&root).is_err());
+    fs::write(&viewport, b"viewport").unwrap();
+    let back = install::apply(&install::prepare_rollback(&root).unwrap()).unwrap();
+    assert_eq!(back.active.core.revision, plain.active.core.revision);
+    let core = install::package_root(&root, &back.active.core).unwrap();
+    assert!(!core.join("bin/forge-studio-vulkan.exe").exists());
+    assert_eq!(fs::read(project).unwrap(), b"saved project");
+    install::verify(&root).unwrap();
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
